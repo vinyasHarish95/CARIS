@@ -16,6 +16,16 @@ Read `rag_docs/README.md` for details on how to add new documents for RAG.
 
 ---
 
+# Backend
+
+Powered by Flask. Lives in `backend`.
+
+---
+
+# Testing
+
+Uses `pytest`. Lives in `tests`.
+
 # Running CARIS
 
 First, copy `.env.example` into `.env` and fill it out with real values.

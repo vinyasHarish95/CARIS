@@ -210,7 +210,7 @@ for page_idx, page_layout in enumerate(extract_pages(source_path, laparams=lapar
 		for element in page_layout
 		if isinstance(element, LTTextContainer)
 	]
-	raw_text = "".join(text_parts)
+	raw_text = "\n".join(part.strip() for part in text_parts if part.strip())
 	text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
 	text = "\n".join(" ".join(line.split()) for line in text.split("\n"))
 	text = re.sub(r"\n{3,}", "\n\n", text).strip()

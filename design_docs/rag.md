@@ -21,18 +21,18 @@ PDFs always have physical pages, but not all PDFs have extractable text. Scanned
 Defined in `constants.py`:
 
 ```python
-N_EMBD: int = 1536
+N_EMBD: int = 3072
 MAX_CHUNK_CHARS: int = 3_000
 MAX_RAG_RESULTS: int = 10
 ```
 
-Use OpenAI's `text-embedding-3-small` model:
+Use OpenAI's `text-embedding-3-large` model:
 
-- Output vector size: `(1536,)`
+- Output vector size: `(3072,)`
 - Input context window: 8192 tokens
 - Working chunk cap: 3000 characters, approximately 450-600 words, ~1 page of text
 
-Persist the database embedding model slug as `openai/text-embedding-3-small`.
+Persist the database embedding model slug as `openai/text-embedding-3-large`.
 
 ---
 
@@ -52,7 +52,7 @@ from typing import Literal
 @dataclass
 class Document:
 	doc_id: str
-	emb_mod_slug: str # e.g. "openai/text-embedding-3-small"
+	emb_mod_slug: str # e.g. "openai/text-embedding-3-large"
 	extractor_slug: str # e.g. "pdfminer.six==20260107"
 
 	name: str # e.g. "A Guide for Patients Having Hip or Knee Replacement"
@@ -139,7 +139,7 @@ CREATE TABLE document_chunk_embeddings (
 	dce_id char(64) PRIMARY KEY,
 	source_dc_id char(64) NOT NULL REFERENCES document_chunks(dc_id) ON DELETE CASCADE,
 	embedded_text text NOT NULL,
-	embedding vector(1536) NOT NULL,
+	embedding vector(3072) NOT NULL,
 	typ text NOT NULL CHECK (typ IN ('direct', 'qa', 'completion'))
 );
 ```

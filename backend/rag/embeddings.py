@@ -1,0 +1,106 @@
+"""Embedding helpers for RAG ingestion and retrieval."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from openai import OpenAI
+
+from backend.rag.chunking import DocumentChunkDraft, new_rag_id
+from config import EMBEDDING_MODEL
+from constants import N_EMBD
+
+
+EmbeddingType = Literal["direct", "qa", "completion"]
+Embedder = Callable[[Sequence[str]], tuple[tuple[float, ...], ...]]
+
+
+class EmbeddingError(Exception):
+	"""Base exception for RAG embedding failures."""
+
+
+class EmptyEmbeddingTextError(EmbeddingError):
+	"""Raised when attempting to embed empty text."""
+
+
+class EmbeddingCountError(EmbeddingError):
+	"""Raised when an embedder returns the wrong number of vectors."""
+
+
+class EmbeddingDimensionError(EmbeddingError):
+	"""Raised when an embedding vector has the wrong dimension."""
+
+
+@dataclass(frozen=True)
+class DocumentChunkEmbeddingDraft:
+	dce_id: str
+	source_dc_id: str
+	embedded_text: str
+	embedding: tuple[float, ...]
+	typ: EmbeddingType
+
+
+def embed_texts(texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
+	clean_texts = _validate_embedding_texts(texts)
+	if not clean_texts:
+		return ()
+
+	import _env  # noqa: F401
+
+	client = OpenAI()
+	response = client.embeddings.create(model=EMBEDDING_MODEL, input=list(clean_texts))
+	embeddings = tuple(
+		_validate_embedding_vector(item.embedding)
+		for item in response.data
+	)
+	_validate_embedding_count(expected=len(clean_texts), actual=len(embeddings))
+	return embeddings
+
+
+def build_direct_embedding_drafts(
+	chunks: Sequence[DocumentChunkDraft],
+	embedder: Embedder = embed_texts,
+) -> tuple[DocumentChunkEmbeddingDraft, ...]:
+	texts = tuple(chunk.content for chunk in chunks)
+	embeddings = tuple(
+		_validate_embedding_vector(embedding)
+		for embedding in embedder(texts)
+	)
+	_validate_embedding_count(expected=len(chunks), actual=len(embeddings))
+
+	return tuple(
+		DocumentChunkEmbeddingDraft(
+			dce_id=new_rag_id(),
+			source_dc_id=chunk.dc_id,
+			embedded_text=chunk.content,
+			embedding=embedding,
+			typ="direct",
+		)
+		for chunk, embedding in zip(chunks, embeddings, strict=True)
+	)
+
+
+def _validate_embedding_texts(texts: Sequence[str]) -> tuple[str, ...]:
+	clean_texts: list[str] = []
+	for text in texts:
+		if not isinstance(text, str) or not text.strip():
+			raise EmptyEmbeddingTextError("Embedding text must be a non-empty string")
+		clean_texts.append(text)
+	return tuple(clean_texts)
+
+
+def _validate_embedding_vector(embedding: Sequence[float]) -> tuple[float, ...]:
+	if len(embedding) != N_EMBD:
+		raise EmbeddingDimensionError(
+			f"Expected embedding dimension {N_EMBD}, got {len(embedding)}"
+		)
+	return tuple(float(value) for value in embedding)
+
+
+def _validate_embedding_count(expected: int, actual: int) -> None:
+	if actual != expected:
+		raise EmbeddingCountError(
+			f"Expected {expected} embeddings, got {actual}"
+		)

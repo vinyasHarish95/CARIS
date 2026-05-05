@@ -6,9 +6,9 @@ These rules are present to ensure the correctness, robustness, and atomicity of 
 
 Every DB operation must be wrapped in a transaction for safety. This includes read-only operations. Never touch the database without opening a transaction.
 
-# Rule 2: SERIALIZED
+# Rule 2: SERIALIZABLE
 
-Always connect to Postgres over a SERIALIZED connection to prevent any ghost/racy read/writes, etc.
+Always connect to Postgres with SERIALIZABLE isolation to prevent any ghost/racy read/writes, etc.
 
 # Rule 3: Long-running Work Musn't Be In a DB Transaction
 

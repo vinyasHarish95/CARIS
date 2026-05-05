@@ -26,6 +26,12 @@ Powered by Flask. Lives in `backend`.
 
 Uses `pytest`. Lives in `tests`.
 
+Run tests with:
+
+```powershell
+python -m pytest
+```
+
 # Running CARIS
 
 First, copy `.env.example` into `.env` and fill it out with real values.

@@ -1,0 +1,70 @@
+"""PDF text extraction helpers for RAG ingestion."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+
+from pdfminer.high_level import extract_pages
+from pdfminer.layout import LAParams, LTTextContainer
+
+
+class PdfExtractionError(Exception):
+	"""Base exception for PDF text extraction failures."""
+
+
+class UnsupportedPdfSourceError(PdfExtractionError):
+	"""Raised when a RAG source is not a PDF file."""
+
+
+class EmptyPdfTextError(PdfExtractionError):
+	"""Raised when a PDF has no usable extracted text."""
+
+
+@dataclass(frozen=True)
+class PdfPageText:
+	page_number: int
+	text: str
+
+
+@dataclass(frozen=True)
+class PdfText:
+	filename: str
+	pages: tuple[PdfPageText, ...]
+	full_text: str
+
+
+def normalize_extracted_text(raw_text: str) -> str:
+	text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+	text = "\n".join(" ".join(line.split()) for line in text.split("\n"))
+	return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def extract_pdf_text(source_path: str | Path) -> PdfText:
+	path = Path(source_path)
+	if path.suffix.lower() != ".pdf":
+		raise UnsupportedPdfSourceError(f"RAG source must be a PDF file: {path}")
+	if not path.is_file():
+		raise FileNotFoundError(path)
+
+	pages: list[PdfPageText] = []
+	for page_idx, page_layout in enumerate(extract_pages(str(path), laparams=LAParams())):
+		text_parts = [
+			element.get_text()
+			for element in page_layout
+			if isinstance(element, LTTextContainer)
+		]
+		raw_text = "\n".join(part.strip() for part in text_parts if part.strip())
+		text = normalize_extracted_text(raw_text)
+		if text:
+			pages.append(PdfPageText(page_number=page_idx + 1, text=text))
+
+	if not pages:
+		raise EmptyPdfTextError(f"PDF has no usable extracted text: {path}")
+
+	return PdfText(
+		filename=path.name,
+		pages=tuple(pages),
+		full_text="\n\n".join(page.text for page in pages),
+	)

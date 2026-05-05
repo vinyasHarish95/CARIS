@@ -24,6 +24,12 @@ Never create `.venv`, install/use `uv` (we use `pip` only and exclusively), etc.
 
 ---
 
+## pytest
+
+After running `pytest`, remove any top-level `pytest-cache-files-*` directories that were created in the repository root. Do not leave these temporary cache directories accumulating.
+
+---
+
 ## Proactive review, fallibility, objectivity, and raising concerns
 
 Humans are fallible; AI agents are too. Not everything in this codebase is necessarily correct just because it is present/already committed. When reading through the codebase for any task or reason, make sure that you fully read all relevant/neighboring/surrounding context so that you have the full picture, and you think critically about the code, its integration into the codebase, consumers/callers, contracts, invariants, etc.; if something doesn't appear right, raise it to the user instead of silently assuming it's fine. Even if you aren't explicitly being asked about something, you can still review and analyze the code you read/touch along the way. Also, stale docs, comments, etc. are considered a bug and should be fixed; you can ask the user for permission, and if approved, go fix trivial things like these yourself.

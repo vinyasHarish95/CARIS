@@ -68,3 +68,10 @@ def test_build_direct_embedding_drafts_rejects_wrong_embedding_dimension() -> No
 def test_embed_texts_rejects_empty_text_before_openai_call() -> None:
 	with pytest.raises(EmptyEmbeddingTextError):
 		embed_texts([""])
+
+
+def test_embed_texts_live_openai_smoke() -> None:
+	embeddings = embed_texts(["CARIS embedding smoke test"])
+
+	assert len(embeddings) == 1
+	assert len(embeddings[0]) == N_EMBD

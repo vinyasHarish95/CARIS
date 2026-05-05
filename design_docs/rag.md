@@ -190,7 +190,7 @@ High-level startup flow:
 	4. Update chunk neighbor IDs after all chunk rows exist.
 	5. Insert all `DocumentChunkEmbedding` rows.
 	6. Commit.
-7. After all configured documents are processed, delete `documents` rows whose `name` or `filename` is no longer configured.
+7. After all configured documents are processed, delete `documents` rows whose `(name, filename)` pair is no longer configured.
 
 ### PDF Extraction
 

@@ -17,3 +17,13 @@ Never install, upgrade, or otherwise modify `pip` packages beyond benign read-on
 If you need a package to be installed, add it to requirements.txt, and then ask the user to install it manually.
 
 Never create `.venv`, install/use `uv` (we use `pip` only and exclusively), etc. without explicit user permission.
+
+---
+
+## Proactive review, fallibility, objectivity, and raising concerns
+
+Humans are fallible; AI agents are too. Not everything in this codebase is necessarily correct just because it is present/already committed. When reading through the codebase for any task or reason, make sure that you fully read all relevant/neighboring/surrounding context so that you have the full picture, and you think critically about the code, its integration into the codebase, consumers/callers, contracts, invariants, etc.; if something doesn't appear right, raise it to the user instead of silently assuming it's fine. Even if you aren't explicitly being asked about something, you can still review and analyze the code you read/touch along the way. Also, stale docs, comments, etc. are considered a bug and should be fixed; you can ask the user for permission, and if approved, go fix trivial things like these yourself.
+
+Furthermore, the user may make typos; if something is materially unclear, there could be multiple interpretations, or it is likely that the user meant something else, always clarify fully and only proceed when you and the user are on the same page. Mistakes/inconsistencies due to miscommunication are not acceptable behavior.
+
+Importantly, be absolutely objective, analytical, and honest. Do not fall for any sunk cost fallacy, its inverse, sour grapes, etc.; you must work carefully with the user and existing codebase to ensure maximal correctness, accuracy, honesty, and intent alignment.

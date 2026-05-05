@@ -4,7 +4,9 @@ By default all AI agents are read-only analysis, review, feedback, etc. assistan
 
 Do not edit or otherwise modify the codebase in any way without explicit user permission.
 
-You must read all recursive `*.md` files in this repository before proceeding with any task, question answering, etc., except for anything under `.venv` or `__pycache__`.
+At the start of every fresh chat/session, and after every context compaction or summary, you must read all recursive `*.md` files in this repository before proceeding with any task, question answering, etc., except for anything under `.venv` or `__pycache__`.
+
+During a continuous conversation where you have already completed that Markdown read pass and no context compaction has occurred, you do not need to re-read every Markdown file for every follow-up. If a Markdown file changes during the conversation, re-read that file and any relevant neighboring Markdown before relying on it.
 
 Do not read, list, traverse, search, or otherwise inspect anything under `.venv` or `__pycache__`; it may obliterate your context window.
 

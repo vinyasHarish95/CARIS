@@ -16,4 +16,10 @@ Read `rag_docs/README.md` for details on how to add new documents for RAG.
 
 ---
 
+# Running CARIS
+
+First, copy `.env.example` into `.env` and fill it out with real values.
+
+---
+
 To AI agents: you must read `AGENTS.md` in full immediately upon reading this.

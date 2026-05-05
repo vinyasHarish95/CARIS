@@ -166,27 +166,35 @@ pool = ConnectionPool(..., configure=configure_rag_connection)
 
 ## Ingestion
 
+Ingestion must be idempotent and must leave the database containing only fully prepared documents. Since the schema has no active/failed lifecycle columns, do not insert a document row until its chunks and required direct embeddings are ready to insert in the same transaction.
+
 High-level startup flow:
 
-1. For each source PDF, read bytes and compute `content_hash`.
-2. In a short transaction, check for an active, ready `documents` row with the same `source_uri`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
-3. If found, skip that document.
-4. Outside any DB transaction:
+1. Validate that every configured source is a `.pdf` and that configured `name` and `filename` values are unique.
+2. For each source PDF, read bytes and compute `content_hash`.
+3. In a short transaction, check for a `documents` row with the same `name`, `filename`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
+4. If found, skip that document.
+5. Otherwise, do this (outside of any DB transaction):
 	1. Extract per-page text with `pdfminer.high_level.extract_pages`.
 	2. Reject the document if no page has usable text after stripping whitespace.
-	3. Build page-local chunks.
-	4. Generate direct embeddings for every chunk.
-	5. If `qa_generation_model` is configured, generate QA prompts for every chunk, then embed the generated questions.
-5. In one short transaction:
-	1. Mark any old active row for the same `source_uri` inactive, or delete it if historical versions are not needed.
+	3. Compute `extracted_text_hash` from the full extracted text used for chunking.
+	4. Build page-local chunks:
+		1. If the page content fits fully in MAX_CHUNK_CHARS, use it whole
+		2. If not, attempt to split by paragraph, i.e. "\n\n", and iteratively accumulate chunks no larger than MAX_CHUNK_CHARS
+		3. If splitting by "\n\n" yields items that are too large, split those items by "\n" and similarly accumulate
+		4. If splitting by "\n" further does not fit, split the violators by " " and similarly accumulate
+		5. If even splitting by " " does not fit, you may finally force slice the string
+		Note: in all cases, call .strip() on items after .split() or wherever else reasonable for cleanliness
+	5. Generate direct embeddings for every chunk.
+	6. Use LLM calls to generate QA prompts and completion statements for every chunk as well, then embed the generated texts.
+6. In one transaction:
+	1. Delete any existing `documents` rows with the same `name` or `filename`.
 	2. Insert the new `Document`.
 	3. Insert all `DocumentChunk` rows with `above_dc_id` and `below_dc_id` initially null.
 	4. Update chunk neighbor IDs after all chunk rows exist.
 	5. Insert all `DocumentChunkEmbedding` rows.
 	6. Commit.
-6. After all configured documents are processed, mark active documents whose `source_uri` is no longer configured inactive, or delete them if historical versions are not needed.
-
-If extraction, embedding, QA generation, or insert preparation fails, do not modify the previously active ready row. Surface the failure clearly in startup logs or startup health state.
+7. After all configured documents are processed, delete `documents` rows whose `name` or `filename` is no longer configured.
 
 ### PDF Extraction
 
@@ -232,28 +240,32 @@ For each page:
 8. Set `page_start == page_end == physical_page_number`.
 9. Link `above_dc_id` and `below_dc_id` after all chunk IDs are known.
 
-`section_path` can be empty initially. Do not invent headings from layout heuristics in the first implementation.
+Do not invent headings from layout heuristics in the first implementation.
 
-Paragraphs that visually continue across a page boundary should remain split into separate page-local chunks. `pdfminer.six` exposes layout objects and positions, but PDF text usually does not contain reliable semantic paragraph-continuation metadata. Keep indexed chunks non-overlapping and use `above_dc_id` / `below_dc_id` plus retrieval-time neighbor expansion for continuity. Add overlapping indexed chunks only if evaluation shows boundary-related recall failures.
+Paragraphs that visually continue across a page boundary should remain split into separate page-local chunks. `pdfminer.six` exposes layout objects and positions, but PDF text usually does not contain reliable semantic paragraph-continuation metadata. Keep stored chunks non-overlapping and use `above_dc_id` / `below_dc_id` plus retrieval-time neighbor expansion for continuity. Add overlapping stored chunks only if evaluation shows boundary-related recall failures.
 
-### QA Embeddings
+### Augmented Embeddings
 
-For each chunk, generate a small set of possible user questions whose answers could involve the chunk. Store each generated question in `embedded_text` with `typ = 'qa'`.
+For each eligible chunk, optionally generate a small set of additional strings that improve retrieval coverage:
+
+- Questions whose answers could involve the chunk. Store each generated question in `embedded_text` with `typ = 'qa'`.
+- Completion statements that can be completed from the chunk, not questions, e.g. condition/action or fact-completion phrasing. Store each generated statement in `embedded_text` with `typ = 'completion'`.
 
 Initial policy:
 
 - Generate up to 3 questions per chunk.
-- Skip QA embedding generation entirely when `qa_generation_model` is `None`.
-- Do not generate QA embeddings for chunks shorter than 80 characters unless evaluation shows value.
-- If QA generation fails for a chunk, still store the direct embedding and continue ingestion.
-- Log QA-generation failures for visibility.
+- Generate up to 3 completion statements per chunk.
+- Skip augmented embedding generation entirely when the augmentation generation model is `None`.
+- Do not generate augmented embeddings for chunks shorter than 80 characters unless evaluation shows value.
+- If augmentation generation fails for a chunk, still store the direct embedding and continue ingestion.
+- Log augmentation-generation failures for visibility.
 
-Readiness invariants:
+Integrity invariants:
 
-- A ready document has at least one chunk.
-- Every chunk in a ready document has exactly one direct embedding.
-- QA embeddings are optional, but if present they must reference an existing chunk.
-- Retrieval only reads active documents with `ingest_status = 'ready'`.
+- Every stored document has at least one chunk.
+- Every stored chunk has exactly one direct embedding.
+- QA and completion embeddings are optional, but if present they must reference an existing chunk.
+- Retrieval reads all stored documents.
 
 ---
 
@@ -267,16 +279,16 @@ class RetrievedChunk:
 	chunk: DocumentChunk
 	document: Document
 	score: float # cosine similarity, 1 - cosine distance
-	matched_embedding_type: Literal["direct", "qa"]
+	matched_embedding_type: Literal["direct", "qa", "completion"]
 	matched_text: str
 
 
 def find_similar_chunks(text: str, n_res: int) -> list[RetrievedChunk]:
 	"""
-	Embeds `text`, searches active ready documents, deduplicates by source_dc_id,
+	Embeds `text`, searches stored documents, deduplicates by source_dc_id,
 	and returns the top `n_res` unique chunks with citation metadata and scores.
 
-	Returns an empty list if and only if there are no active ready documents.
+	Returns an empty list if and only if there are no stored document embeddings.
 	May raise Exceptions for embedding or database failures.
 	"""
 ```
@@ -285,11 +297,11 @@ Validation:
 
 - `text.strip()` must be non-empty.
 - `n_res` must be between 1 and `MAX_RAG_RESULTS`.
-- The implementation should overfetch embedding candidates, e.g. `max(n_res * 5, 20)`, because direct and QA embeddings can point to the same chunk.
+- The implementation should overfetch embedding candidates, e.g. `max(n_res * 5, 20)`, because direct, QA, and completion embeddings can point to the same chunk.
 
 Deduplication:
 
-1. Search `document_chunk_embeddings` joined to active ready documents.
+1. Search `document_chunk_embeddings` joined to `document_chunks` and `documents`.
 2. Order candidate embeddings by cosine distance ascending.
 3. Group by `source_dc_id`.
 4. Keep the best match per chunk.
@@ -309,8 +321,6 @@ WITH candidate_embeddings AS (
 	FROM document_chunk_embeddings dce
 	JOIN document_chunks dc ON dc.dc_id = dce.source_dc_id
 	JOIN documents d ON d.doc_id = dc.source_doc_id
-	WHERE d.is_active
-	  AND d.ingest_status = 'ready'
 	ORDER BY distance
 	LIMIT %(candidate_limit)s
 ),
@@ -345,13 +355,10 @@ The LLM should be able to request adjacent chunks when a retrieved chunk looks t
 ```python
 def get_neighbor_chunk(dc_id: str, direction: Literal["above", "below"]) -> DocumentChunk | None:
 	"""
-	Returns the immediate neighboring chunk if it exists and belongs to an active,
-	ready document. Returns None if there is no neighbor.
+	Returns the immediate neighboring chunk if it exists. Returns None if there is no neighbor.
 	May raise Exceptions for database failures.
 	"""
 ```
-
-Never return chunks from inactive or failed documents.
 
 ---
 
@@ -364,7 +371,7 @@ Expected ingestion failures:
 - PDF is encrypted and cannot be read without a configured password.
 - PDF has no usable extracted text.
 - PDF content stream is too large to safely parse.
-- OpenAI embedding or QA-generation call fails.
+- Required OpenAI direct embedding call fails.
 - Database transaction fails and must be retried or surfaced.
 
 Expected retrieval failures:
@@ -389,7 +396,7 @@ Before writing feature code:
 - Ensure the target Postgres environment has the pgvector extension installed.
 - Register pgvector on every psycopg connection.
 - Define the RAG config file path and schema.
-- Decide whether old document versions are retained inactive or deleted.
+- Delete old rows by `filename` during successful replacement ingestion.
 
 Minimum tests:
 
@@ -398,8 +405,8 @@ Minimum tests:
 - Reject a PDF with no extractable text.
 - Split oversized text without exceeding `MAX_CHUNK_CHARS`.
 - Link chunk neighbors correctly.
-- Skip re-ingestion when source, content hash, extractor slug, and embedding model match.
-- Replace or deactivate the old active document after successful re-ingestion.
-- Leave the old active document intact when replacement ingestion fails.
-- Deduplicate direct and QA embedding matches for the same chunk.
-- Never return chunks from inactive or failed documents.
+- Skip re-ingestion when filename, content hash, extractor slug, and embedding model match.
+- Replace old rows for a filename only after successful re-ingestion.
+- Leave old rows for a filename intact when replacement ingestion fails.
+- Generate and store completion embeddings with `typ = 'completion'`.
+- Deduplicate direct, QA, and completion embedding matches for the same chunk.

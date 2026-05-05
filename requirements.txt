@@ -1,4 +1,4 @@
-pypdf==6.10.2
+pdfminer.six==20260107
 pgvector==0.4.2
 numpy==2.4.4
 openai==2.34.0

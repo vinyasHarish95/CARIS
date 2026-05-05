@@ -166,37 +166,37 @@ pool = ConnectionPool(..., configure=configure_rag_connection)
 
 ## Ingestion
 
-Ingestion must be idempotent and must leave the database containing only fully prepared documents. Since the schema has no active/failed lifecycle columns, do not insert a document row until its chunks and required direct embeddings are ready to insert in the same transaction.
+Ingestion must be idempotent and all-or-nothing for a startup run. Since the schema has no active/failed lifecycle columns, prepare all new/replaced documents fully before deleting or replacing any existing rows. If any configured source fails extraction, chunking, direct embedding, augmented generation, augmented embedding, or insert preparation, abort ingestion and leave existing database contents unchanged.
 
 High-level startup flow:
 
 1. Validate that every configured source is a `.pdf` and that configured `name` and `filename` values are unique.
-2. For each source PDF, read bytes and compute `content_hash`.
-3. In a short transaction, check for a `documents` row with the same `name`, `filename`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
-4. If found, skip that document.
-5. Otherwise, do this (outside of any DB transaction):
+2. Read bytes for every configured source PDF and compute `content_hash`.
+3. In a short transaction, load existing `documents` rows needed to determine which configured documents are already current.
+4. Reuse any existing document with the same `name`, `filename`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
+5. Outside any DB transaction, fully prepare every configured document that is not already current:
 	1. Extract per-page text with `pdfminer.high_level.extract_pages`.
-	2. Reject the document if no page has usable text after stripping whitespace.
+	2. Reject the document if no page has usable normalized text after stripping whitespace.
 	3. Compute `extracted_text_hash` from the full extracted text used for chunking.
-	4. Build page-local chunks:
-		See ### Chunking below for details
-		Note: in all cases, call .strip() on items after .split() or wherever else reasonable for cleanliness
+	4. Build page-local chunks according to [Chunking](#chunking).
 	5. Generate direct embeddings for every chunk.
-	6. Use LLM calls to generate QA prompts and completion statements for every chunk as well, then embed the generated texts.
-6. In one transaction:
-	1. Delete any existing `documents` rows with the same `name` or `filename`.
-	2. Insert the new `Document`.
-	3. Insert all `DocumentChunk` rows with `above_dc_id` and `below_dc_id` initially null.
-	4. Update chunk neighbor IDs after all chunk rows exist.
-	5. Insert all `DocumentChunkEmbedding` rows.
-	6. Commit.
-7. After all configured documents are processed, delete `documents` rows whose `(name, filename)` pair is no longer configured.
+	6. Use LLM calls to generate QA prompts and completion statements for every chunk, then embed the generated texts.
+6. In one transaction, after every configured document has either been reused or fully prepared:
+	1. Delete any existing `documents` rows with the same `name` or `filename` as a prepared replacement document.
+	2. Insert all prepared `Document` rows.
+	3. Insert all prepared `DocumentChunk` rows with `above_dc_id` and `below_dc_id` initially null.
+	4. Update chunk neighbor IDs after all prepared chunk rows exist.
+	5. Insert all prepared `DocumentChunkEmbedding` rows.
+	6. Delete `documents` rows whose `(name, filename)` pair is no longer configured.
+	7. Commit.
 
 ### PDF Extraction
 
 Use `pdfminer.six==20260107`:
 
 ```python
+import re
+
 from pdfminer.high_level import extract_pages
 from pdfminer.layout import LAParams, LTTextContainer
 
@@ -210,13 +210,16 @@ for page_idx, page_layout in enumerate(extract_pages(source_path, laparams=lapar
 		for element in page_layout
 		if isinstance(element, LTTextContainer)
 	]
-	text = "".join(text_parts) # we should also do some whitespace cleaning to prevent no space, but also multi-space
+	raw_text = "".join(text_parts)
+	text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+	text = "\n".join(" ".join(line.split()) for line in text.split("\n"))
+	text = re.sub(r"\n{3,}", "\n\n", text).strip()
 ```
 
 Implementation constraints:
 
 - Check file suffix before opening.
-- Drop pages whose extracted text is empty after `.strip()` (but ensure page numbers, etc. are still correct).
+- Drop pages whose normalized extracted text is empty after `.strip()`; preserve physical page numbering for retained pages.
 - Preserve physical page number on every chunk.
 - Do not merge chunks across pages. Page-local chunks make citations exact.
 
@@ -224,12 +227,12 @@ Implementation constraints:
 
 For each page:
 
-1. Split page text by `"\n\n"`.
-2. Strip each candidate.
-3. Drop empty candidates.
-4. If a candidate exceeds `MAX_CHUNK_CHARS`, split by `"\n"` and greedily pack lines.
-5. If a line still exceeds `MAX_CHUNK_CHARS`, split by `" "` and greedily pack words.
-6. If a word still exceeds `MAX_CHUNK_CHARS`, force-slice it.
+1. Use normalized page text from PDF extraction.
+2. If the page text is no longer than `MAX_CHUNK_CHARS`, store it as one chunk.
+3. Otherwise, split page text by `"\n\n"`, strip each candidate, drop empty candidates, and greedily pack chunks no larger than `MAX_CHUNK_CHARS`.
+4. If any candidate still exceeds `MAX_CHUNK_CHARS`, split that candidate by `"\n"` and greedily pack lines.
+5. If any line still exceeds `MAX_CHUNK_CHARS`, split that line by `" "` and greedily pack words.
+6. If any word still exceeds `MAX_CHUNK_CHARS`, force-slice it.
 7. Assign monotonically increasing `chunk_idx` across the whole document.
 8. Set `page_start == page_end == physical_page_number`.
 9. Link `above_dc_id` and `below_dc_id` after all chunk IDs are known.
@@ -248,6 +251,14 @@ Initial policy:
 - Generate up to 32 questions per chunk.
 - Generate up to 32 completion statements per chunk.
 - Can be less if there genuinely is not enough info in the chunk, or if the chunk is non-substantive.
+- Augmented generation and embedding are required. If the LLM call, output validation, or embedding call fails, abort the startup ingestion run and leave existing database contents unchanged.
+- Returning zero QA/completion strings is allowed only when the chunk is genuinely non-substantive; this should be an explicit generation result, not a swallowed failure.
+
+Integrity invariants:
+
+- Every stored document has at least one chunk.
+- Every stored chunk has exactly one direct embedding.
+- Every stored chunk has completed augmented generation, with zero or more QA embeddings and zero or more completion embeddings.
 
 ---
 
@@ -279,8 +290,8 @@ Validation:
 
 - `text.strip()` must be non-empty.
 - `n_res` must be between 1 and `MAX_RAG_RESULTS`.
-- The implementation must retrieve *all* embeddings in the database (yes, all) and create a RetrievedChunk internally for each, and only then pick the top `n_res` to return, because multiple direct, QA, and completion embeds can point at the same chunk. At our scale, a full retrieval has acceptable overhead and is simpler to implement reliably and correctly.
-- Since one chunk can have multiple direct, QA, and completion embeddings, we must deduplicate before returning the top `n_res` unique chunks
+- The implementation must retrieve *all* embeddings in the database (yes, all), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. At our scale, a full retrieval has acceptable overhead and is simpler to implement reliably and correctly.
+- Each chunk must have exactly one direct embedding, and may have many QA and completion embeddings. Deduplication keeps the best-scoring embedding match per chunk before final sorting.
 
 ---
 
@@ -291,7 +302,10 @@ The LLM should be able to request adjacent chunks when a retrieved chunk looks t
 ```python
 def get_neighbor_chunk(dc_id: str, direction: Literal["above", "below"]) -> DocumentChunk | None:
 	"""
-	Returns the immediate neighboring chunk if it exists. Returns None if there is no neighbor.
+	Returns the immediate neighboring chunk from the same document if it exists.
+	Returns None if there is no neighbor.
 	May raise Exceptions for database failures.
 	"""
 ```
+
+If a stored neighbor ID points to a chunk with a different `source_doc_id`, treat that as database corruption and raise.

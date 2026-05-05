@@ -179,11 +179,7 @@ High-level startup flow:
 	2. Reject the document if no page has usable text after stripping whitespace.
 	3. Compute `extracted_text_hash` from the full extracted text used for chunking.
 	4. Build page-local chunks:
-		1. If the page content fits fully in MAX_CHUNK_CHARS, use it whole
-		2. If not, attempt to split by paragraph, i.e. "\n\n", and iteratively accumulate chunks no larger than MAX_CHUNK_CHARS
-		3. If splitting by "\n\n" yields items that are too large, split those items by "\n" and similarly accumulate
-		4. If splitting by "\n" further does not fit, split the violators by " " and similarly accumulate
-		5. If even splitting by " " does not fit, you may finally force slice the string
+		See ### Chunking below for details
 		Note: in all cases, call .strip() on items after .split() or wherever else reasonable for cleanliness
 	5. Generate direct embeddings for every chunk.
 	6. Use LLM calls to generate QA prompts and completion statements for every chunk as well, then embed the generated texts.
@@ -214,15 +210,13 @@ for page_idx, page_layout in enumerate(extract_pages(source_path, laparams=lapar
 		for element in page_layout
 		if isinstance(element, LTTextContainer)
 	]
-	text = "".join(text_parts)
+	text = "".join(text_parts) # we should also do some whitespace cleaning to prevent no space, but also multi-space
 ```
 
 Implementation constraints:
 
 - Check file suffix before opening.
-- Use `LAParams()` defaults initially; tune `char_margin`, `word_margin`, `line_margin`, `boxes_flow`, and `detect_vertical` only with corpus-specific evidence.
-- Apply file size, page count, and extraction time limits before or during extraction to avoid pathological PDFs blocking startup.
-- Drop pages whose extracted text is empty after `.strip()`.
+- Drop pages whose extracted text is empty after `.strip()` (but ensure page numbers, etc. are still correct).
 - Preserve physical page number on every chunk.
 - Do not merge chunks across pages. Page-local chunks make citations exact.
 
@@ -240,32 +234,20 @@ For each page:
 8. Set `page_start == page_end == physical_page_number`.
 9. Link `above_dc_id` and `below_dc_id` after all chunk IDs are known.
 
-Do not invent headings from layout heuristics in the first implementation.
-
-Paragraphs that visually continue across a page boundary should remain split into separate page-local chunks. `pdfminer.six` exposes layout objects and positions, but PDF text usually does not contain reliable semantic paragraph-continuation metadata. Keep stored chunks non-overlapping and use `above_dc_id` / `below_dc_id` plus retrieval-time neighbor expansion for continuity. Add overlapping stored chunks only if evaluation shows boundary-related recall failures.
+Do not invent headings from layout heuristics. Paragraphs that visually continue across a page boundary should remain split into separate page-local chunks. `pdfminer.six` exposes layout objects and positions, but PDF text usually does not contain reliable semantic paragraph-continuation metadata. Keep stored chunks non-overlapping and use `above_dc_id` / `below_dc_id` plus retrieval-time neighbor expansion for continuity.
 
 ### Augmented Embeddings
 
-For each eligible chunk, optionally generate a small set of additional strings that improve retrieval coverage:
+For each chunk, generate a comprehensive set of additional strings that improve retrieval coverage:
 
 - Questions whose answers could involve the chunk. Store each generated question in `embedded_text` with `typ = 'qa'`.
 - Completion statements that can be completed from the chunk, not questions, e.g. condition/action or fact-completion phrasing. Store each generated statement in `embedded_text` with `typ = 'completion'`.
 
 Initial policy:
 
-- Generate up to 3 questions per chunk.
-- Generate up to 3 completion statements per chunk.
-- Skip augmented embedding generation entirely when the augmentation generation model is `None`.
-- Do not generate augmented embeddings for chunks shorter than 80 characters unless evaluation shows value.
-- If augmentation generation fails for a chunk, still store the direct embedding and continue ingestion.
-- Log augmentation-generation failures for visibility.
-
-Integrity invariants:
-
-- Every stored document has at least one chunk.
-- Every stored chunk has exactly one direct embedding.
-- QA and completion embeddings are optional, but if present they must reference an existing chunk.
-- Retrieval reads all stored documents.
+- Generate up to 32 questions per chunk.
+- Generate up to 32 completion statements per chunk.
+- Can be less if there genuinely is not enough info in the chunk, or if the chunk is non-substantive.
 
 ---
 
@@ -297,54 +279,8 @@ Validation:
 
 - `text.strip()` must be non-empty.
 - `n_res` must be between 1 and `MAX_RAG_RESULTS`.
-- The implementation should overfetch embedding candidates, e.g. `max(n_res * 5, 20)`, because direct, QA, and completion embeddings can point to the same chunk.
-
-Deduplication:
-
-1. Search `document_chunk_embeddings` joined to `document_chunks` and `documents`.
-2. Order candidate embeddings by cosine distance ascending.
-3. Group by `source_dc_id`.
-4. Keep the best match per chunk.
-5. Convert distance to score with `1 - distance`.
-6. Sort unique chunks by best score descending.
-7. Return at most `n_res`.
-
-Sketch SQL:
-
-```sql
-WITH candidate_embeddings AS (
-	SELECT
-		dce.source_dc_id,
-		dce.typ,
-		dce.embedded_text,
-		dce.embedding <=> %(query_embedding)s AS distance
-	FROM document_chunk_embeddings dce
-	JOIN document_chunks dc ON dc.dc_id = dce.source_dc_id
-	JOIN documents d ON d.doc_id = dc.source_doc_id
-	ORDER BY distance
-	LIMIT %(candidate_limit)s
-),
-best_per_chunk AS (
-	SELECT DISTINCT ON (source_dc_id)
-		source_dc_id,
-		typ,
-		embedded_text,
-		distance
-	FROM candidate_embeddings
-	ORDER BY source_dc_id, distance
-)
-SELECT
-	d.*,
-	dc.*,
-	best_per_chunk.typ,
-	best_per_chunk.embedded_text,
-	1 - best_per_chunk.distance AS score
-FROM best_per_chunk
-JOIN document_chunks dc ON dc.dc_id = best_per_chunk.source_dc_id
-JOIN documents d ON d.doc_id = dc.source_doc_id
-ORDER BY score DESC
-LIMIT %(n_res)s;
-```
+- The implementation must retrieve *all* embeddings in the database (yes, all) and create a RetrievedChunk internally for each, and only then pick the top `n_res` to return, because multiple direct, QA, and completion embeds can point at the same chunk. At our scale, a full retrieval has acceptable overhead and is simpler to implement reliably and correctly.
+- Since one chunk can have multiple direct, QA, and completion embeddings, we must deduplicate before returning the top `n_res` unique chunks
 
 ---
 
@@ -359,54 +295,3 @@ def get_neighbor_chunk(dc_id: str, direction: Literal["above", "below"]) -> Docu
 	May raise Exceptions for database failures.
 	"""
 ```
-
----
-
-## Error Handling
-
-Expected ingestion failures:
-
-- Configured source is not `.pdf`.
-- File is missing or unreadable.
-- PDF is encrypted and cannot be read without a configured password.
-- PDF has no usable extracted text.
-- PDF content stream is too large to safely parse.
-- Required OpenAI direct embedding call fails.
-- Database transaction fails and must be retried or surfaced.
-
-Expected retrieval failures:
-
-- Empty query text.
-- Invalid `n_res`.
-- OpenAI embedding call fails.
-- Database query fails.
-
-The public retrieval tool should distinguish empty corpus from failure:
-
-- Empty corpus: return `[]`.
-- Invalid input or backend failure: raise.
-
----
-
-## Implementation Checklist
-
-Before writing feature code:
-
-- Add an Alembic migration for the three tables and `CREATE EXTENSION IF NOT EXISTS vector`.
-- Ensure the target Postgres environment has the pgvector extension installed.
-- Register pgvector on every psycopg connection.
-- Define the RAG config file path and schema.
-- Delete old rows by `filename` during successful replacement ingestion.
-
-Minimum tests:
-
-- Reject non-PDF config entries.
-- Extract a small multi-page PDF and preserve 1-indexed page numbers.
-- Reject a PDF with no extractable text.
-- Split oversized text without exceeding `MAX_CHUNK_CHARS`.
-- Link chunk neighbors correctly.
-- Skip re-ingestion when filename, content hash, extractor slug, and embedding model match.
-- Replace old rows for a filename only after successful re-ingestion.
-- Leave old rows for a filename intact when replacement ingestion fails.
-- Generate and store completion embeddings with `typ = 'completion'`.
-- Deduplicate direct, QA, and completion embedding matches for the same chunk.

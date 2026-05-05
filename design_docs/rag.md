@@ -91,11 +91,13 @@ class DocumentChunkEmbedding:
 
 ## Database
 
-Use Postgres with the `pgvector` extension. Use the Python `pgvector` package with psycopg so vectors are inserted and queried as first-class `vector` values instead of ad hoc strings, JSON, or byte blobs.
+Use Postgres with the `pgvector` extension. Use the Python `pgvector` package with psycopg so vectors are inserted and queried as first-class `vector` values instead of ad-hoc strings, JSON, or byte blobs.
 
 Every DB operation, including reads, must happen inside a transaction. Use Postgres `SERIALIZABLE` isolation.
 
 ### Tables
+
+(add `IF NOT EXISTS`, etc. where appropriate)
 
 Table: `documents`
 
@@ -105,24 +107,10 @@ CREATE TABLE documents (
 	emb_mod_slug text NOT NULL,
 	extractor_slug text NOT NULL,
 	name text NOT NULL,
-	source_uri text NOT NULL,
-	source_type text NOT NULL CHECK (source_type = 'pdf'),
-	content bytea NOT NULL,
+	filename text NOT NULL,
 	content_hash char(64) NOT NULL,
-	extracted_text_hash char(64) NOT NULL,
-	is_active boolean NOT NULL,
-	ingest_status text NOT NULL CHECK (ingest_status IN ('ready', 'failed')),
-	created_at timestamptz NOT NULL DEFAULT now(),
-	updated_at timestamptz NOT NULL DEFAULT now()
+	extracted_text_hash char(64) NOT NULL
 );
-
-CREATE UNIQUE INDEX documents_active_source_idx
-ON documents (source_uri)
-WHERE is_active;
-
-CREATE INDEX documents_ready_lookup_idx
-ON documents (source_uri, content_hash, extractor_slug, emb_mod_slug)
-WHERE is_active AND ingest_status = 'ready';
 ```
 
 Table: `document_chunks`
@@ -136,15 +124,10 @@ CREATE TABLE document_chunks (
 	content_hash char(64) NOT NULL,
 	page_start integer NOT NULL CHECK (page_start >= 1),
 	page_end integer NOT NULL CHECK (page_end >= page_start),
-	section_path text[] NOT NULL DEFAULT '{}',
 	above_dc_id char(64) REFERENCES document_chunks(dc_id) ON DELETE SET NULL,
 	below_dc_id char(64) REFERENCES document_chunks(dc_id) ON DELETE SET NULL,
-	created_at timestamptz NOT NULL DEFAULT now(),
 	UNIQUE (source_doc_id, chunk_idx)
 );
-
-CREATE INDEX document_chunks_source_doc_idx
-ON document_chunks (source_doc_id, chunk_idx);
 ```
 
 Table: `document_chunk_embeddings`
@@ -157,16 +140,8 @@ CREATE TABLE document_chunk_embeddings (
 	source_dc_id char(64) NOT NULL REFERENCES document_chunks(dc_id) ON DELETE CASCADE,
 	embedded_text text NOT NULL,
 	embedding vector(1536) NOT NULL,
-	typ text NOT NULL CHECK (typ IN ('direct', 'qa')),
-	created_at timestamptz NOT NULL DEFAULT now()
+	typ text NOT NULL CHECK (typ IN ('direct', 'qa', 'completion'))
 );
-
-CREATE INDEX document_chunk_embeddings_source_dc_idx
-ON document_chunk_embeddings (source_dc_id);
-
-CREATE INDEX document_chunk_embeddings_embedding_hnsw_cosine_idx
-ON document_chunk_embeddings
-USING hnsw (embedding vector_cosine_ops);
 ```
 
 Use cosine distance (`embedding <=> query_embedding`) for nearest-neighbor ordering. Store raw OpenAI embeddings unless we intentionally request a smaller dimension from the embedding API. If dimensions are manually changed after generation, normalize consistently before saving.
@@ -191,28 +166,25 @@ pool = ConnectionPool(..., configure=configure_rag_connection)
 
 ## Ingestion
 
-Ingestion must be idempotent and must not make old ready data unusable until a replacement is fully ready.
-
 High-level startup flow:
 
-1. Load and validate the RAG config.
-2. For each configured PDF, read bytes and compute `content_hash`.
-3. In a short transaction, check for an active, ready `documents` row with the same `source_uri`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
-4. If found, skip that document.
-5. Outside any DB transaction:
+1. For each source PDF, read bytes and compute `content_hash`.
+2. In a short transaction, check for an active, ready `documents` row with the same `source_uri`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
+3. If found, skip that document.
+4. Outside any DB transaction:
 	1. Extract per-page text with `pdfminer.high_level.extract_pages`.
 	2. Reject the document if no page has usable text after stripping whitespace.
 	3. Build page-local chunks.
 	4. Generate direct embeddings for every chunk.
 	5. If `qa_generation_model` is configured, generate QA prompts for every chunk, then embed the generated questions.
-6. In one short transaction:
+5. In one short transaction:
 	1. Mark any old active row for the same `source_uri` inactive, or delete it if historical versions are not needed.
 	2. Insert the new `Document`.
 	3. Insert all `DocumentChunk` rows with `above_dc_id` and `below_dc_id` initially null.
 	4. Update chunk neighbor IDs after all chunk rows exist.
 	5. Insert all `DocumentChunkEmbedding` rows.
 	6. Commit.
-7. After all configured documents are processed, mark active documents whose `source_uri` is no longer configured inactive, or delete them if historical versions are not needed.
+6. After all configured documents are processed, mark active documents whose `source_uri` is no longer configured inactive, or delete them if historical versions are not needed.
 
 If extraction, embedding, QA generation, or insert preparation fails, do not modify the previously active ready row. Surface the failure clearly in startup logs or startup health state.
 

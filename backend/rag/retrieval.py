@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import logging
 import math
 from typing import Literal, cast
 
@@ -13,6 +14,9 @@ from psycopg import sql
 from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
 from backend.rag.embeddings import Embedder, EmbeddingType, embed_texts
 from constants import MAX_RAG_RESULTS, N_EMBD
+
+
+logger = logging.getLogger(__name__)
 
 
 class RetrievalError(Exception):
@@ -85,6 +89,7 @@ def find_similar_chunks(
 	Each stored embedding is scored before deduplicating by source chunk. The best
 	matching embedding per chunk determines the returned score and matched text.
 	"""
+	logger.info("Running RAG retrieval: query_chars=%s n_res=%s", len(text), n_res)
 	query_embedding = _embed_query(text, n_res, embedder)
 	candidates = _load_embedding_candidates(tables)
 	best_by_chunk: dict[str, RetrievedChunk] = {}
@@ -102,11 +107,19 @@ def find_similar_chunks(
 		if current_best is None or retrieved_chunk.score > current_best.score:
 			best_by_chunk[candidate.chunk.dc_id] = retrieved_chunk
 
-	return sorted(
+	results = sorted(
 		best_by_chunk.values(),
 		key=lambda retrieved_chunk: retrieved_chunk.score,
 		reverse=True,
 	)[:n_res]
+	logger.info(
+		"Finished RAG retrieval: candidates=%s unique_chunks=%s returned=%s top_score=%s",
+		len(candidates),
+		len(best_by_chunk),
+		len(results),
+		results[0].score if results else None,
+	)
+	return results
 
 
 def get_neighbor_chunk(
@@ -122,6 +135,7 @@ def get_neighbor_chunk(
 
 	tables.validate()
 	neighbor_col = "above_dc_id" if direction == "above" else "below_dc_id"
+	logger.info("Loading RAG neighbor chunk: dc_id=%s direction=%s", dc_id, direction)
 	with connect_rag() as conn:
 		with conn.transaction():
 			row = conn.execute(
@@ -148,11 +162,13 @@ def get_neighbor_chunk(
 				(dc_id,),
 			).fetchone()
 			if row is None:
+				logger.info("RAG source chunk not found for neighbor lookup: dc_id=%s", dc_id)
 				return None
 
 			source_chunk = _row_to_chunk(row[:9])
 			neighbor_dc_id = row[9]
 			if neighbor_dc_id is None:
+				logger.info("RAG chunk has no neighbor: dc_id=%s direction=%s", dc_id, direction)
 				return None
 
 			neighbor_row = conn.execute(
@@ -175,13 +191,29 @@ def get_neighbor_chunk(
 				(neighbor_dc_id,),
 			).fetchone()
 			if neighbor_row is None:
+				logger.warning(
+					"RAG neighbor ID does not resolve: dc_id=%s neighbor_dc_id=%s",
+					dc_id,
+					neighbor_dc_id,
+				)
 				return None
 
 			neighbor_chunk = _row_to_chunk(neighbor_row)
 			if neighbor_chunk.source_doc_id != source_chunk.source_doc_id:
+				logger.error(
+					"RAG neighbor corruption: dc_id=%s neighbor_dc_id=%s",
+					dc_id,
+					neighbor_dc_id,
+				)
 				raise NeighborCorruptionError(
 					"Stored neighbor points to a chunk from another document"
 				)
+			logger.info(
+				"Loaded RAG neighbor chunk: dc_id=%s neighbor_dc_id=%s direction=%s",
+				dc_id,
+				neighbor_dc_id,
+				direction,
+			)
 			return neighbor_chunk
 
 
@@ -237,6 +269,7 @@ def _load_embedding_candidates(
 				)
 			).fetchall()
 
+	logger.debug("Loaded RAG embedding candidates: count=%s", len(rows))
 	return tuple(_row_to_candidate(row) for row in rows)
 
 

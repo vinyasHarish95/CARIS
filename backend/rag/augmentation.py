@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import json
+import logging
 from typing import Any
 
 from openai import OpenAI
@@ -19,6 +20,7 @@ from config import LLM_MODEL
 
 
 MAX_AUGMENTED_TEXTS_PER_TYPE: int = 32
+logger = logging.getLogger(__name__)
 
 _AUGMENTATION_SCHEMA: dict[str, object] = {
 	"type": "object",
@@ -59,6 +61,11 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 
 	import _env  # noqa: F401
 
+	logger.info(
+		"Generating RAG chunk augmentations: chars=%s model=%s",
+		len(chunk_content),
+		LLM_MODEL,
+	)
 	client = OpenAI()
 	response = client.responses.create(
 		model=LLM_MODEL,
@@ -86,7 +93,14 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 		max_output_tokens=10000,
 		store=False,
 	)
-	return parse_chunk_augmentation_json(_response_output_text(response))
+	augmentations = parse_chunk_augmentation_json(_response_output_text(response))
+	logger.info(
+		"Generated RAG chunk augmentations: questions=%s completions=%s non_substantive=%s",
+		len(augmentations.questions),
+		len(augmentations.completions),
+		augmentations.non_substantive,
+	)
+	return augmentations
 
 
 def parse_chunk_augmentation_json(raw_json: str) -> ChunkAugmentations:
@@ -144,15 +158,21 @@ def build_augmented_embedding_drafts(
 		+ [("completion", completion) for completion in augmentations.completions]
 	)
 	if not typed_texts:
+		logger.info("RAG chunk has no augmented embeddings: dc_id=%s", chunk.dc_id)
 		return ()
 
+	logger.info(
+		"Building augmented RAG embeddings: dc_id=%s count=%s",
+		chunk.dc_id,
+		len(typed_texts),
+	)
 	embeddings = embedder(tuple(text for _, text in typed_texts))
 	if len(embeddings) != len(typed_texts):
 		raise AugmentationValidationError(
 			f"Expected {len(typed_texts)} augmented embeddings, got {len(embeddings)}"
 		)
 
-	return tuple(
+	drafts = tuple(
 		DocumentChunkEmbeddingDraft(
 			dce_id=new_rag_id(),
 			source_dc_id=chunk.dc_id,
@@ -162,6 +182,8 @@ def build_augmented_embedding_drafts(
 		)
 		for (typ, text), embedding in zip(typed_texts, embeddings, strict=True)
 	)
+	logger.info("Built augmented RAG embeddings: dc_id=%s count=%s", chunk.dc_id, len(drafts))
+	return drafts
 
 
 def _validate_text_list(raw_value: Any, field_name: str) -> tuple[str, ...]:

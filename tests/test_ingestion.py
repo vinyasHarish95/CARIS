@@ -6,6 +6,10 @@ import shutil
 from psycopg import sql
 import pytest
 
+from backend.entrypoint import (
+	RagDatabaseSanityCheckError,
+	sanity_check_rag_database,
+)
 from backend.rag import (
 	DocumentChunkDraft,
 	DocumentChunkEmbeddingDraft,
@@ -351,3 +355,87 @@ def test_ingest_rag_documents_rejects_prepared_source_mismatch(
 		ingest_rag_documents(rag_docs_dir, TEST_TABLES, mismatched_preparer)
 
 	assert _document_rows() == []
+
+
+def test_sanity_check_rag_database_accepts_expected_ingested_rows(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+
+	result = sanity_check_rag_database(rag_docs_dir, TEST_TABLES)
+
+	assert result.expected_documents == 1
+	assert result.actual_documents == 1
+	assert result.total_chunks == 1
+	assert result.total_embeddings == 3
+
+
+def test_sanity_check_rag_database_rejects_unexpected_document_rows(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						doc_id,
+						emb_mod_slug,
+						extractor_slug,
+						name,
+						filename,
+						content_hash,
+						extracted_text_hash
+					)
+					VALUES (%s, %s, %s, %s, %s, %s, %s)
+					"""
+				).format(sql.Identifier(TEST_TABLES.documents)),
+				(
+					_hex_id(999),
+					EMBEDDING_MODEL_SLUG,
+					EXTRACTOR_SLUG,
+					"Unexpected",
+					"unexpected.pdf",
+					hash_bytes(b"unexpected pdf bytes"),
+					hash_text("unexpected text"),
+				),
+			)
+
+	with pytest.raises(RagDatabaseSanityCheckError, match="Unexpected RAG document rows"):
+		sanity_check_rag_database(rag_docs_dir, TEST_TABLES)
+
+
+def test_sanity_check_rag_database_rejects_source_hash_mismatch(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"changed pdf bytes"),),
+	)
+
+	with pytest.raises(RagDatabaseSanityCheckError, match="hash mismatch"):
+		sanity_check_rag_database(rag_docs_dir, TEST_TABLES)

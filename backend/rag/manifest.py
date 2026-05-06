@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_RAG_DOCS_DIR = PROJECT_ROOT / "rag_docs"
+logger = logging.getLogger(__name__)
 
 
 class ManifestError(Exception):
@@ -30,6 +32,7 @@ class ManifestEntry:
 def load_manifest(rag_docs_dir: str | Path = DEFAULT_RAG_DOCS_DIR) -> tuple[ManifestEntry, ...]:
 	rag_docs_path = Path(rag_docs_dir)
 	manifest_path = rag_docs_path / "manifest.json"
+	logger.info("Loading RAG manifest: %s", manifest_path)
 	with manifest_path.open(encoding="utf-8") as f:
 		raw_manifest = json.load(f)
 
@@ -49,6 +52,7 @@ def load_manifest(rag_docs_dir: str | Path = DEFAULT_RAG_DOCS_DIR) -> tuple[Mani
 		seen_filenames.add(entry.filename)
 		entries.append(entry)
 
+	logger.info("Loaded %s RAG manifest entries", len(entries))
 	return tuple(entries)
 
 

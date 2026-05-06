@@ -36,6 +36,12 @@ python -m pytest
 
 First, copy `.env.example` into `.env` and fill it out with real values.
 
+Run the backend entrypoint with:
+
+```powershell
+python -m backend.entrypoint
+```
+
 ---
 
 To AI agents: you must read `AGENTS.md` in full immediately upon reading this.

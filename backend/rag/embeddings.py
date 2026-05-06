@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+import logging
 from typing import Literal
 
 from openai import OpenAI
@@ -15,6 +16,7 @@ from constants import N_EMBD
 
 EmbeddingType = Literal["direct", "qa", "completion"]
 Embedder = Callable[[Sequence[str]], tuple[tuple[float, ...], ...]]
+logger = logging.getLogger(__name__)
 
 
 class EmbeddingError(Exception):
@@ -45,10 +47,12 @@ class DocumentChunkEmbeddingDraft:
 def embed_texts(texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
 	clean_texts = _validate_embedding_texts(texts)
 	if not clean_texts:
+		logger.debug("Skipping empty RAG embedding batch")
 		return ()
 
 	import _env  # noqa: F401
 
+	logger.info("Embedding RAG text batch: count=%s model=%s", len(clean_texts), EMBEDDING_MODEL)
 	client = OpenAI()
 	response = client.embeddings.create(model=EMBEDDING_MODEL, input=list(clean_texts))
 	embeddings = tuple(
@@ -56,6 +60,7 @@ def embed_texts(texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
 		for item in response.data
 	)
 	_validate_embedding_count(expected=len(clean_texts), actual=len(embeddings))
+	logger.info("Embedded RAG text batch: count=%s dimensions=%s", len(embeddings), N_EMBD)
 	return embeddings
 
 
@@ -64,13 +69,14 @@ def build_direct_embedding_drafts(
 	embedder: Embedder = embed_texts,
 ) -> tuple[DocumentChunkEmbeddingDraft, ...]:
 	texts = tuple(chunk.content for chunk in chunks)
+	logger.info("Building direct RAG embeddings: chunks=%s", len(chunks))
 	embeddings = tuple(
 		_validate_embedding_vector(embedding)
 		for embedding in embedder(texts)
 	)
 	_validate_embedding_count(expected=len(chunks), actual=len(embeddings))
 
-	return tuple(
+	drafts = tuple(
 		DocumentChunkEmbeddingDraft(
 			dce_id=new_rag_id(),
 			source_dc_id=chunk.dc_id,
@@ -80,6 +86,8 @@ def build_direct_embedding_drafts(
 		)
 		for chunk, embedding in zip(chunks, embeddings, strict=True)
 	)
+	logger.info("Built direct RAG embeddings: count=%s", len(drafts))
+	return drafts
 
 
 def _validate_embedding_texts(texts: Sequence[str]) -> tuple[str, ...]:

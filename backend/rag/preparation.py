@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import logging
 
 from backend.rag.augmentation import (
 	ChunkAugmentations,
@@ -22,6 +23,7 @@ from constants import N_EMBD
 
 
 AugmentationGenerator = Callable[[str], ChunkAugmentations]
+logger = logging.getLogger(__name__)
 
 
 class PreparationError(Exception):
@@ -45,6 +47,7 @@ def prepare_rag_document(
 	augmentation_generator: AugmentationGenerator = generate_chunk_augmentations,
 	augmentation_embedder: Embedder = embed_texts,
 ) -> PreparedRagDocument:
+	logger.info("Preparing full RAG document: name=%s filename=%s", entry.name, entry.filename)
 	document = prepare_document_from_manifest_entry(entry)
 	direct_embeddings = build_direct_embedding_drafts(
 		document.chunks,
@@ -70,6 +73,13 @@ def prepare_rag_document(
 		augmented_embeddings=tuple(augmented_embeddings),
 	)
 	validate_prepared_rag_document(prepared_document, augmented_chunk_ids)
+	logger.info(
+		"Prepared full RAG document: filename=%s chunks=%s direct_embeddings=%s augmented_embeddings=%s",
+		document.filename,
+		len(document.chunks),
+		len(direct_embeddings),
+		len(augmented_embeddings),
+	)
 	return prepared_document
 
 

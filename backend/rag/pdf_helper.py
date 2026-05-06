@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 import re
 
 from pdfminer.high_level import extract_pages
 from pdfminer.layout import LAParams, LTTextContainer
+
+
+logger = logging.getLogger(__name__)
 
 
 class PdfExtractionError(Exception):
@@ -48,6 +52,7 @@ def extract_pdf_text(source_path: str | Path) -> PdfText:
 	if not path.is_file():
 		raise FileNotFoundError(path)
 
+	logger.info("Extracting RAG PDF text: %s", path)
 	pages: list[PdfPageText] = []
 	for page_idx, page_layout in enumerate(extract_pages(str(path), laparams=LAParams())):
 		text_parts = [
@@ -61,10 +66,18 @@ def extract_pdf_text(source_path: str | Path) -> PdfText:
 			pages.append(PdfPageText(page_number=page_idx + 1, text=text))
 
 	if not pages:
+		logger.warning("RAG PDF has no usable extracted text: %s", path)
 		raise EmptyPdfTextError(f"PDF has no usable extracted text: {path}")
 
+	full_text = "\n\n".join(page.text for page in pages)
+	logger.info(
+		"Extracted RAG PDF text: filename=%s retained_pages=%s chars=%s",
+		path.name,
+		len(pages),
+		len(full_text),
+	)
 	return PdfText(
 		filename=path.name,
 		pages=tuple(pages),
-		full_text="\n\n".join(page.text for page in pages),
+		full_text=full_text,
 	)

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import logging
 import secrets
 
 from constants import MAX_CHUNK_CHARS
 from backend.rag.pdf_helper import PdfText
+
+
+logger = logging.getLogger(__name__)
 
 
 class ChunkingError(Exception):
@@ -52,6 +56,7 @@ def chunk_pdf_text(pdf_text: PdfText) -> tuple[DocumentChunkDraft, ...]:
 				chunk_specs.append((page.page_number, content))
 
 	if not chunk_specs:
+		logger.warning("RAG PDF text has no chunkable content: %s", pdf_text.filename)
 		raise EmptyChunksError(f"PDF text has no chunkable content: {pdf_text.filename}")
 
 	chunks: list[DocumentChunkDraft] = []
@@ -69,7 +74,15 @@ def chunk_pdf_text(pdf_text: PdfText) -> tuple[DocumentChunkDraft, ...]:
 			)
 		)
 
-	return _link_neighbors(chunks)
+	linked_chunks = _link_neighbors(chunks)
+	logger.info(
+		"Chunked RAG PDF text: filename=%s pages=%s chunks=%s max_chunk_chars=%s",
+		pdf_text.filename,
+		len(pdf_text.pages),
+		len(linked_chunks),
+		MAX_CHUNK_CHARS,
+	)
+	return linked_chunks
 
 
 def _split_text(text: str, max_chars: int, separator_idx: int) -> list[str]:

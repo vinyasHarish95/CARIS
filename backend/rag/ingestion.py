@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 
 from psycopg import sql
@@ -22,6 +23,7 @@ from config import EMBEDDING_MODEL_SLUG
 
 
 RagDocumentPreparer = Callable[[ManifestEntry], PreparedRagDocument]
+logger = logging.getLogger(__name__)
 
 
 class IngestionError(Exception):
@@ -67,6 +69,7 @@ def ingest_rag_documents(
 	prepared before the final replace/prune transaction begins.
 	"""
 	tables.validate()
+	logger.info("Starting RAG ingestion: rag_docs_dir=%s", rag_docs_dir)
 	entries = load_manifest(rag_docs_dir)
 	configured_sources = tuple(_read_configured_source(entry) for entry in entries)
 	configured_pairs = tuple(
@@ -76,6 +79,11 @@ def ingest_rag_documents(
 
 	initialize_rag_schema(tables)
 	existing_documents = _load_existing_documents(tables)
+	logger.info(
+		"Loaded RAG ingestion state: configured=%s existing=%s",
+		len(configured_sources),
+		len(existing_documents),
+	)
 
 	sources_to_prepare: list[_ConfiguredSource] = []
 	reused_filenames: list[str] = []
@@ -85,6 +93,11 @@ def ingest_rag_documents(
 		else:
 			sources_to_prepare.append(source)
 
+	logger.info(
+		"RAG ingestion plan: reuse=%s prepare=%s",
+		len(reused_filenames),
+		len(sources_to_prepare),
+	)
 	prepared_documents = tuple(
 		_prepare_changed_source(source, preparer)
 		for source in sources_to_prepare
@@ -92,7 +105,7 @@ def ingest_rag_documents(
 
 	replace_rag_documents(prepared_documents, configured_pairs, tables)
 
-	return RagIngestionResult(
+	result = RagIngestionResult(
 		configured_count=len(configured_sources),
 		reused_count=len(reused_filenames),
 		prepared_count=len(prepared_documents),
@@ -102,9 +115,17 @@ def ingest_rag_documents(
 			for prepared_document in prepared_documents
 		),
 	)
+	logger.info(
+		"Finished RAG ingestion: configured=%s reused=%s prepared=%s",
+		result.configured_count,
+		result.reused_count,
+		result.prepared_count,
+	)
+	return result
 
 
 def _read_configured_source(entry: ManifestEntry) -> _ConfiguredSource:
+	logger.debug("Hashing configured RAG source: filename=%s", entry.filename)
 	return _ConfiguredSource(
 		entry=entry,
 		content_hash=hash_bytes(entry.source_path.read_bytes()),
@@ -113,6 +134,7 @@ def _read_configured_source(entry: ManifestEntry) -> _ConfiguredSource:
 
 def _load_existing_documents(tables: RagTableNames) -> tuple[_ExistingDocument, ...]:
 	tables.validate()
+	logger.debug("Loading existing RAG documents")
 	with connect_rag() as conn:
 		with conn.transaction():
 			rows = conn.execute(
@@ -185,6 +207,11 @@ def _prepare_changed_source(
 	source: _ConfiguredSource,
 	preparer: RagDocumentPreparer,
 ) -> PreparedRagDocument:
+	logger.info(
+		"Preparing changed RAG source: name=%s filename=%s",
+		source.entry.name,
+		source.entry.filename,
+	)
 	prepared_document = preparer(source.entry)
 	if prepared_document.document.name != source.entry.name:
 		raise IngestionError("Prepared document name does not match manifest entry")
@@ -198,4 +225,5 @@ def _prepare_changed_source(
 		raise IngestionError("Prepared document extractor slug is not current")
 	if prepared_document.document.emb_mod_slug != EMBEDDING_MODEL_SLUG:
 		raise IngestionError("Prepared document embedding model slug is not current")
+	logger.info("Prepared changed RAG source: filename=%s", source.entry.filename)
 	return prepared_document

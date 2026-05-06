@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import logging
 import os
 import re
 
@@ -18,6 +19,7 @@ from constants import N_EMBD
 
 
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+logger = logging.getLogger(__name__)
 
 
 class RagDbError(Exception):
@@ -54,6 +56,7 @@ def get_postgres_url() -> str:
 
 
 def connect_rag() -> Connection:
+	logger.debug("Opening RAG Postgres connection")
 	conn = psycopg.connect(get_postgres_url(), autocommit=False)
 	conn.set_isolation_level(IsolationLevel.SERIALIZABLE)
 	return conn
@@ -63,9 +66,11 @@ def configure_rag_connection(conn: Connection) -> None:
 	conn.set_isolation_level(IsolationLevel.SERIALIZABLE)
 	register_vector(conn)
 	conn.commit()
+	logger.debug("Configured RAG Postgres connection")
 
 
 def create_rag_connection_pool() -> ConnectionPool:
+	logger.info("Creating RAG Postgres connection pool")
 	return ConnectionPool(
 		get_postgres_url(),
 		kwargs={"autocommit": False},
@@ -76,12 +81,19 @@ def create_rag_connection_pool() -> ConnectionPool:
 
 def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 	tables.validate()
+	logger.info(
+		"Initializing RAG schema: documents=%s chunks=%s embeddings=%s",
+		tables.documents,
+		tables.document_chunks,
+		tables.document_chunk_embeddings,
+	)
 	with connect_rag() as conn:
 		with conn.transaction():
 			conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
 			conn.execute(_create_documents_table_sql(tables))
 			conn.execute(_create_document_chunks_table_sql(tables))
 			conn.execute(_create_document_chunk_embeddings_table_sql(tables))
+	logger.info("Initialized RAG schema")
 
 
 def replace_rag_documents(
@@ -94,6 +106,11 @@ def replace_rag_documents(
 	for prepared_document in prepared_documents:
 		validate_prepared_rag_document(prepared_document)
 
+	logger.info(
+		"Replacing RAG documents: prepared=%s configured=%s",
+		len(prepared_documents),
+		len(configured_pair_set),
+	)
 	with connect_rag() as conn:
 		register_vector(conn)
 		conn.commit()
@@ -113,6 +130,7 @@ def replace_rag_documents(
 				insert_prepared_rag_document(conn, prepared_document, tables)
 
 			_prune_unconfigured_documents(conn, configured_pair_set, tables)
+	logger.info("Finished replacing RAG documents")
 
 
 def insert_prepared_rag_document(
@@ -123,6 +141,13 @@ def insert_prepared_rag_document(
 	tables.validate()
 	validate_prepared_rag_document(prepared_document)
 	document = prepared_document.document
+	logger.info(
+		"Inserting prepared RAG document: name=%s filename=%s chunks=%s embeddings=%s",
+		document.name,
+		document.filename,
+		len(document.chunks),
+		len(prepared_document.all_embeddings),
+	)
 
 	conn.execute(
 		sql.SQL(
@@ -217,6 +242,12 @@ def insert_prepared_rag_document(
 
 def drop_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 	tables.validate()
+	logger.debug(
+		"Dropping RAG schema if it exists: documents=%s chunks=%s embeddings=%s",
+		tables.documents,
+		tables.document_chunks,
+		tables.document_chunk_embeddings,
+	)
 	with connect_rag() as conn:
 		with conn.transaction():
 			conn.execute(
@@ -289,6 +320,11 @@ def _prune_unconfigured_documents(
 	).fetchall()
 	for doc_id, name, filename in rows:
 		if (name, filename) not in configured_pairs:
+			logger.warning(
+				"Pruning unconfigured RAG document: name=%s filename=%s",
+				name,
+				filename,
+			)
 			conn.execute(
 				sql.SQL("DELETE FROM {} WHERE doc_id = %s").format(
 					sql.Identifier(tables.documents)

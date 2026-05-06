@@ -1,5 +1,15 @@
 """RAG helpers."""
 
+from backend.rag.augmentation import (
+	AugmentationError,
+	AugmentationValidationError,
+	ChunkAugmentations,
+	MAX_AUGMENTED_TEXTS_PER_TYPE,
+	build_augmented_embedding_drafts,
+	generate_chunk_augmentations,
+	parse_chunk_augmentation_json,
+	validate_chunk_augmentations,
+)
 from backend.rag.chunking import (
 	ChunkingError,
 	DocumentChunkDraft,
@@ -45,6 +55,9 @@ from backend.rag.pdf_helper import (
 )
 
 __all__ = [
+	"AugmentationError",
+	"AugmentationValidationError",
+	"ChunkAugmentations",
 	"ChunkingError",
 	"DEFAULT_RAG_DOCS_DIR",
 	"DocumentDraft",
@@ -62,20 +75,25 @@ __all__ = [
 	"ManifestEntry",
 	"ManifestError",
 	"ManifestFormatError",
+	"MAX_AUGMENTED_TEXTS_PER_TYPE",
 	"PdfExtractionError",
 	"PdfPageText",
 	"PdfText",
 	"UnsupportedPdfSourceError",
+	"build_augmented_embedding_drafts",
 	"build_direct_embedding_drafts",
 	"chunk_pdf_text",
 	"embed_texts",
 	"extract_pdf_text",
+	"generate_chunk_augmentations",
 	"hash_bytes",
 	"hash_text",
 	"load_manifest",
 	"new_rag_id",
 	"normalize_extracted_text",
+	"parse_chunk_augmentation_json",
 	"prepare_document_from_manifest_entry",
 	"prepare_documents_from_manifest",
 	"split_page_text",
+	"validate_chunk_augmentations",
 ]

@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 import logging
 import os
 from pathlib import Path
+import secrets
 import sys
 
 
@@ -114,6 +115,7 @@ def load_server_settings() -> ServerSettings:
 
 def create_app(rag_ingestion_result: RagIngestionResult | None = None) -> Flask:
 	app = Flask(__name__)
+	app.secret_key = secrets.token_hex(32)
 	app.config["RAG_INGESTION_RESULT"] = rag_ingestion_result
 
 	@app.get("/healthz")

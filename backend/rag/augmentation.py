@@ -126,20 +126,42 @@ def validate_chunk_augmentations(raw_data: Any) -> ChunkAugmentations:
 		raise AugmentationValidationError("non_substantive must be a boolean")
 
 	if len(questions) > MAX_AUGMENTED_TEXTS_PER_TYPE:
-		raise AugmentationValidationError("Too many generated questions")
+		logger.warning(
+			"RAG augmentation generated more questions than expected: count=%s expected_max=%s",
+			len(questions),
+			MAX_AUGMENTED_TEXTS_PER_TYPE,
+		)
 	if len(completions) > MAX_AUGMENTED_TEXTS_PER_TYPE:
-		raise AugmentationValidationError("Too many generated completions")
+		logger.warning(
+			"RAG augmentation generated more completions than expected: count=%s expected_max=%s",
+			len(completions),
+			MAX_AUGMENTED_TEXTS_PER_TYPE,
+		)
 	if not questions and not completions and not non_substantive:
 		raise AugmentationValidationError(
 			"Zero augmentations are allowed only for non-substantive chunks"
 		)
 
-	for question in questions:
-		if not question.endswith("?"):
-			raise AugmentationValidationError("Generated questions must end with '?'")
-	for completion in completions:
-		if completion.endswith("?"):
-			raise AugmentationValidationError("Generated completions must not be questions")
+	question_without_question_mark_count = sum(
+		1
+		for question in questions
+		if not question.endswith("?")
+	)
+	if question_without_question_mark_count:
+		logger.warning(
+			"RAG augmentation generated questions without trailing question marks: count=%s",
+			question_without_question_mark_count,
+		)
+	completion_question_count = sum(
+		1
+		for completion in completions
+		if completion.endswith("?")
+	)
+	if completion_question_count:
+		logger.warning(
+			"RAG augmentation generated completions that look like questions: count=%s",
+			completion_question_count,
+		)
 
 	return ChunkAugmentations(
 		questions=questions,

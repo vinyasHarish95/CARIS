@@ -6,6 +6,7 @@ from backend.rag import (
 	AugmentationValidationError,
 	ChunkAugmentations,
 	DocumentChunkDraft,
+	MAX_AUGMENTED_TEXTS_PER_TYPE,
 	build_augmented_embedding_drafts,
 	generate_chunk_augmentations,
 	hash_text,
@@ -65,9 +66,9 @@ def test_validate_chunk_augmentations_rejects_zero_for_substantive_chunk() -> No
 		)
 
 
-def test_validate_chunk_augmentations_rejects_question_without_question_mark() -> None:
-	with pytest.raises(AugmentationValidationError):
-		validate_chunk_augmentations(
+def test_validate_chunk_augmentations_warns_for_question_without_question_mark(caplog) -> None:
+	with caplog.at_level("WARNING"):
+		augmentations = validate_chunk_augmentations(
 			{
 				"questions": ["What should patients do"],
 				"completions": ["Patients should"],
@@ -75,16 +76,47 @@ def test_validate_chunk_augmentations_rejects_question_without_question_mark() -
 			}
 		)
 
+	assert augmentations.questions == ("What should patients do",)
+	assert "questions without trailing question marks" in caplog.text
 
-def test_validate_chunk_augmentations_rejects_completion_question() -> None:
-	with pytest.raises(AugmentationValidationError):
-		validate_chunk_augmentations(
+
+def test_validate_chunk_augmentations_warns_for_completion_question(caplog) -> None:
+	with caplog.at_level("WARNING"):
+		augmentations = validate_chunk_augmentations(
 			{
 				"questions": ["What should patients do?"],
 				"completions": ["Should patients call?"],
 				"non_substantive": False,
 			}
 		)
+
+	assert augmentations.completions == ("Should patients call?",)
+	assert "completions that look like questions" in caplog.text
+
+
+def test_validate_chunk_augmentations_warns_for_excessive_counts(caplog) -> None:
+	questions = [
+		f"What should patients do about item {idx}?"
+		for idx in range(MAX_AUGMENTED_TEXTS_PER_TYPE + 1)
+	]
+	completions = [
+		f"Patients should handle item {idx}"
+		for idx in range(MAX_AUGMENTED_TEXTS_PER_TYPE + 1)
+	]
+
+	with caplog.at_level("WARNING"):
+		augmentations = validate_chunk_augmentations(
+			{
+				"questions": questions,
+				"completions": completions,
+				"non_substantive": False,
+			}
+		)
+
+	assert augmentations.questions == tuple(questions)
+	assert augmentations.completions == tuple(completions)
+	assert "more questions than expected" in caplog.text
+	assert "more completions than expected" in caplog.text
 
 
 def test_parse_chunk_augmentation_json_rejects_malformed_json() -> None:

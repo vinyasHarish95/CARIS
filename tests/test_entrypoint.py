@@ -1,4 +1,5 @@
 import logging
+import string
 
 import pytest
 
@@ -51,6 +52,16 @@ def test_create_app_reports_uninitialized_rag_status() -> None:
 
 	assert response.status_code == 200
 	assert response.get_json() == {"status": "not_initialized", "ingestion": None}
+
+
+def test_create_app_sets_random_hex_secret_key() -> None:
+	first_app = create_app()
+	second_app = create_app()
+
+	assert isinstance(first_app.secret_key, str)
+	assert len(first_app.secret_key) == 64
+	assert set(first_app.secret_key) <= set(string.hexdigits)
+	assert first_app.secret_key != second_app.secret_key
 
 
 def test_load_server_settings_reads_optional_env(monkeypatch) -> None:

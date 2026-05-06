@@ -83,7 +83,7 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 			"set non_substantive accordingly."
 		),
 		input=f"Chunk:\n{chunk_content.strip()}",
-		max_output_tokens=2500,
+		max_output_tokens=10000,
 		store=False,
 	)
 	return parse_chunk_augmentation_json(_response_output_text(response))

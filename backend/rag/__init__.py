@@ -53,6 +53,12 @@ from backend.rag.embeddings import (
 	build_direct_embedding_drafts,
 	embed_texts,
 )
+from backend.rag.ingestion import (
+	IngestionError,
+	RagDocumentPreparer,
+	RagIngestionResult,
+	ingest_rag_documents,
+)
 from backend.rag.manifest import (
 	DEFAULT_RAG_DOCS_DIR,
 	ManifestEntry,
@@ -109,6 +115,7 @@ __all__ = [
 	"EmptyPdfTextError",
 	"EXTRACTOR_PACKAGE",
 	"EXTRACTOR_SLUG",
+	"IngestionError",
 	"InvalidTableNameError",
 	"ManifestEntry",
 	"ManifestError",
@@ -122,6 +129,8 @@ __all__ = [
 	"PreparationError",
 	"PreparedRagDocument",
 	"RagDbError",
+	"RagDocumentPreparer",
+	"RagIngestionResult",
 	"RagTableNames",
 	"RetrievalError",
 	"RetrievalInputError",
@@ -145,6 +154,7 @@ __all__ = [
 	"hash_bytes",
 	"hash_text",
 	"initialize_rag_schema",
+	"ingest_rag_documents",
 	"insert_prepared_rag_document",
 	"load_manifest",
 	"new_rag_id",

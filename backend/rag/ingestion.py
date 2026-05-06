@@ -1,0 +1,201 @@
+"""Startup orchestration for RAG document ingestion."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from psycopg import sql
+
+from backend.rag.db import (
+	DEFAULT_RAG_TABLES,
+	RagTableNames,
+	connect_rag,
+	initialize_rag_schema,
+	replace_rag_documents,
+)
+from backend.rag.documents import EXTRACTOR_SLUG, hash_bytes
+from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR, ManifestEntry, load_manifest
+from backend.rag.preparation import PreparedRagDocument, prepare_rag_document
+from config import EMBEDDING_MODEL_SLUG
+
+
+RagDocumentPreparer = Callable[[ManifestEntry], PreparedRagDocument]
+
+
+class IngestionError(Exception):
+	"""Raised when startup RAG ingestion cannot complete safely."""
+
+
+@dataclass(frozen=True)
+class RagIngestionResult:
+	configured_count: int
+	reused_count: int
+	prepared_count: int
+	reused_filenames: tuple[str, ...]
+	prepared_filenames: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _ConfiguredSource:
+	entry: ManifestEntry
+	content_hash: str
+
+
+@dataclass(frozen=True)
+class _ExistingDocument:
+	name: str
+	filename: str
+	content_hash: str
+	extractor_slug: str
+	emb_mod_slug: str
+	chunk_count: int
+	direct_embeddings_complete: bool
+
+
+def ingest_rag_documents(
+	rag_docs_dir: str | Path = DEFAULT_RAG_DOCS_DIR,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+	preparer: RagDocumentPreparer = prepare_rag_document,
+) -> RagIngestionResult:
+	"""
+	Bring database RAG contents into sync with the configured manifest.
+
+	All configured sources are validated and compared against current database rows
+	before any expensive preparation work starts. New or changed documents are fully
+	prepared before the final replace/prune transaction begins.
+	"""
+	tables.validate()
+	entries = load_manifest(rag_docs_dir)
+	configured_sources = tuple(_read_configured_source(entry) for entry in entries)
+	configured_pairs = tuple(
+		(source.entry.name, source.entry.filename)
+		for source in configured_sources
+	)
+
+	initialize_rag_schema(tables)
+	existing_documents = _load_existing_documents(tables)
+
+	sources_to_prepare: list[_ConfiguredSource] = []
+	reused_filenames: list[str] = []
+	for source in configured_sources:
+		if _source_is_current(source, existing_documents):
+			reused_filenames.append(source.entry.filename)
+		else:
+			sources_to_prepare.append(source)
+
+	prepared_documents = tuple(
+		_prepare_changed_source(source, preparer)
+		for source in sources_to_prepare
+	)
+
+	replace_rag_documents(prepared_documents, configured_pairs, tables)
+
+	return RagIngestionResult(
+		configured_count=len(configured_sources),
+		reused_count=len(reused_filenames),
+		prepared_count=len(prepared_documents),
+		reused_filenames=tuple(reused_filenames),
+		prepared_filenames=tuple(
+			prepared_document.document.filename
+			for prepared_document in prepared_documents
+		),
+	)
+
+
+def _read_configured_source(entry: ManifestEntry) -> _ConfiguredSource:
+	return _ConfiguredSource(
+		entry=entry,
+		content_hash=hash_bytes(entry.source_path.read_bytes()),
+	)
+
+
+def _load_existing_documents(tables: RagTableNames) -> tuple[_ExistingDocument, ...]:
+	tables.validate()
+	with connect_rag() as conn:
+		with conn.transaction():
+			rows = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						d.name,
+						d.filename,
+						d.content_hash,
+						d.extractor_slug,
+						d.emb_mod_slug,
+						count(dc.dc_id) AS chunk_count,
+						coalesce(
+							bool_and(coalesce(direct_counts.direct_count, 0) = 1)
+								FILTER (WHERE dc.dc_id IS NOT NULL),
+							false
+						) AS direct_embeddings_complete
+					FROM {} d
+					LEFT JOIN {} dc ON dc.source_doc_id = d.doc_id
+					LEFT JOIN (
+						SELECT source_dc_id, count(*) AS direct_count
+						FROM {}
+						WHERE typ = 'direct'
+						GROUP BY source_dc_id
+					) direct_counts ON direct_counts.source_dc_id = dc.dc_id
+					GROUP BY
+						d.doc_id,
+						d.name,
+						d.filename,
+						d.content_hash,
+						d.extractor_slug,
+						d.emb_mod_slug
+					"""
+				).format(
+					sql.Identifier(tables.documents),
+					sql.Identifier(tables.document_chunks),
+					sql.Identifier(tables.document_chunk_embeddings),
+				)
+			).fetchall()
+
+	return tuple(_ExistingDocument(*row) for row in rows)
+
+
+def _source_is_current(
+	source: _ConfiguredSource,
+	existing_documents: Sequence[_ExistingDocument],
+) -> bool:
+	relevant_documents = tuple(
+		existing_document
+		for existing_document in existing_documents
+		if existing_document.name == source.entry.name
+		or existing_document.filename == source.entry.filename
+	)
+	if len(relevant_documents) != 1:
+		return False
+
+	existing_document = relevant_documents[0]
+	return (
+		existing_document.name == source.entry.name
+		and existing_document.filename == source.entry.filename
+		and existing_document.content_hash == source.content_hash
+		and existing_document.extractor_slug == EXTRACTOR_SLUG
+		and existing_document.emb_mod_slug == EMBEDDING_MODEL_SLUG
+		and existing_document.chunk_count > 0
+		and existing_document.direct_embeddings_complete
+	)
+
+
+def _prepare_changed_source(
+	source: _ConfiguredSource,
+	preparer: RagDocumentPreparer,
+) -> PreparedRagDocument:
+	prepared_document = preparer(source.entry)
+	if prepared_document.document.name != source.entry.name:
+		raise IngestionError("Prepared document name does not match manifest entry")
+	if prepared_document.document.filename != source.entry.filename:
+		raise IngestionError("Prepared document filename does not match manifest entry")
+	if prepared_document.document.content_hash != source.content_hash:
+		raise IngestionError(
+			f"Configured PDF changed during ingestion: {source.entry.filename}"
+		)
+	if prepared_document.document.extractor_slug != EXTRACTOR_SLUG:
+		raise IngestionError("Prepared document extractor slug is not current")
+	if prepared_document.document.emb_mod_slug != EMBEDDING_MODEL_SLUG:
+		raise IngestionError("Prepared document embedding model slug is not current")
+	return prepared_document

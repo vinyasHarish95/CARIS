@@ -38,7 +38,9 @@ from backend.rag.db import (
 	drop_rag_schema,
 	get_postgres_url,
 	initialize_rag_schema,
+	insert_prepared_rag_document,
 	rag_schema_exists,
+	replace_rag_documents,
 	vector_extension_exists,
 )
 from backend.rag.embeddings import (
@@ -123,6 +125,7 @@ __all__ = [
 	"hash_bytes",
 	"hash_text",
 	"initialize_rag_schema",
+	"insert_prepared_rag_document",
 	"load_manifest",
 	"new_rag_id",
 	"normalize_extracted_text",
@@ -132,6 +135,7 @@ __all__ = [
 	"prepare_rag_documents",
 	"prepare_documents_from_manifest",
 	"rag_schema_exists",
+	"replace_rag_documents",
 	"split_page_text",
 	"validate_chunk_augmentations",
 	"validate_prepared_rag_document",

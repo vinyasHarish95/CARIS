@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 import re
 
+from pgvector import Vector
 import psycopg
 from psycopg import Connection, IsolationLevel, sql
 from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
 
+from backend.rag.preparation import PreparedRagDocument, validate_prepared_rag_document
 from constants import N_EMBD
 
 
@@ -81,6 +84,137 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 			conn.execute(_create_document_chunk_embeddings_table_sql(tables))
 
 
+def replace_rag_documents(
+	prepared_documents: Sequence[PreparedRagDocument],
+	configured_pairs: Sequence[tuple[str, str]],
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+) -> None:
+	tables.validate()
+	configured_pair_set = _validate_configured_pairs(configured_pairs)
+	for prepared_document in prepared_documents:
+		validate_prepared_rag_document(prepared_document)
+
+	with connect_rag() as conn:
+		register_vector(conn)
+		conn.commit()
+		with conn.transaction():
+			for prepared_document in prepared_documents:
+				conn.execute(
+					sql.SQL("DELETE FROM {} WHERE name = %s OR filename = %s").format(
+						sql.Identifier(tables.documents)
+					),
+					(
+						prepared_document.document.name,
+						prepared_document.document.filename,
+					),
+				)
+
+			for prepared_document in prepared_documents:
+				insert_prepared_rag_document(conn, prepared_document, tables)
+
+			_prune_unconfigured_documents(conn, configured_pair_set, tables)
+
+
+def insert_prepared_rag_document(
+	conn: Connection,
+	prepared_document: PreparedRagDocument,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+) -> None:
+	tables.validate()
+	validate_prepared_rag_document(prepared_document)
+	document = prepared_document.document
+
+	conn.execute(
+		sql.SQL(
+			"""
+			INSERT INTO {} (
+				doc_id,
+				emb_mod_slug,
+				extractor_slug,
+				name,
+				filename,
+				content_hash,
+				extracted_text_hash
+			)
+			VALUES (%s, %s, %s, %s, %s, %s, %s)
+			"""
+		).format(sql.Identifier(tables.documents)),
+		(
+			document.doc_id,
+			document.emb_mod_slug,
+			document.extractor_slug,
+			document.name,
+			document.filename,
+			document.content_hash,
+			document.extracted_text_hash,
+		),
+	)
+
+	for chunk in document.chunks:
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (
+					dc_id,
+					source_doc_id,
+					chunk_idx,
+					content,
+					content_hash,
+					page_start,
+					page_end,
+					above_dc_id,
+					below_dc_id
+				)
+				VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL)
+				"""
+			).format(sql.Identifier(tables.document_chunks)),
+			(
+				chunk.dc_id,
+				document.doc_id,
+				chunk.chunk_idx,
+				chunk.content,
+				chunk.content_hash,
+				chunk.page_start,
+				chunk.page_end,
+			),
+		)
+
+	for chunk in document.chunks:
+		conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {}
+				SET above_dc_id = %s, below_dc_id = %s
+				WHERE dc_id = %s
+				"""
+			).format(sql.Identifier(tables.document_chunks)),
+			(chunk.above_dc_id, chunk.below_dc_id, chunk.dc_id),
+		)
+
+	for embedding in prepared_document.all_embeddings:
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (
+					dce_id,
+					source_dc_id,
+					embedded_text,
+					embedding,
+					typ
+				)
+				VALUES (%s, %s, %s, %s, %s)
+				"""
+			).format(sql.Identifier(tables.document_chunk_embeddings)),
+			(
+				embedding.dce_id,
+				embedding.source_dc_id,
+				embedding.embedded_text,
+				Vector(embedding.embedding),
+				embedding.typ,
+			),
+		)
+
+
 def drop_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 	tables.validate()
 	with connect_rag() as conn:
@@ -128,6 +262,39 @@ def vector_extension_exists() -> bool:
 				"SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')"
 			).fetchone()
 			return bool(row[0]) if row is not None else False
+
+
+def _validate_configured_pairs(
+	configured_pairs: Sequence[tuple[str, str]],
+) -> set[tuple[str, str]]:
+	validated_pairs: set[tuple[str, str]] = set()
+	for name, filename in configured_pairs:
+		if not isinstance(name, str) or not name.strip():
+			raise RagDbError("Configured document name must be a non-empty string")
+		if not isinstance(filename, str) or not filename.strip():
+			raise RagDbError("Configured document filename must be a non-empty string")
+		validated_pairs.add((name, filename))
+	return validated_pairs
+
+
+def _prune_unconfigured_documents(
+	conn: Connection,
+	configured_pairs: set[tuple[str, str]],
+	tables: RagTableNames,
+) -> None:
+	rows = conn.execute(
+		sql.SQL("SELECT doc_id, name, filename FROM {}").format(
+			sql.Identifier(tables.documents)
+		)
+	).fetchall()
+	for doc_id, name, filename in rows:
+		if (name, filename) not in configured_pairs:
+			conn.execute(
+				sql.SQL("DELETE FROM {} WHERE doc_id = %s").format(
+					sql.Identifier(tables.documents)
+				),
+				(doc_id,),
+			)
 
 
 def _create_documents_table_sql(tables: RagTableNames) -> sql.Composed:

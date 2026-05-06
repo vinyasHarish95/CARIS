@@ -53,9 +53,18 @@ from backend.rag.pdf_helper import (
 	extract_pdf_text,
 	normalize_extracted_text,
 )
+from backend.rag.preparation import (
+	AugmentationGenerator,
+	PreparationError,
+	PreparedRagDocument,
+	prepare_rag_document,
+	prepare_rag_documents,
+	validate_prepared_rag_document,
+)
 
 __all__ = [
 	"AugmentationError",
+	"AugmentationGenerator",
 	"AugmentationValidationError",
 	"ChunkAugmentations",
 	"ChunkingError",
@@ -79,6 +88,8 @@ __all__ = [
 	"PdfExtractionError",
 	"PdfPageText",
 	"PdfText",
+	"PreparationError",
+	"PreparedRagDocument",
 	"UnsupportedPdfSourceError",
 	"build_augmented_embedding_drafts",
 	"build_direct_embedding_drafts",
@@ -93,7 +104,10 @@ __all__ = [
 	"normalize_extracted_text",
 	"parse_chunk_augmentation_json",
 	"prepare_document_from_manifest_entry",
+	"prepare_rag_document",
+	"prepare_rag_documents",
 	"prepare_documents_from_manifest",
 	"split_page_text",
 	"validate_chunk_augmentations",
+	"validate_prepared_rag_document",
 ]

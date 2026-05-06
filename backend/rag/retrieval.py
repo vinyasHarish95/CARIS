@@ -1,0 +1,306 @@
+"""RAG retrieval helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+import math
+from typing import Literal, cast
+
+from pgvector.psycopg import register_vector
+from psycopg import sql
+
+from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
+from backend.rag.embeddings import Embedder, EmbeddingType, embed_texts
+from constants import MAX_RAG_RESULTS, N_EMBD
+
+
+class RetrievalError(Exception):
+	"""Base exception for RAG retrieval failures."""
+
+
+class RetrievalInputError(RetrievalError):
+	"""Raised when retrieval input is invalid."""
+
+
+class NeighborDirectionError(RetrievalInputError):
+	"""Raised when an invalid neighbor direction is requested."""
+
+
+class NeighborCorruptionError(RetrievalError):
+	"""Raised when stored neighbor metadata violates same-document invariants."""
+
+
+@dataclass(frozen=True)
+class RetrievedDocument:
+	doc_id: str
+	emb_mod_slug: str
+	extractor_slug: str
+	name: str
+	filename: str
+	content_hash: str
+	extracted_text_hash: str
+
+
+@dataclass(frozen=True)
+class RetrievedDocumentChunk:
+	dc_id: str
+	source_doc_id: str
+	chunk_idx: int
+	content: str
+	content_hash: str
+	page_start: int
+	page_end: int
+	above_dc_id: str | None
+	below_dc_id: str | None
+
+
+@dataclass(frozen=True)
+class RetrievedChunk:
+	chunk: RetrievedDocumentChunk
+	document: RetrievedDocument
+	score: float
+	matched_embedding_type: EmbeddingType
+	matched_text: str
+
+
+@dataclass(frozen=True)
+class _EmbeddingCandidate:
+	chunk: RetrievedDocumentChunk
+	document: RetrievedDocument
+	embedding: tuple[float, ...]
+	typ: EmbeddingType
+	embedded_text: str
+
+
+def find_similar_chunks(
+	text: str,
+	n_res: int,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+	embedder: Embedder = embed_texts,
+) -> list[RetrievedChunk]:
+	"""
+	Embed text, scan stored embeddings, and return the top unique chunks.
+
+	Each stored embedding is scored before deduplicating by source chunk. The best
+	matching embedding per chunk determines the returned score and matched text.
+	"""
+	query_embedding = _embed_query(text, n_res, embedder)
+	candidates = _load_embedding_candidates(tables)
+	best_by_chunk: dict[str, RetrievedChunk] = {}
+
+	for candidate in candidates:
+		score = _cosine_similarity(query_embedding, candidate.embedding)
+		retrieved_chunk = RetrievedChunk(
+			chunk=candidate.chunk,
+			document=candidate.document,
+			score=score,
+			matched_embedding_type=candidate.typ,
+			matched_text=candidate.embedded_text,
+		)
+		current_best = best_by_chunk.get(candidate.chunk.dc_id)
+		if current_best is None or retrieved_chunk.score > current_best.score:
+			best_by_chunk[candidate.chunk.dc_id] = retrieved_chunk
+
+	return sorted(
+		best_by_chunk.values(),
+		key=lambda retrieved_chunk: retrieved_chunk.score,
+		reverse=True,
+	)[:n_res]
+
+
+def get_neighbor_chunk(
+	dc_id: str,
+	direction: Literal["above", "below"],
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+) -> RetrievedDocumentChunk | None:
+	"""Return the adjacent chunk in the requested direction, if one exists."""
+	if direction not in {"above", "below"}:
+		raise NeighborDirectionError("direction must be 'above' or 'below'")
+	if not isinstance(dc_id, str) or not dc_id.strip():
+		raise RetrievalInputError("dc_id must be a non-empty string")
+
+	tables.validate()
+	neighbor_col = "above_dc_id" if direction == "above" else "below_dc_id"
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						dc_id,
+						source_doc_id,
+						chunk_idx,
+						content,
+						content_hash,
+						page_start,
+						page_end,
+						above_dc_id,
+						below_dc_id,
+						{}
+					FROM {}
+					WHERE dc_id = %s
+					"""
+				).format(
+					sql.Identifier(neighbor_col),
+					sql.Identifier(tables.document_chunks),
+				),
+				(dc_id,),
+			).fetchone()
+			if row is None:
+				return None
+
+			source_chunk = _row_to_chunk(row[:9])
+			neighbor_dc_id = row[9]
+			if neighbor_dc_id is None:
+				return None
+
+			neighbor_row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						dc_id,
+						source_doc_id,
+						chunk_idx,
+						content,
+						content_hash,
+						page_start,
+						page_end,
+						above_dc_id,
+						below_dc_id
+					FROM {}
+					WHERE dc_id = %s
+					"""
+				).format(sql.Identifier(tables.document_chunks)),
+				(neighbor_dc_id,),
+			).fetchone()
+			if neighbor_row is None:
+				return None
+
+			neighbor_chunk = _row_to_chunk(neighbor_row)
+			if neighbor_chunk.source_doc_id != source_chunk.source_doc_id:
+				raise NeighborCorruptionError(
+					"Stored neighbor points to a chunk from another document"
+				)
+			return neighbor_chunk
+
+
+def _embed_query(text: str, n_res: int, embedder: Embedder) -> tuple[float, ...]:
+	if not isinstance(text, str) or not text.strip():
+		raise RetrievalInputError("text must be a non-empty string")
+	if not isinstance(n_res, int) or not 1 <= n_res <= MAX_RAG_RESULTS:
+		raise RetrievalInputError(f"n_res must be between 1 and {MAX_RAG_RESULTS}")
+	embeddings = embedder((text,))
+	if len(embeddings) != 1:
+		raise RetrievalError(f"Expected one query embedding, got {len(embeddings)}")
+	return _coerce_embedding(embeddings[0])
+
+
+def _load_embedding_candidates(
+	tables: RagTableNames,
+) -> tuple[_EmbeddingCandidate, ...]:
+	tables.validate()
+	with connect_rag() as conn:
+		with conn.transaction():
+			register_vector(conn)
+			rows = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						d.doc_id,
+						d.emb_mod_slug,
+						d.extractor_slug,
+						d.name,
+						d.filename,
+						d.content_hash,
+						d.extracted_text_hash,
+						dc.dc_id,
+						dc.source_doc_id,
+						dc.chunk_idx,
+						dc.content,
+						dc.content_hash,
+						dc.page_start,
+						dc.page_end,
+						dc.above_dc_id,
+						dc.below_dc_id,
+						dce.embedding,
+						dce.typ,
+						dce.embedded_text
+					FROM {} dce
+					JOIN {} dc ON dc.dc_id = dce.source_dc_id
+					JOIN {} d ON d.doc_id = dc.source_doc_id
+					"""
+				).format(
+					sql.Identifier(tables.document_chunk_embeddings),
+					sql.Identifier(tables.document_chunks),
+					sql.Identifier(tables.documents),
+				)
+			).fetchall()
+
+	return tuple(_row_to_candidate(row) for row in rows)
+
+
+def _row_to_candidate(row) -> _EmbeddingCandidate:
+	typ = row[17]
+	if typ not in {"direct", "qa", "completion"}:
+		raise RetrievalError(f"Unexpected embedding type: {typ}")
+
+	document = RetrievedDocument(
+		doc_id=row[0],
+		emb_mod_slug=row[1],
+		extractor_slug=row[2],
+		name=row[3],
+		filename=row[4],
+		content_hash=row[5],
+		extracted_text_hash=row[6],
+	)
+	chunk = RetrievedDocumentChunk(
+		dc_id=row[7],
+		source_doc_id=row[8],
+		chunk_idx=row[9],
+		content=row[10],
+		content_hash=row[11],
+		page_start=row[12],
+		page_end=row[13],
+		above_dc_id=row[14],
+		below_dc_id=row[15],
+	)
+	return _EmbeddingCandidate(
+		chunk=chunk,
+		document=document,
+		embedding=_coerce_embedding(row[16]),
+		typ=cast(EmbeddingType, typ),
+		embedded_text=row[18],
+	)
+
+
+def _row_to_chunk(row) -> RetrievedDocumentChunk:
+	return RetrievedDocumentChunk(
+		dc_id=row[0],
+		source_doc_id=row[1],
+		chunk_idx=row[2],
+		content=row[3],
+		content_hash=row[4],
+		page_start=row[5],
+		page_end=row[6],
+		above_dc_id=row[7],
+		below_dc_id=row[8],
+	)
+
+
+def _coerce_embedding(embedding: Sequence[float]) -> tuple[float, ...]:
+	if hasattr(embedding, "to_list"):
+		embedding = embedding.to_list()
+	coerced = tuple(float(value) for value in embedding)
+	if len(coerced) != N_EMBD:
+		raise RetrievalError(f"Expected embedding dimension {N_EMBD}, got {len(coerced)}")
+	return coerced
+
+
+def _cosine_similarity(left: tuple[float, ...], right: tuple[float, ...]) -> float:
+	dot = sum(left_value * right_value for left_value, right_value in zip(left, right, strict=True))
+	left_norm = math.sqrt(sum(value * value for value in left))
+	right_norm = math.sqrt(sum(value * value for value in right))
+	if left_norm == 0.0 or right_norm == 0.0:
+		return -1.0
+	return dot / (left_norm * right_norm)

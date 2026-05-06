@@ -77,6 +77,17 @@ from backend.rag.preparation import (
 	prepare_rag_documents,
 	validate_prepared_rag_document,
 )
+from backend.rag.retrieval import (
+	NeighborCorruptionError,
+	NeighborDirectionError,
+	RetrievalError,
+	RetrievalInputError,
+	RetrievedChunk,
+	RetrievedDocument,
+	RetrievedDocumentChunk,
+	find_similar_chunks,
+	get_neighbor_chunk,
+)
 
 __all__ = [
 	"AugmentationError",
@@ -103,6 +114,8 @@ __all__ = [
 	"ManifestError",
 	"ManifestFormatError",
 	"MAX_AUGMENTED_TEXTS_PER_TYPE",
+	"NeighborCorruptionError",
+	"NeighborDirectionError",
 	"PdfExtractionError",
 	"PdfPageText",
 	"PdfText",
@@ -110,6 +123,11 @@ __all__ = [
 	"PreparedRagDocument",
 	"RagDbError",
 	"RagTableNames",
+	"RetrievalError",
+	"RetrievalInputError",
+	"RetrievedChunk",
+	"RetrievedDocument",
+	"RetrievedDocumentChunk",
 	"UnsupportedPdfSourceError",
 	"build_augmented_embedding_drafts",
 	"build_direct_embedding_drafts",
@@ -120,7 +138,9 @@ __all__ = [
 	"drop_rag_schema",
 	"embed_texts",
 	"extract_pdf_text",
+	"find_similar_chunks",
 	"get_postgres_url",
+	"get_neighbor_chunk",
 	"generate_chunk_augmentations",
 	"hash_bytes",
 	"hash_text",

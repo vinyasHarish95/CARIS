@@ -73,8 +73,19 @@
 	},
 	{
 		"name": "Preparing for surgery- Fitter Better Sooner",
-		"filename": "rag_docs/preparing-surgery-rcoa"
+		"filename": "preparing-surgery-rcoa"
+	},
+	{
+		"name": "Total Knee Replacement Surgery Post Surgery Symptoms",
+		"filename": "knee-replacement-post-surgery-symptoms.pdf"
+	},
+	{
+		"name": "Steri-Strip Features, Application and Removal",
+		"filename": "steri-strip-skin-closures.pdf"
+	},
+	{
+		"name": "Types of Wound Dressings in Hip and Knee Surgery",
+		"filename": "types-of-wound-dressings.pdf"
 	}
-	
 		
 ]

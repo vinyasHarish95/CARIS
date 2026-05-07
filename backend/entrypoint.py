@@ -27,6 +27,7 @@ from backend.rag import (
 	hash_bytes,
 	ingest_rag_documents,
 	load_manifest,
+	try_write_rag_log,
 )
 from config import EMBEDDING_MODEL_SLUG
 
@@ -157,7 +158,23 @@ def sanity_check_rag_database(
 	tables.validate()
 	expected_documents = _load_expected_rag_documents(rag_docs_dir)
 	actual_documents = _load_actual_rag_documents(tables)
-	_validate_rag_database_documents(expected_documents, actual_documents)
+	try:
+		_validate_rag_database_documents(expected_documents, actual_documents)
+	except Exception as exc:
+		try_write_rag_log(
+			"ERROR",
+			"sanity_check.failed",
+			{
+				"rag_docs_dir": str(rag_docs_dir),
+				"expected_documents": len(expected_documents),
+				"actual_documents": len(actual_documents),
+				"exception_type": type(exc).__name__,
+				"exception_message": str(exc),
+			},
+			tables=tables,
+			source=__name__,
+		)
+		raise
 
 	result = RagDatabaseSanityCheckResult(
 		expected_documents=len(expected_documents),
@@ -170,6 +187,13 @@ def sanity_check_rag_database(
 		result.actual_documents,
 		result.total_chunks,
 		result.total_embeddings,
+	)
+	try_write_rag_log(
+		"INFO",
+		"sanity_check.finished",
+		asdict(result),
+		tables=tables,
+		source=__name__,
 	)
 	return result
 

@@ -59,6 +59,15 @@ from backend.rag.ingestion import (
 	RagIngestionResult,
 	ingest_rag_documents,
 )
+from backend.rag.logs import (
+	RAG_LOG_USER_INPUTS_PLAINTEXT_ENV,
+	RagLogError,
+	RagLogLevel,
+	should_log_plaintext_user_inputs,
+	try_write_rag_log,
+	user_input_log_details,
+	write_rag_log,
+)
 from backend.rag.manifest import (
 	DEFAULT_RAG_DOCS_DIR,
 	ManifestEntry,
@@ -131,6 +140,8 @@ __all__ = [
 	"RagDbError",
 	"RagDocumentPreparer",
 	"RagIngestionResult",
+	"RagLogError",
+	"RagLogLevel",
 	"RagTableNames",
 	"RetrievalError",
 	"RetrievalInputError",
@@ -166,8 +177,13 @@ __all__ = [
 	"prepare_documents_from_manifest",
 	"rag_schema_exists",
 	"replace_rag_documents",
+	"RAG_LOG_USER_INPUTS_PLAINTEXT_ENV",
+	"should_log_plaintext_user_inputs",
 	"split_page_text",
+	"try_write_rag_log",
+	"user_input_log_details",
 	"validate_chunk_augmentations",
 	"validate_prepared_rag_document",
 	"vector_extension_exists",
+	"write_rag_log",
 ]

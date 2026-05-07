@@ -30,6 +30,14 @@ After running `pytest`, remove any top-level `pytest-cache-files-*` directories 
 
 ---
 
+## RAG observability
+
+When adding or changing RAG-related code paths, use the persistent `rag_logs` table for reasonable operational events, usage metrics, diagnostics, and errors where appropriate. Prefer structured `jsonb` details over unstructured text.
+
+Hash user-specific inputs with `sha3_256` by default before storing them in `rag_logs`. Plaintext user input logging is allowed only behind the explicit runtime toggle for that purpose. Content returned from `rag_docs/` or derived from those configured documents may be logged in plaintext because it is not user-specific.
+
+---
+
 ## Proactive review, fallibility, objectivity, and raising concerns
 
 Humans are fallible; AI agents are too. Not everything in this codebase is necessarily correct just because it is present/already committed. When reading through the codebase for any task or reason, make sure that you fully read all relevant/neighboring/surrounding context so that you have the full picture, and you think critically about the code, its integration into the codebase, consumers/callers, contracts, invariants, etc.; if something doesn't appear right, raise it to the user instead of silently assuming it's fine. Even if you aren't explicitly being asked about something, you can still review and analyze the code you read/touch along the way. Also, stale docs, comments, etc. are considered a bug and should be fixed; you can ask the user for permission, and if approved, go fix trivial things like these yourself.

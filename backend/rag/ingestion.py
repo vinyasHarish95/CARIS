@@ -6,9 +6,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import logging
 from pathlib import Path
+import traceback
 
 from psycopg import sql
 
+from backend.rag.chunking import new_rag_id
 from backend.rag.db import (
 	DEFAULT_RAG_TABLES,
 	RagTableNames,
@@ -17,6 +19,7 @@ from backend.rag.db import (
 	replace_rag_documents,
 )
 from backend.rag.documents import EXTRACTOR_SLUG, hash_bytes
+from backend.rag.logs import try_write_rag_log
 from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR, ManifestEntry, load_manifest
 from backend.rag.preparation import PreparedRagDocument, prepare_rag_document
 from config import EMBEDDING_MODEL_SLUG
@@ -69,59 +72,118 @@ def ingest_rag_documents(
 	prepared before the final replace/prune transaction begins.
 	"""
 	tables.validate()
+	run_id = new_rag_id()
 	logger.info("Starting RAG ingestion: rag_docs_dir=%s", rag_docs_dir)
-	entries = load_manifest(rag_docs_dir)
-	configured_sources = tuple(_read_configured_source(entry) for entry in entries)
-	configured_pairs = tuple(
-		(source.entry.name, source.entry.filename)
-		for source in configured_sources
-	)
+	try:
+		entries = load_manifest(rag_docs_dir)
+		configured_sources = tuple(_read_configured_source(entry) for entry in entries)
+		configured_pairs = tuple(
+			(source.entry.name, source.entry.filename)
+			for source in configured_sources
+		)
 
-	initialize_rag_schema(tables)
-	existing_documents = _load_existing_documents(tables)
-	logger.info(
-		"Loaded RAG ingestion state: configured=%s existing=%s",
-		len(configured_sources),
-		len(existing_documents),
-	)
+		initialize_rag_schema(tables)
+		try_write_rag_log(
+			"INFO",
+			"ingestion.started",
+			{
+				"rag_docs_dir": str(rag_docs_dir),
+				"configured_count": len(configured_sources),
+				"filenames": [source.entry.filename for source in configured_sources],
+			},
+			tables=tables,
+			source=__name__,
+			run_id=run_id,
+		)
+		existing_documents = _load_existing_documents(tables)
+		logger.info(
+			"Loaded RAG ingestion state: configured=%s existing=%s",
+			len(configured_sources),
+			len(existing_documents),
+		)
 
-	sources_to_prepare: list[_ConfiguredSource] = []
-	reused_filenames: list[str] = []
-	for source in configured_sources:
-		if _source_is_current(source, existing_documents):
-			reused_filenames.append(source.entry.filename)
-		else:
-			sources_to_prepare.append(source)
+		sources_to_prepare: list[_ConfiguredSource] = []
+		reused_filenames: list[str] = []
+		for source in configured_sources:
+			if _source_is_current(source, existing_documents):
+				reused_filenames.append(source.entry.filename)
+			else:
+				sources_to_prepare.append(source)
 
-	logger.info(
-		"RAG ingestion plan: reuse=%s prepare=%s",
-		len(reused_filenames),
-		len(sources_to_prepare),
-	)
-	prepared_documents = tuple(
-		_prepare_changed_source(source, preparer)
-		for source in sources_to_prepare
-	)
+		logger.info(
+			"RAG ingestion plan: reuse=%s prepare=%s",
+			len(reused_filenames),
+			len(sources_to_prepare),
+		)
+		try_write_rag_log(
+			"INFO",
+			"ingestion.plan",
+			{
+				"existing_count": len(existing_documents),
+				"reused_count": len(reused_filenames),
+				"prepared_count": len(sources_to_prepare),
+				"reused_filenames": reused_filenames,
+				"prepared_filenames": [
+					source.entry.filename for source in sources_to_prepare
+				],
+			},
+			tables=tables,
+			source=__name__,
+			run_id=run_id,
+		)
+		prepared_documents = tuple(
+			_prepare_changed_source(source, preparer)
+			for source in sources_to_prepare
+		)
 
-	replace_rag_documents(prepared_documents, configured_pairs, tables)
+		replace_rag_documents(prepared_documents, configured_pairs, tables)
 
-	result = RagIngestionResult(
-		configured_count=len(configured_sources),
-		reused_count=len(reused_filenames),
-		prepared_count=len(prepared_documents),
-		reused_filenames=tuple(reused_filenames),
-		prepared_filenames=tuple(
-			prepared_document.document.filename
-			for prepared_document in prepared_documents
-		),
-	)
-	logger.info(
-		"Finished RAG ingestion: configured=%s reused=%s prepared=%s",
-		result.configured_count,
-		result.reused_count,
-		result.prepared_count,
-	)
-	return result
+		result = RagIngestionResult(
+			configured_count=len(configured_sources),
+			reused_count=len(reused_filenames),
+			prepared_count=len(prepared_documents),
+			reused_filenames=tuple(reused_filenames),
+			prepared_filenames=tuple(
+				prepared_document.document.filename
+				for prepared_document in prepared_documents
+			),
+		)
+		logger.info(
+			"Finished RAG ingestion: configured=%s reused=%s prepared=%s",
+			result.configured_count,
+			result.reused_count,
+			result.prepared_count,
+		)
+		try_write_rag_log(
+			"INFO",
+			"ingestion.finished",
+			{
+				"configured_count": result.configured_count,
+				"reused_count": result.reused_count,
+				"prepared_count": result.prepared_count,
+				"reused_filenames": result.reused_filenames,
+				"prepared_filenames": result.prepared_filenames,
+			},
+			tables=tables,
+			source=__name__,
+			run_id=run_id,
+		)
+		return result
+	except Exception as exc:
+		try_write_rag_log(
+			"ERROR",
+			"ingestion.failed",
+			{
+				"rag_docs_dir": str(rag_docs_dir),
+				"exception_type": type(exc).__name__,
+				"exception_message": str(exc),
+				"traceback": traceback.format_exc(limit=20),
+			},
+			tables=tables,
+			source=__name__,
+			run_id=run_id,
+		)
+		raise
 
 
 def _read_configured_source(entry: ManifestEntry) -> _ConfiguredSource:

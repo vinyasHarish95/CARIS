@@ -35,12 +35,14 @@ class RagTableNames:
 	documents: str = "documents"
 	document_chunks: str = "document_chunks"
 	document_chunk_embeddings: str = "document_chunk_embeddings"
+	rag_logs: str = "rag_logs"
 
 	def validate(self) -> None:
 		for table_name in (
 			self.documents,
 			self.document_chunks,
 			self.document_chunk_embeddings,
+			self.rag_logs,
 		):
 			if not _IDENTIFIER_RE.fullmatch(table_name):
 				raise InvalidTableNameError(f"Invalid RAG table name: {table_name}")
@@ -82,10 +84,11 @@ def create_rag_connection_pool() -> ConnectionPool:
 def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 	tables.validate()
 	logger.info(
-		"Initializing RAG schema: documents=%s chunks=%s embeddings=%s",
+		"Initializing RAG schema: documents=%s chunks=%s embeddings=%s logs=%s",
 		tables.documents,
 		tables.document_chunks,
 		tables.document_chunk_embeddings,
+		tables.rag_logs,
 	)
 	with connect_rag() as conn:
 		with conn.transaction():
@@ -93,6 +96,7 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 			conn.execute(_create_documents_table_sql(tables))
 			conn.execute(_create_document_chunks_table_sql(tables))
 			conn.execute(_create_document_chunk_embeddings_table_sql(tables))
+			conn.execute(_create_rag_logs_table_sql(tables))
 	logger.info("Initialized RAG schema")
 
 
@@ -243,13 +247,19 @@ def insert_prepared_rag_document(
 def drop_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 	tables.validate()
 	logger.debug(
-		"Dropping RAG schema if it exists: documents=%s chunks=%s embeddings=%s",
+		"Dropping RAG schema if it exists: documents=%s chunks=%s embeddings=%s logs=%s",
 		tables.documents,
 		tables.document_chunks,
 		tables.document_chunk_embeddings,
+		tables.rag_logs,
 	)
 	with connect_rag() as conn:
 		with conn.transaction():
+			conn.execute(
+				sql.SQL("DROP TABLE IF EXISTS {}").format(
+					sql.Identifier(tables.rag_logs)
+				)
+			)
 			conn.execute(
 				sql.SQL("DROP TABLE IF EXISTS {}").format(
 					sql.Identifier(tables.document_chunk_embeddings)
@@ -273,12 +283,13 @@ def rag_schema_exists(tables: RagTableNames = DEFAULT_RAG_TABLES) -> bool:
 		with conn.transaction():
 			rows = conn.execute(
 				"""
-				SELECT to_regclass(%s), to_regclass(%s), to_regclass(%s)
+				SELECT to_regclass(%s), to_regclass(%s), to_regclass(%s), to_regclass(%s)
 				""",
 				(
 					tables.documents,
 					tables.document_chunks,
 					tables.document_chunk_embeddings,
+					tables.rag_logs,
 				),
 			).fetchone()
 			if rows is None:
@@ -389,3 +400,19 @@ def _create_document_chunk_embeddings_table_sql(tables: RagTableNames) -> sql.Co
 		sql.Identifier(tables.document_chunks),
 		sql.Literal(N_EMBD),
 	)
+
+
+def _create_rag_logs_table_sql(tables: RagTableNames) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			rl_id char(64) PRIMARY KEY,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			level text NOT NULL CHECK (level IN ('DEBUG', 'INFO', 'WARNING', 'ERROR')),
+			event text NOT NULL CHECK (length(btrim(event)) > 0),
+			source text NOT NULL CHECK (length(btrim(source)) > 0),
+			run_id char(64),
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb
+		)
+		"""
+	).format(sql.Identifier(tables.rag_logs))

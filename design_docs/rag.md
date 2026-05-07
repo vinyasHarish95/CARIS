@@ -85,6 +85,17 @@ class DocumentChunkEmbedding:
 	embedded_text: str
 	embedding: list[float] # persisted as pgvector vector(N_EMBD)
 	typ: Literal["direct", "qa", "completion"]
+
+
+@dataclass
+class RagLog:
+	rl_id: str
+	created_at: str
+	level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+	event: str
+	source: str
+	run_id: str | None
+	details: dict # persisted as jsonb
 ```
 
 ---
@@ -144,7 +155,27 @@ CREATE TABLE document_chunk_embeddings (
 );
 ```
 
+Table: `rag_logs`
+
+```sql
+CREATE TABLE rag_logs (
+	rl_id char(64) PRIMARY KEY,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	level text NOT NULL CHECK (level IN ('DEBUG', 'INFO', 'WARNING', 'ERROR')),
+	event text NOT NULL CHECK (length(btrim(event)) > 0),
+	source text NOT NULL CHECK (length(btrim(source)) > 0),
+	run_id char(64),
+	details jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+```
+
 Use cosine distance (`embedding <=> query_embedding`) for nearest-neighbor ordering. Store raw OpenAI embeddings unless we intentionally request a smaller dimension from the embedding API. If dimensions are manually changed after generation, normalize consistently before saving.
+
+### Observability
+
+Use `rag_logs` for persistent RAG operational events, usage metrics, diagnostics, and errors. Store structured data in `details` as `jsonb`.
+
+User-specific inputs must be logged as `sha3_256` hashes by default. Plaintext user input logging is controlled by an explicit runtime toggle. Content from `rag_docs/` and derivatives of those configured documents may be logged in plaintext because it is not user-specific.
 
 ### Connection Setup
 

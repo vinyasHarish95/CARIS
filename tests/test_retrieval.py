@@ -28,6 +28,7 @@ TEST_TABLES = RagTableNames(
 	documents="test_retrieval_documents",
 	document_chunks="test_retrieval_document_chunks",
 	document_chunk_embeddings="test_retrieval_document_chunk_embeddings",
+	rag_logs="test_retrieval_logs",
 )
 
 

@@ -1,0 +1,93 @@
+from psycopg import sql
+import pytest
+
+from backend.rag import (
+	RAG_LOG_USER_INPUTS_PLAINTEXT_ENV,
+	RagLogError,
+	RagTableNames,
+	connect_rag,
+	drop_rag_schema,
+	initialize_rag_schema,
+	user_input_log_details,
+	write_rag_log,
+)
+
+
+TEST_TABLES = RagTableNames(
+	documents="test_logs_documents",
+	document_chunks="test_logs_document_chunks",
+	document_chunk_embeddings="test_logs_document_chunk_embeddings",
+	rag_logs="test_logs_rag_logs",
+)
+
+
+@pytest.fixture()
+def live_test_schema():
+	drop_rag_schema(TEST_TABLES)
+	initialize_rag_schema(TEST_TABLES)
+	try:
+		yield
+	finally:
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_write_rag_log_persists_jsonb_details(live_test_schema) -> None:
+	rl_id = write_rag_log(
+		"INFO",
+		"test.event",
+		{"count": 2, "filenames": ("guide.pdf",)},
+		tables=TEST_TABLES,
+		source="tests",
+	)
+
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT level, event, source, run_id, details
+					FROM {}
+					WHERE rl_id = %s
+					"""
+				).format(sql.Identifier(TEST_TABLES.rag_logs)),
+				(rl_id,),
+			).fetchone()
+
+	assert row == (
+		"INFO",
+		"test.event",
+		"tests",
+		None,
+		{"count": 2, "filenames": ["guide.pdf"]},
+	)
+
+
+def test_write_rag_log_rejects_invalid_level(live_test_schema) -> None:
+	with pytest.raises(RagLogError):
+		write_rag_log(
+			"TRACE",  # type: ignore[arg-type]
+			"test.event",
+			tables=TEST_TABLES,
+			source="tests",
+		)
+
+
+def test_user_input_log_details_hashes_text_by_default(monkeypatch) -> None:
+	monkeypatch.delenv(RAG_LOG_USER_INPUTS_PLAINTEXT_ENV, raising=False)
+
+	details = user_input_log_details("patient-specific question")
+
+	assert details["mode"] == "sha3_256"
+	assert details["chars"] == len("patient-specific question")
+	assert len(details["sha3_256"]) == 64
+	assert "text" not in details
+
+
+def test_user_input_log_details_can_include_plaintext(monkeypatch) -> None:
+	monkeypatch.setenv(RAG_LOG_USER_INPUTS_PLAINTEXT_ENV, "true")
+
+	details = user_input_log_details("patient-specific question")
+
+	assert details["mode"] == "plaintext"
+	assert details["text"] == "patient-specific question"
+	assert len(details["sha3_256"]) == 64

@@ -13,6 +13,7 @@ from psycopg import sql
 
 from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
 from backend.rag.embeddings import Embedder, EmbeddingType, embed_texts
+from backend.rag.logs import try_write_rag_log, user_input_log_details
 from constants import MAX_RAG_RESULTS, N_EMBD
 
 
@@ -119,6 +120,33 @@ def find_similar_chunks(
 		len(results),
 		results[0].score if results else None,
 	)
+	try_write_rag_log(
+		"INFO",
+		"retrieval.find_similar_chunks",
+		{
+			"query": user_input_log_details(text),
+			"n_res": n_res,
+			"candidate_embedding_count": len(candidates),
+			"unique_chunk_count": len(best_by_chunk),
+			"returned_count": len(results),
+			"top_score": results[0].score if results else None,
+			"results": [
+				{
+					"dc_id": result.chunk.dc_id,
+					"document_name": result.document.name,
+					"filename": result.document.filename,
+					"page_start": result.chunk.page_start,
+					"page_end": result.chunk.page_end,
+					"score": result.score,
+					"matched_embedding_type": result.matched_embedding_type,
+					"matched_text": result.matched_text,
+				}
+				for result in results
+			],
+		},
+		tables=tables,
+		source=__name__,
+	)
 	return results
 
 
@@ -163,12 +191,14 @@ def get_neighbor_chunk(
 			).fetchone()
 			if row is None:
 				logger.info("RAG source chunk not found for neighbor lookup: dc_id=%s", dc_id)
+				_log_neighbor_lookup(tables, dc_id, direction, "source_missing")
 				return None
 
 			source_chunk = _row_to_chunk(row[:9])
 			neighbor_dc_id = row[9]
 			if neighbor_dc_id is None:
 				logger.info("RAG chunk has no neighbor: dc_id=%s direction=%s", dc_id, direction)
+				_log_neighbor_lookup(tables, dc_id, direction, "neighbor_missing")
 				return None
 
 			neighbor_row = conn.execute(
@@ -196,6 +226,13 @@ def get_neighbor_chunk(
 					dc_id,
 					neighbor_dc_id,
 				)
+				_log_neighbor_lookup(
+					tables,
+					dc_id,
+					direction,
+					"neighbor_unresolved",
+					neighbor_dc_id,
+				)
 				return None
 
 			neighbor_chunk = _row_to_chunk(neighbor_row)
@@ -204,6 +241,14 @@ def get_neighbor_chunk(
 					"RAG neighbor corruption: dc_id=%s neighbor_dc_id=%s",
 					dc_id,
 					neighbor_dc_id,
+				)
+				_log_neighbor_lookup(
+					tables,
+					dc_id,
+					direction,
+					"neighbor_corrupt",
+					neighbor_dc_id,
+					level="ERROR",
 				)
 				raise NeighborCorruptionError(
 					"Stored neighbor points to a chunk from another document"
@@ -214,6 +259,7 @@ def get_neighbor_chunk(
 				neighbor_dc_id,
 				direction,
 			)
+			_log_neighbor_lookup(tables, dc_id, direction, "found", neighbor_dc_id)
 			return neighbor_chunk
 
 
@@ -337,3 +383,25 @@ def _cosine_similarity(left: tuple[float, ...], right: tuple[float, ...]) -> flo
 	if left_norm == 0.0 or right_norm == 0.0:
 		return -1.0
 	return dot / (left_norm * right_norm)
+
+
+def _log_neighbor_lookup(
+	tables: RagTableNames,
+	dc_id: str,
+	direction: str,
+	outcome: str,
+	neighbor_dc_id: str | None = None,
+	level: str = "INFO",
+) -> None:
+	try_write_rag_log(
+		level,  # type: ignore[arg-type]
+		"retrieval.get_neighbor_chunk",
+		{
+			"dc_id": dc_id,
+			"direction": direction,
+			"outcome": outcome,
+			"neighbor_dc_id": neighbor_dc_id,
+		},
+		tables=tables,
+		source=__name__,
+	)

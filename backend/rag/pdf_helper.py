@@ -40,7 +40,11 @@ class PdfText:
 
 
 def normalize_extracted_text(raw_text: str) -> str:
-	text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+	nul_count = raw_text.count("\x00")
+	if nul_count:
+		logger.warning("Removing NUL bytes from extracted RAG PDF text: count=%s", nul_count)
+	text = raw_text.replace("\x00", " ")
+	text = text.replace("\r\n", "\n").replace("\r", "\n")
 	text = "\n".join(" ".join(line.split()) for line in text.split("\n"))
 	return re.sub(r"\n{3,}", "\n\n", text).strip()
 

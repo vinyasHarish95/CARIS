@@ -1,7 +1,7 @@
 from pathlib import Path
 import json
 
-from backend.rag import extract_pdf_text
+from backend.rag import extract_pdf_text, normalize_extracted_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -55,3 +55,12 @@ def test_every_rag_docs_pdf_extracts_non_empty_full_text() -> None:
 	for pdf_path in sorted(RAG_DOCS_DIR.glob("*.pdf")):
 		extracted_text = extract_pdf_text(pdf_path)
 		assert extracted_text.full_text.strip()
+
+
+def test_pdf_text_normalization_removes_nul_bytes(caplog) -> None:
+	with caplog.at_level("WARNING"):
+		text = normalize_extracted_text("alpha\x00beta\nnext")
+
+	assert text == "alpha beta\nnext"
+	assert "\x00" not in text
+	assert "Removing NUL bytes" in caplog.text

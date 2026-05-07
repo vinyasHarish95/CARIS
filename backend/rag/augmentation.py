@@ -219,7 +219,17 @@ def _validate_text_list(raw_value: Any, field_name: str) -> tuple[str, ...]:
 			raise AugmentationValidationError(
 				f"{field_name} must contain only non-empty strings"
 			)
-		item = raw_item.strip()
+		if "\x00" in raw_item:
+			logger.warning(
+				"Removing NUL bytes from RAG augmentation text: field=%s count=%s",
+				field_name,
+				raw_item.count("\x00"),
+			)
+		item = raw_item.replace("\x00", " ").strip()
+		if not item:
+			raise AugmentationValidationError(
+				f"{field_name} must contain only non-empty strings"
+			)
 		if item not in seen:
 			seen.add(item)
 			values.append(item)

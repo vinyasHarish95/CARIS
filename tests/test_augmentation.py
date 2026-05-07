@@ -49,6 +49,23 @@ def test_validate_chunk_augmentations_strips_and_deduplicates() -> None:
 	)
 
 
+def test_validate_chunk_augmentations_removes_nul_bytes(caplog) -> None:
+	with caplog.at_level("WARNING"):
+		augmentations = validate_chunk_augmentations(
+			{
+				"questions": ["What should\x00 patients do?"],
+				"completions": ["Patients should\x00 call"],
+				"non_substantive": False,
+			}
+		)
+
+	assert augmentations.questions == ("What should  patients do?",)
+	assert augmentations.completions == ("Patients should  call",)
+	assert all("\x00" not in text for text in augmentations.questions)
+	assert all("\x00" not in text for text in augmentations.completions)
+	assert "Removing NUL bytes" in caplog.text
+
+
 def test_validate_chunk_augmentations_allows_zero_only_when_non_substantive() -> None:
 	augmentations = validate_chunk_augmentations(
 		{"questions": [], "completions": [], "non_substantive": True}

@@ -1,0 +1,35 @@
+# System Architecture
+
+---
+
+## Frontend
+
+For the initial prototype, the frontend will be simple HTML with Bootstrap styling.
+
+If this becomes a limitation, we may consider moving to Next.js or similar in the future.
+
+---
+
+## Backend
+
+For backend design policies: see `policies`.
+
+CARIS' backend is written in Flask. Flask was chosen because:
+
+- It is a very commonly used framework
+- It is stable and mature
+- It fulfills all the needs of CARIS
+
+Alternatives like FastAPI could be used, but Flask was chosen for simplicity and maturity.
+
+---
+
+## RAG
+
+See `design_docs/rag.md`.
+
+---
+
+## How Chatting Works
+
+See `design_docs/chat.md`.

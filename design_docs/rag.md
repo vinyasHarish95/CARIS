@@ -321,7 +321,7 @@ Validation:
 
 - `text.strip()` must be non-empty.
 - `n_res` must be between 1 and `MAX_RAG_RESULTS`.
-- The implementation must retrieve *all* embeddings in the database (yes, all), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. At our scale, a full retrieval has acceptable overhead and is simpler to implement reliably and correctly.
+- The implementation must score *all* embeddings in the database (yes, all), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. Do this exact full scan in Postgres so only the top deduplicated chunk rows are transferred to application code.
 - Each chunk must have exactly one direct embedding, and may have many QA and completion embeddings. Deduplication keeps the best-scoring embedding match per chunk before final sorting.
 
 ---

@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import logging
-import math
-from typing import Literal, cast
+from typing import Literal
 
+from pgvector import Vector
 from pgvector.psycopg import register_vector
 from psycopg import sql
 
@@ -70,12 +70,10 @@ class RetrievedChunk:
 
 
 @dataclass(frozen=True)
-class _EmbeddingCandidate:
-	chunk: RetrievedDocumentChunk
-	document: RetrievedDocument
-	embedding: tuple[float, ...]
-	typ: EmbeddingType
-	embedded_text: str
+class _RetrievalQueryResult:
+	results: list[RetrievedChunk]
+	candidate_embedding_count: int
+	unique_chunk_count: int
 
 
 def find_similar_chunks(
@@ -92,31 +90,12 @@ def find_similar_chunks(
 	"""
 	logger.info("Running RAG retrieval: query_chars=%s n_res=%s", len(text), n_res)
 	query_embedding = _embed_query(text, n_res, embedder)
-	candidates = _load_embedding_candidates(tables)
-	best_by_chunk: dict[str, RetrievedChunk] = {}
-
-	for candidate in candidates:
-		score = _cosine_similarity(query_embedding, candidate.embedding)
-		retrieved_chunk = RetrievedChunk(
-			chunk=candidate.chunk,
-			document=candidate.document,
-			score=score,
-			matched_embedding_type=candidate.typ,
-			matched_text=candidate.embedded_text,
-		)
-		current_best = best_by_chunk.get(candidate.chunk.dc_id)
-		if current_best is None or retrieved_chunk.score > current_best.score:
-			best_by_chunk[candidate.chunk.dc_id] = retrieved_chunk
-
-	results = sorted(
-		best_by_chunk.values(),
-		key=lambda retrieved_chunk: retrieved_chunk.score,
-		reverse=True,
-	)[:n_res]
+	query_result = _load_top_retrieved_chunks(query_embedding, n_res, tables)
+	results = query_result.results
 	logger.info(
 		"Finished RAG retrieval: candidates=%s unique_chunks=%s returned=%s top_score=%s",
-		len(candidates),
-		len(best_by_chunk),
+		query_result.candidate_embedding_count,
+		query_result.unique_chunk_count,
 		len(results),
 		results[0].score if results else None,
 	)
@@ -126,8 +105,8 @@ def find_similar_chunks(
 		{
 			"query": user_input_log_details(text),
 			"n_res": n_res,
-			"candidate_embedding_count": len(candidates),
-			"unique_chunk_count": len(best_by_chunk),
+			"candidate_embedding_count": query_result.candidate_embedding_count,
+			"unique_chunk_count": query_result.unique_chunk_count,
 			"returned_count": len(results),
 			"top_score": results[0].score if results else None,
 			"results": [
@@ -274,9 +253,11 @@ def _embed_query(text: str, n_res: int, embedder: Embedder) -> tuple[float, ...]
 	return _coerce_embedding(embeddings[0])
 
 
-def _load_embedding_candidates(
+def _load_top_retrieved_chunks(
+	query_embedding: tuple[float, ...],
+	n_res: int,
 	tables: RagTableNames,
-) -> tuple[_EmbeddingCandidate, ...]:
+) -> _RetrievalQueryResult:
 	tables.validate()
 	with connect_rag() as conn:
 		with conn.transaction():
@@ -284,42 +265,100 @@ def _load_embedding_candidates(
 			rows = conn.execute(
 				sql.SQL(
 					"""
+					WITH scored_embeddings AS (
+						SELECT
+							d.doc_id,
+							d.emb_mod_slug,
+							d.extractor_slug,
+							d.name,
+							d.filename,
+							d.content_hash,
+							d.extracted_text_hash,
+							dc.dc_id,
+							dc.source_doc_id,
+							dc.chunk_idx,
+							dc.content,
+							dc.content_hash AS chunk_content_hash,
+							dc.page_start,
+							dc.page_end,
+							dc.above_dc_id,
+							dc.below_dc_id,
+							dce.dce_id,
+							dce.typ,
+							dce.embedded_text,
+							dce.embedding <=> %s AS distance
+						FROM {} dce
+						JOIN {} dc ON dc.dc_id = dce.source_dc_id
+						JOIN {} d ON d.doc_id = dc.source_doc_id
+					),
+					ranked_embeddings AS (
+						SELECT
+							*,
+							count(*) OVER () AS candidate_embedding_count,
+							row_number() OVER (
+								PARTITION BY dc_id
+								ORDER BY distance ASC, dce_id ASC
+							) AS chunk_rank
+						FROM scored_embeddings
+					),
+					best_chunks AS (
+						SELECT
+							*,
+							count(*) OVER () AS unique_chunk_count
+						FROM ranked_embeddings
+						WHERE chunk_rank = 1
+					)
 					SELECT
-						d.doc_id,
-						d.emb_mod_slug,
-						d.extractor_slug,
-						d.name,
-						d.filename,
-						d.content_hash,
-						d.extracted_text_hash,
-						dc.dc_id,
-						dc.source_doc_id,
-						dc.chunk_idx,
-						dc.content,
-						dc.content_hash,
-						dc.page_start,
-						dc.page_end,
-						dc.above_dc_id,
-						dc.below_dc_id,
-						dce.embedding,
-						dce.typ,
-						dce.embedded_text
-					FROM {} dce
-					JOIN {} dc ON dc.dc_id = dce.source_dc_id
-					JOIN {} d ON d.doc_id = dc.source_doc_id
+						doc_id,
+						emb_mod_slug,
+						extractor_slug,
+						name,
+						filename,
+						content_hash,
+						extracted_text_hash,
+						dc_id,
+						source_doc_id,
+						chunk_idx,
+						content,
+						chunk_content_hash,
+						page_start,
+						page_end,
+						above_dc_id,
+						below_dc_id,
+						1 - distance AS score,
+						typ,
+						embedded_text,
+						candidate_embedding_count,
+						unique_chunk_count
+					FROM best_chunks
+					ORDER BY distance ASC, doc_id ASC, chunk_idx ASC
+					LIMIT %s
 					"""
 				).format(
 					sql.Identifier(tables.document_chunk_embeddings),
 					sql.Identifier(tables.document_chunks),
 					sql.Identifier(tables.documents),
-				)
+				),
+				(Vector(query_embedding), n_res),
 			).fetchall()
 
-	logger.debug("Loaded RAG embedding candidates: count=%s", len(rows))
-	return tuple(_row_to_candidate(row) for row in rows)
+	results = [_row_to_retrieved_chunk(row) for row in rows]
+	candidate_embedding_count = int(rows[0][19]) if rows else 0
+	unique_chunk_count = int(rows[0][20]) if rows else 0
+	logger.debug(
+		"Loaded RAG retrieval results: candidates=%s unique_chunks=%s returned=%s",
+		candidate_embedding_count,
+		unique_chunk_count,
+		len(results),
+	)
+	return _RetrievalQueryResult(
+		results=results,
+		candidate_embedding_count=candidate_embedding_count,
+		unique_chunk_count=unique_chunk_count,
+	)
 
 
-def _row_to_candidate(row) -> _EmbeddingCandidate:
+def _row_to_retrieved_chunk(row) -> RetrievedChunk:
 	typ = row[17]
 	if typ not in {"direct", "qa", "completion"}:
 		raise RetrievalError(f"Unexpected embedding type: {typ}")
@@ -344,12 +383,12 @@ def _row_to_candidate(row) -> _EmbeddingCandidate:
 		above_dc_id=row[14],
 		below_dc_id=row[15],
 	)
-	return _EmbeddingCandidate(
+	return RetrievedChunk(
 		chunk=chunk,
 		document=document,
-		embedding=_coerce_embedding(row[16]),
-		typ=cast(EmbeddingType, typ),
-		embedded_text=row[18],
+		score=float(row[16]),
+		matched_embedding_type=typ,
+		matched_text=row[18],
 	)
 
 
@@ -374,15 +413,6 @@ def _coerce_embedding(embedding: Sequence[float]) -> tuple[float, ...]:
 	if len(coerced) != N_EMBD:
 		raise RetrievalError(f"Expected embedding dimension {N_EMBD}, got {len(coerced)}")
 	return coerced
-
-
-def _cosine_similarity(left: tuple[float, ...], right: tuple[float, ...]) -> float:
-	dot = sum(left_value * right_value for left_value, right_value in zip(left, right, strict=True))
-	left_norm = math.sqrt(sum(value * value for value in left))
-	right_norm = math.sqrt(sum(value * value for value in right))
-	if left_norm == 0.0 or right_norm == 0.0:
-		return -1.0
-	return dot / (left_norm * right_norm)
 
 
 def _log_neighbor_lookup(

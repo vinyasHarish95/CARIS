@@ -1,4 +1,7 @@
 pdfminer.six==20260107
+pypdf==6.10.2
+pypdfium2==5.8.0
+pillow==12.2.0
 pgvector==0.4.2
 numpy==2.4.4
 openai==2.36.0

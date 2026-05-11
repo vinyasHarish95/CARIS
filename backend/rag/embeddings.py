@@ -7,8 +7,7 @@ from dataclasses import dataclass
 import logging
 from typing import Literal
 
-from openai import OpenAI
-
+from backend.openai_client import get_openai_client
 from backend.rag.chunking import DocumentChunkDraft, new_rag_id
 from config import EMBEDDING_MODEL
 from constants import N_EMBD
@@ -50,10 +49,8 @@ def embed_texts(texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
 		logger.debug("Skipping empty RAG embedding batch")
 		return ()
 
-	import _env  # noqa: F401
-
 	logger.info("Embedding RAG text batch: count=%s model=%s", len(clean_texts), EMBEDDING_MODEL)
-	client = OpenAI()
+	client = get_openai_client()
 	response = client.embeddings.create(model=EMBEDDING_MODEL, input=list(clean_texts))
 	embeddings = tuple(
 		_validate_embedding_vector(item.embedding)

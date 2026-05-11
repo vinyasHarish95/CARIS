@@ -37,6 +37,7 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
 DEFAULT_WAITRESS_THREADS = 8
 DEFAULT_LOG_LEVEL = "INFO"
+MAX_CONSOLE_LOG_CHARS = 200
 
 LOG_LEVELS: dict[str, int] = {
 	"DEBUG": logging.DEBUG,
@@ -47,6 +48,43 @@ LOG_LEVELS: dict[str, int] = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+class _TruncatingColorFormatter(logging.Formatter):
+	"""Console log formatter that colorizes WARNING+ and truncates long lines.
+
+	Colors are applied via ANSI escapes from `colorama` (which also installs a
+	Windows console fixup so the codes render correctly in Win11 / cmd / PS).
+	Truncation is applied to the *full formatted record* so multi-arg log
+	messages can't blow past 200 chars in the terminal. The `rag_logs` DB
+	writes use a separate path (`backend/rag/logs.py`) and are unaffected.
+	"""
+
+	def __init__(self, fmt: str, max_chars: int = MAX_CONSOLE_LOG_CHARS) -> None:
+		super().__init__(fmt)
+		self._max_chars = max_chars
+		try:
+			from colorama import Fore, Style, just_fix_windows_console
+
+			just_fix_windows_console()
+			self._level_colors: dict[int, str] = {
+				logging.WARNING: Fore.YELLOW + Style.BRIGHT,
+				logging.ERROR: Fore.RED + Style.BRIGHT,
+				logging.CRITICAL: Fore.MAGENTA + Style.BRIGHT,
+			}
+			self._reset = Style.RESET_ALL
+		except ImportError:
+			self._level_colors = {}
+			self._reset = ""
+
+	def format(self, record: logging.LogRecord) -> str:
+		formatted = super().format(record)
+		if len(formatted) > self._max_chars:
+			formatted = formatted[: self._max_chars - 3] + "..."
+		color = self._level_colors.get(record.levelno)
+		if color:
+			return f"{color}{formatted}{self._reset}"
+		return formatted
 
 
 class EntrypointConfigError(Exception):
@@ -100,9 +138,13 @@ def configure_logging(level_name: str | None = None) -> None:
 			f"CARIS_LOG_LEVEL must be one of {valid_levels}; got {raw_level!r}"
 		)
 
+	handler = logging.StreamHandler()
+	handler.setFormatter(
+		_TruncatingColorFormatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
+	)
 	logging.basicConfig(
 		level=LOG_LEVELS[normalized_level],
-		format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+		handlers=[handler],
 		force=True,
 	)
 
@@ -215,8 +257,26 @@ def sanity_check_rag_database(
 	return result
 
 
+def _register_pillow_heif() -> None:
+	"""Make PIL able to decode HEIF/HEIC streams embedded in PDFs.
+
+	OpenAI Responses' `input_image` does not accept HEIF directly, so we still
+	re-encode to PNG via PIL in `_display_compatible_image_bytes`. But PIL only
+	recognizes HEIF after `pillow_heif.register_heif_opener()` is called once at
+	process startup. Failure to import is non-fatal — HEIF-in-PDF is rare.
+	"""
+	try:
+		import pillow_heif  # type: ignore[import-not-found]
+
+		pillow_heif.register_heif_opener()
+		logger.info("Registered pillow_heif PIL opener for HEIF/HEIC support")
+	except Exception:
+		logger.warning("pillow_heif unavailable; HEIF/HEIC PDF images will not decode")
+
+
 def main() -> int:
 	configure_logging()
+	_register_pillow_heif()
 	logger.info("Starting CARIS backend")
 	try:
 		rag_ingestion_result = run_rag_setup()

@@ -22,8 +22,25 @@ from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR
 DEFAULT_PAGE_RENDER_SCALE: float = 2.0
 _CHUNK_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _IMAGE_ID_RE = re.compile(r"^(?:pdfpage_[0-9a-f]{64}|pdfimg_[0-9a-f]{64}_[0-9]+)$")
-_PDFIUM_LOCK = threading.Lock()
+# pypdfium2 / PDFium is not safe to use concurrently on the same document, but
+# different documents can be rendered in parallel. We keep one lock per source
+# path so a chat turn touching two PDFs can saturate CPU instead of serializing
+# on a single global lock. The dict itself is small (one entry per RAG PDF) and
+# guarded by `_PDFIUM_LOCK_GUARD`; this is a synchronization primitive, not a
+# data cache (see `policies/cache.md` and `policies/concurrency.md`).
+_PDFIUM_LOCK_GUARD = threading.Lock()
+_PDFIUM_LOCKS: dict[str, threading.Lock] = {}
 logger = logging.getLogger(__name__)
+
+
+def _pdfium_lock_for(path: Path) -> threading.Lock:
+	key = str(Path(path).resolve())
+	with _PDFIUM_LOCK_GUARD:
+		lock = _PDFIUM_LOCKS.get(key)
+		if lock is None:
+			lock = threading.Lock()
+			_PDFIUM_LOCKS[key] = lock
+		return lock
 
 
 class PdfAssetError(Exception):
@@ -332,7 +349,7 @@ def _extract_images_with_pdfium(source: PdfChunkPageSource) -> tuple[PdfImageAss
 		return ()
 
 	images: list[PdfImageAsset] = []
-	with _PDFIUM_LOCK:
+	with _pdfium_lock_for(source.source_path):
 		pdf = pdfium.PdfDocument(str(source.source_path))
 		try:
 			page = pdf[source.page_number - 1]
@@ -384,7 +401,7 @@ def _render_pdf_page_to_png(
 	except ImportError as exc:
 		raise PdfPageRenderError("pypdfium2 is required to render PDF pages") from exc
 
-	with _PDFIUM_LOCK:
+	with _pdfium_lock_for(source_path):
 		pdf = pdfium.PdfDocument(str(source_path))
 		try:
 			page = pdf[page_number - 1]

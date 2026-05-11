@@ -8,7 +8,6 @@ import logging
 from typing import Literal
 
 from pgvector import Vector
-from pgvector.psycopg import register_vector
 from psycopg import sql
 
 from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
@@ -261,7 +260,6 @@ def _load_top_retrieved_chunks(
 	tables.validate()
 	with connect_rag() as conn:
 		with conn.transaction():
-			register_vector(conn)
 			rows = conn.execute(
 				sql.SQL(
 					"""

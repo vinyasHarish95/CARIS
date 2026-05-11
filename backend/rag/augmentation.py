@@ -8,8 +8,7 @@ import json
 import logging
 from typing import Any
 
-from openai import OpenAI
-
+from backend.openai_client import get_openai_client
 from backend.rag.chunking import DocumentChunkDraft, new_rag_id
 from backend.rag.embeddings import (
 	DocumentChunkEmbeddingDraft,
@@ -59,14 +58,12 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 	if not isinstance(chunk_content, str) or not chunk_content.strip():
 		raise AugmentationValidationError("Chunk content must be a non-empty string")
 
-	import _env  # noqa: F401
-
 	logger.info(
 		"Generating RAG chunk augmentations: chars=%s model=%s",
 		len(chunk_content),
 		LLM_MODEL,
 	)
-	client = OpenAI()
+	client = get_openai_client()
 	response = client.responses.create(
 		model=LLM_MODEL,
 		reasoning={"effort": "none"},

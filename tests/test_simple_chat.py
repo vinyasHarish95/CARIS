@@ -165,7 +165,7 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypat
 		def __init__(self):
 			self.responses = FakeResponses()
 
-	monkeypatch.setattr(simple_chat_module, "OpenAI", FakeOpenAI)
+	monkeypatch.setattr(simple_chat_module, "get_openai_client", FakeOpenAI)
 
 	output = simple_chat_module.generate_simple_chat_llm_response(
 		[{"role": "user", "content": "Hi"}]
@@ -186,7 +186,9 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypat
 		"direction",
 		"image_id",
 		"content",
+		"calls",
 	}
+	assert "batch" in schema["properties"]["type"]["enum"]
 
 
 def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> None:

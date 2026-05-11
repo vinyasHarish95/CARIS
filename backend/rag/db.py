@@ -1,15 +1,26 @@
-"""Postgres schema and connection helpers for RAG."""
+"""Postgres schema and connection helpers for RAG.
+
+The module exposes `connect_rag()` as a context manager that hands out
+connections from a process-wide `psycopg_pool.ConnectionPool`. Reusing pooled
+connections avoids paying TCP+TLS+auth handshakes on every query (each one
+costs ~50-200 ms against a managed Postgres). This is connection lifecycle
+infrastructure, not a data cache, so it does not require a `policies/cache.md`
+exception (see `policies/concurrency.md`, which already pushes us toward
+1-process-many-threads).
+"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import atexit
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 import logging
 import os
 import re
+import threading
 
 from pgvector import Vector
-import psycopg
 from psycopg import Connection, IsolationLevel, sql
 from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
@@ -19,6 +30,8 @@ from constants import N_EMBD
 
 
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_POOL_LOCK = threading.Lock()
+_POOL: ConnectionPool | None = None
 logger = logging.getLogger(__name__)
 
 
@@ -57,13 +70,6 @@ def get_postgres_url() -> str:
 	return os.environ["POSTGRES_URL"]
 
 
-def connect_rag() -> Connection:
-	logger.debug("Opening RAG Postgres connection")
-	conn = psycopg.connect(get_postgres_url(), autocommit=False)
-	conn.set_isolation_level(IsolationLevel.SERIALIZABLE)
-	return conn
-
-
 def configure_rag_connection(conn: Connection) -> None:
 	conn.set_isolation_level(IsolationLevel.SERIALIZABLE)
 	register_vector(conn)
@@ -79,6 +85,41 @@ def create_rag_connection_pool() -> ConnectionPool:
 		configure=configure_rag_connection,
 		open=True,
 	)
+
+
+def get_rag_pool() -> ConnectionPool:
+	global _POOL
+	if _POOL is None:
+		with _POOL_LOCK:
+			if _POOL is None:
+				_POOL = create_rag_connection_pool()
+				atexit.register(_close_rag_pool)
+	return _POOL
+
+
+def _close_rag_pool() -> None:
+	global _POOL
+	with _POOL_LOCK:
+		pool = _POOL
+		_POOL = None
+	if pool is not None:
+		try:
+			pool.close()
+		except Exception:
+			logger.exception("Failed to close RAG Postgres pool")
+
+
+@contextmanager
+def connect_rag() -> Iterator[Connection]:
+	"""Yield a pooled RAG Postgres connection.
+
+	Usage matches the previous `with connect_rag() as conn:` pattern. The
+	connection is returned to the pool on exit; callers still open their own
+	`with conn.transaction():` block, per `policies/db.md`.
+	"""
+	pool = get_rag_pool()
+	with pool.connection() as conn:
+		yield conn
 
 
 def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
@@ -116,8 +157,6 @@ def replace_rag_documents(
 		len(configured_pair_set),
 	)
 	with connect_rag() as conn:
-		register_vector(conn)
-		conn.commit()
 		with conn.transaction():
 			for prepared_document in prepared_documents:
 				conn.execute(

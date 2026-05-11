@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>CARIS SimpleChat</title>
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@300&display=swap" rel="stylesheet">
+	<link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/css/bootstrap.min.css" rel="stylesheet">
+	<link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.13.1/font/bootstrap-icons.min.css" rel="stylesheet">
+	<style>
+		body {
+			background: #f7f8fa;
+			font-family: "Lexend", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			font-weight: 300;
+		}
+		.chat-shell { max-width: 900px; }
+		.message { border-radius: 8px; }
+		.message-user { background: #e8f1ff; }
+		.message-assistant { background: #ffffff; }
+		.message-body > :last-child { margin-bottom: 0; }
+		.message-body blockquote {
+			border-left: 3px solid #c8d1dc;
+			color: #4e5b69;
+			margin: 0 0 1rem;
+			padding-left: 0.75rem;
+		}
+		.message-body pre {
+			background: #f1f3f5;
+			border-radius: 6px;
+			padding: 0.75rem;
+			white-space: pre-wrap;
+		}
+		.message-body table {
+			--bs-table-bg: transparent;
+			border-color: #d7dce2;
+			caption-side: bottom;
+			margin-bottom: 1rem;
+			vertical-align: top;
+			width: 100%;
+		}
+		.message-body th,
+		.message-body td {
+			border: 1px solid #d7dce2;
+			padding: 0.4rem 0.5rem;
+		}
+		.citation-pill {
+			align-items: center;
+			background: #eef3ff;
+			border: 1px solid #9db7ff;
+			border-radius: 999px;
+			display: inline-flex;
+			font-size: 0.72rem;
+			height: 1.35rem;
+			justify-content: center;
+			line-height: 1;
+			margin-left: 0.2rem;
+			min-width: 1.35rem;
+			padding: 0 0.38rem;
+			text-decoration: none;
+			vertical-align: 0.12em;
+		}
+		.citation-pill:hover,
+		.citation-pill:focus {
+			background: #dfe8ff;
+			border-color: #6f91f2;
+			text-decoration: none;
+		}
+		.references {
+			margin-top: 1rem;
+		}
+		.references-divider {
+			border-color: #d7dce2;
+			margin: 1rem 0 0.75rem;
+			opacity: 1;
+		}
+		.references-title {
+			color: #4e5b69;
+			font-size: 0.78rem;
+			letter-spacing: 0.04em;
+			text-transform: uppercase;
+		}
+		.references-list {
+			margin-bottom: 0;
+			padding-left: 1.35rem;
+		}
+		.references-list a {
+			text-decoration: none;
+		}
+		.references-list a:hover,
+		.references-list a:focus {
+			text-decoration: underline;
+		}
+		textarea { resize: vertical; }
+	</style>
+</head>
+<body>
+	<main class="container chat-shell py-4">
+		<header class="mb-3">
+			<h1 class="h3 mb-1">CARIS SimpleChat</h1>
+			<div class="text-muted small">Chat ID: {{ chat_id }}</div>
+		</header>
+		{% if error %}
+			<div class="alert alert-danger">{{ error }}</div>
+		{% endif %}
+		<section class="d-flex flex-column gap-3 mb-4">
+			{% for message in messages %}
+				<article class="message message-{{ message.role }} border p-3">
+					<div class="fw-semibold small text-uppercase text-muted mb-2">{{ message.role }}</div>
+					<div class="message-body" data-message-payload='{{ render_payload(message.content)|tojson }}'></div>
+				</article>
+			{% else %}
+				<div class="text-muted border rounded p-3 bg-white">No messages yet.</div>
+			{% endfor %}
+		</section>
+		<form method="post" class="bg-white border rounded p-3">
+			<label for="message" class="form-label">Message</label>
+			<textarea id="message" name="message" class="form-control mb-3" rows="4" required></textarea>
+			<button class="btn btn-primary" type="submit">Send</button>
+		</form>
+	</main>
+	<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.2/dist/purify.min.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/16.3.0/lib/marked.umd.min.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/js/bootstrap.min.js"></script>
+	<script>
+		const markedApi = window.marked?.parse
+			? window.marked
+			: (window.marked?.marked ?? window.marked);
+		markedApi.setOptions({
+			gfm: true,
+			breaks: false
+		});
+
+		function escapeHtml(value) {
+			const span = document.createElement("span");
+			span.textContent = value ?? "";
+			return span.innerHTML;
+		}
+
+		function renderCitation(part) {
+			if (!part || !part.available) {
+				return `<sup><span class="citation-pill text-danger" title="Unknown citation">${escapeHtml(part?.number ?? "?")}</span></sup>`;
+			}
+			return `<sup><a class="citation-pill text-primary" href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(part.title)}" aria-label="${escapeHtml(part.title)}">${escapeHtml(part.number)}</a></sup>`;
+		}
+
+		function renderImage(part) {
+			if (!part || !part.available) {
+				return `<span class="text-danger" title="Unknown image">[image unavailable: ${escapeHtml(part?.label ?? "unknown")}]</span>`;
+			}
+			return `<figure class="my-3"><img class="img-fluid border rounded" src="/simple_chat/assets/images/${escapeHtml(part.image_id)}" alt="${escapeHtml(part.name)}"><figcaption class="small text-muted">${escapeHtml(part.name)}</figcaption></figure>`;
+		}
+
+		function renderMarkdownMessage(payload) {
+			const markdown = String(payload.content || "").replace(/\$(cite|image)\{([^}]+)\}/g, (match, type, id) => {
+				if (type === "cite") {
+					return renderCitation(payload.citations[id]);
+				}
+				return renderImage(payload.images[id]);
+			});
+			return DOMPurify.sanitize(markedApi.parse(markdown), {
+				ADD_ATTR: ["target", "rel", "data-bs-toggle", "data-bs-title", "aria-label"],
+				ADD_TAGS: ["figure", "figcaption"]
+			});
+		}
+
+		function renderReferences(payload) {
+			const references = Object.values(payload.citations || {})
+				.filter((part) => part.available)
+				.sort((left, right) => Number(left.number) - Number(right.number));
+			if (references.length === 0) {
+				return "";
+			}
+			const items = references.map((part) => (
+				`<li value="${escapeHtml(part.number)}"><a href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(part.title)}</a></li>`
+			)).join("");
+			return `<hr class="references-divider"><section class="references"><div class="references-title mb-1">References</div><ol class="references-list">${items}</ol></section>`;
+		}
+
+		for (const element of document.querySelectorAll(".message-body[data-message-payload]")) {
+			const payload = JSON.parse(element.dataset.messagePayload);
+			element.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
+		}
+		for (const trigger of document.querySelectorAll('[data-bs-toggle="tooltip"]')) {
+			new bootstrap.Tooltip(trigger);
+		}
+	</script>
+</body>
+</html>

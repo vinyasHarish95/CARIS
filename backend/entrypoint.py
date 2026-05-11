@@ -29,6 +29,7 @@ from backend.rag import (
 	load_manifest,
 	try_write_rag_log,
 )
+from backend.simple_chat import SimpleChatService, register_simple_chat_routes
 from config import EMBEDDING_MODEL_SLUG
 
 
@@ -114,10 +115,24 @@ def load_server_settings() -> ServerSettings:
 	)
 
 
-def create_app(rag_ingestion_result: RagIngestionResult | None = None) -> Flask:
-	app = Flask(__name__)
+def create_app(
+	rag_ingestion_result: RagIngestionResult | None = None,
+	simple_chat_service: SimpleChatService | None = None,
+) -> Flask:
+	app = Flask(
+		__name__,
+		template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
+	)
 	app.secret_key = secrets.token_hex(32)
 	app.config["RAG_INGESTION_RESULT"] = rag_ingestion_result
+	app.config["SIMPLE_CHAT_SERVICE"] = simple_chat_service or SimpleChatService()
+
+	@app.after_request
+	def add_no_cache_headers(response):
+		response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+		response.headers["Pragma"] = "no-cache"
+		response.headers["Expires"] = "0"
+		return response
 
 	@app.get("/healthz")
 	def healthz():
@@ -132,6 +147,8 @@ def create_app(rag_ingestion_result: RagIngestionResult | None = None) -> Flask:
 				"ingestion": asdict(result) if result is not None else None,
 			}
 		)
+
+	register_simple_chat_routes(app, app.config["SIMPLE_CHAT_SERVICE"])
 
 	return app
 

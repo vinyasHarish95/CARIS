@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>{{ source.document_name }} - p. {{ source.page_number }}</title>
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@300&display=swap" rel="stylesheet">
+	<link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/css/bootstrap.min.css" rel="stylesheet">
+	<link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.13.1/font/bootstrap-icons.min.css" rel="stylesheet">
+	<style>
+		body {
+			background: #f6f7f9;
+			font-family: "Lexend", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			font-weight: 300;
+		}
+		.viewer-shell { max-width: 1100px; }
+		.pdf-page {
+			background: #fff;
+			border: 1px solid #d7dce2;
+			border-radius: 8px;
+			box-shadow: 0 2px 12px rgba(15, 23, 42, 0.08);
+			margin: 0 auto 24px;
+			overflow: hidden;
+			position: relative;
+		}
+		.pdf-page-target { border-color: #4263eb; }
+		.pdf-page-header {
+			align-items: center;
+			background: #f8f9fb;
+			border-bottom: 1px solid #e2e6ea;
+			display: flex;
+			justify-content: space-between;
+			padding: 8px 12px;
+		}
+		.pdf-canvas-wrap { position: relative; }
+		.pdf-canvas { display: block; height: auto; width: 100%; }
+	</style>
+</head>
+<body>
+	<main class="container viewer-shell py-4">
+		<header class="mb-3">
+			<div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+				<div>
+					<h1 class="h4 mb-1">{{ source.document_name }}</h1>
+					<div class="text-muted small">{{ source.filename }} - page {{ source.page_number }}</div>
+				</div>
+				<a class="btn btn-outline-primary btn-sm" href="{{ pdf_url }}#page={{ source.page_number }}" target="_blank" rel="noopener noreferrer">Open PDF</a>
+			</div>
+		</header>
+		<div id="status" class="alert alert-secondary py-2">Loading PDF...</div>
+		<section id="viewer" aria-label="PDF viewer"></section>
+	</main>
+	<script type="module">
+		import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/+esm";
+
+		pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.worker.mjs";
+
+		const pdfUrl = {{ pdf_url|tojson }};
+		const targetPage = {{ source.page_number|tojson }};
+		const viewer = document.getElementById("viewer");
+		const status = document.getElementById("status");
+
+		function createPageShell(pageNumber) {
+			const section = document.createElement("section");
+			section.className = "pdf-page";
+			section.id = `page-${pageNumber}`;
+			if (pageNumber === targetPage) {
+				section.classList.add("pdf-page-target");
+			}
+			section.innerHTML = `
+				<div class="pdf-page-header">
+					<strong>Page ${pageNumber}</strong>
+					<span class="small text-muted">Waiting to render</span>
+				</div>
+				<div class="pdf-canvas-wrap"></div>
+			`;
+			return section;
+		}
+
+		async function renderPage(pdf, pageNumber, section) {
+			const page = await pdf.getPage(pageNumber);
+			const viewport = page.getViewport({ scale: 1.35 });
+			const headerStatus = section.querySelector(".pdf-page-header .text-muted");
+			const canvasWrap = section.querySelector(".pdf-canvas-wrap");
+			const canvas = document.createElement("canvas");
+			const context = canvas.getContext("2d");
+			const outputScale = window.devicePixelRatio || 1;
+
+			canvas.className = "pdf-canvas";
+			canvas.width = Math.floor(viewport.width * outputScale);
+			canvas.height = Math.floor(viewport.height * outputScale);
+			canvas.style.width = `${viewport.width}px`;
+			canvas.style.height = `${viewport.height}px`;
+			context.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+			canvasWrap.style.width = `${viewport.width}px`;
+			canvasWrap.style.height = `${viewport.height}px`;
+			canvasWrap.appendChild(canvas);
+
+			headerStatus.textContent = "Rendering";
+			await page.render({ canvasContext: context, viewport }).promise;
+			headerStatus.textContent = "Rendered";
+		}
+
+		try {
+			const pdf = await pdfjsLib.getDocument({ url: pdfUrl }).promise;
+			if (targetPage < 1 || targetPage > pdf.numPages) {
+				throw new Error(`Cited page ${targetPage} is outside this PDF's ${pdf.numPages} pages.`);
+			}
+			status.textContent = `Loaded ${pdf.numPages} pages. Rendering cited page.`;
+			for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+				viewer.appendChild(createPageShell(pageNumber));
+			}
+			for (let pageNumber = 1; pageNumber <= targetPage; pageNumber += 1) {
+				const section = document.getElementById(`page-${pageNumber}`);
+				await renderPage(pdf, pageNumber, section);
+			}
+			document.getElementById(`page-${targetPage}`).scrollIntoView({ block: "start" });
+			for (let pageNumber = targetPage + 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+				const section = document.getElementById(`page-${pageNumber}`);
+				await renderPage(pdf, pageNumber, section);
+			}
+			status.textContent = "PDF rendered.";
+		} catch (error) {
+			status.className = "alert alert-danger py-2";
+			status.textContent = `Unable to load PDF: ${error.message}`;
+		}
+	</script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/js/bootstrap.min.js"></script>
+</body>
+</html>

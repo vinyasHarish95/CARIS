@@ -44,6 +44,17 @@ def test_create_app_exposes_health_and_rag_status() -> None:
 	}
 
 
+def test_create_app_sets_no_cache_headers() -> None:
+	app = create_app()
+
+	with app.test_client() as client:
+		response = client.get("/healthz")
+
+	assert response.headers["Cache-Control"] == "no-store, no-cache, must-revalidate"
+	assert response.headers["Pragma"] == "no-cache"
+	assert response.headers["Expires"] == "0"
+
+
 def test_create_app_reports_uninitialized_rag_status() -> None:
 	app = create_app()
 

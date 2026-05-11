@@ -14,6 +14,8 @@ If this becomes a limitation, we may consider moving to Next.js or similar in th
 
 For backend design policies: see `policies`.
 
+Backend code intentionally avoids caches; see `policies/cache.md`.
+
 CARIS' backend is written in Flask. Flask was chosen because:
 
 - It is a very commonly used framework

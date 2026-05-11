@@ -117,6 +117,73 @@ def test_parse_assistant_json_rejects_raw_markdown_and_multiple_objects() -> Non
 		)
 
 
+def test_handle_user_message_prunes_prior_turn_reasoning_items(monkeypatch) -> None:
+	# Per OpenAI docs, only reasoning items "since the last user message" need
+	# to be retained. Seed chat.messages with leftover reasoning items from a
+	# prior turn and verify the new turn drops them before the LLM call.
+	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+	seen_messages_per_call = []
+	responses = iter(
+		[
+			json.dumps({"type": "response_to_user", "content": "Hello."}),
+		]
+	)
+
+	def capturing_responder(messages):
+		seen_messages_per_call.append(list(messages))
+		return next(responses)
+
+	service = SimpleChatService(llm_responder=capturing_responder)
+	chat = service.get_or_create_chat("prune-chat")
+	# Simulate prior-turn state: a user message, a reasoning item, an assistant
+	# message. The reasoning item must be dropped at the next turn's start.
+	chat.messages.extend(
+		[
+			{"role": "user", "content": "earlier user message"},
+			{"type": "reasoning", "id": "rs_old", "summary": [], "encrypted_content": "blob"},
+			{"role": "assistant", "content": "earlier assistant reply"},
+		]
+	)
+	chat.visible_messages.extend(
+		[
+			{"role": "user", "content": "earlier user message"},
+			{"role": "assistant", "content": "earlier assistant reply"},
+		]
+	)
+
+	service.handle_user_message("prune-chat", "new question")
+
+	first_call_input = seen_messages_per_call[0]
+	assert all(
+		not (isinstance(m, dict) and m.get("type") == "reasoning")
+		for m in first_call_input
+	), "reasoning items from the prior turn must be pruned before the new LLM call"
+	# Earlier non-reasoning history must be retained.
+	roles = [m.get("role") for m in first_call_input if isinstance(m, dict)]
+	assert "user" in roles and "assistant" in roles
+
+
+def test_parse_assistant_json_tolerates_duplicate_objects(caplog) -> None:
+	duplicate = (
+		'{"type":"image_ids_from_page_by_chunk","chunk_id":"abc"}'
+		'{"type":"image_ids_from_page_by_chunk","chunk_id":"abc"}'
+	)
+	# Duplicate-collapse log now comes from `backend.llm.parse_strict_json_output`.
+	with caplog.at_level(logging.INFO, logger="backend.llm"):
+		result = parse_assistant_json(duplicate)
+	assert result == {"type": "image_ids_from_page_by_chunk", "chunk_id": "abc"}
+	assert "duplicate JSON objects" in caplog.text
+
+
+def test_parse_assistant_json_tolerates_multi_fenced_duplicates() -> None:
+	doubled_fenced = (
+		'```json\n{"type":"rag_query","query":"x","range_start":0,"range_end":10}\n```'
+		'```json\n{"type":"rag_query","query":"x","range_start":0,"range_end":10}\n```'
+	)
+	result = parse_assistant_json(doubled_fenced)
+	assert result["type"] == "rag_query"
+
+
 def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "The `\"query\"` can be in three different forms" in SYSTEM_PROMPT
 	assert "Ten initial retrievals is a good recommended count" in SYSTEM_PROMPT
@@ -137,6 +204,8 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 
 
 def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypatch) -> None:
+	import backend.llm as llm_module
+
 	calls = []
 
 	class FakeResponses:
@@ -165,16 +234,21 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypat
 		def __init__(self):
 			self.responses = FakeResponses()
 
-	monkeypatch.setattr(simple_chat_module, "get_openai_client", FakeOpenAI)
+	monkeypatch.setattr(llm_module, "get_openai_client", FakeOpenAI)
 
 	output = simple_chat_module.generate_simple_chat_llm_response(
 		[{"role": "user", "content": "Hi"}]
 	)
 
-	assert json.loads(output)["type"] == "response_to_user"
+	assert json.loads(output.output_text)["type"] == "response_to_user"
 	text_config = calls[0]["text"]
 	assert text_config["format"]["type"] == "json_schema"
 	assert text_config["format"]["strict"] is True
+	assert text_config["verbosity"] == "medium"
+	# SimpleChat is the user-facing tier: low reasoning, full non-nano model.
+	assert calls[0]["reasoning"] == {"effort": "low"}
+	assert calls[0]["model"] == "gpt-5.4-2026-03-05"
+	assert calls[0]["store"] is False
 	schema = text_config["format"]["schema"]
 	assert schema["additionalProperties"] is False
 	assert set(schema["required"]) == {
@@ -354,7 +428,7 @@ def test_simple_chat_rejects_citation_before_rendered_page_view(
 		llm_responder=lambda messages: next(responses),
 	)
 
-	with caplog.at_level(logging.WARNING, logger="backend.simple_chat"):
+	with caplog.at_level(logging.INFO, logger="backend.simple_chat"):
 		result = service.handle_user_message("test-chat", "What about urgent symptoms?")
 	chat = service.get_or_create_chat("test-chat")
 

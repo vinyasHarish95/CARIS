@@ -32,6 +32,12 @@ from constants import N_EMBD
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _POOL_LOCK = threading.Lock()
 _POOL: ConnectionPool | None = None
+# Sized for a 256 MiB Render instance: a small floor so we always have a
+# warm connection ready, and a hard ceiling so a request spike can't blow
+# memory (each pooled connection costs ~5-10 MiB RSS plus Postgres-side
+# resources). Tune in lockstep with `DEFAULT_WAITRESS_THREADS` if changed.
+_POOL_MIN_SIZE: int = 2
+_POOL_MAX_SIZE: int = 8
 logger = logging.getLogger(__name__)
 
 
@@ -78,10 +84,16 @@ def configure_rag_connection(conn: Connection) -> None:
 
 
 def create_rag_connection_pool() -> ConnectionPool:
-	logger.info("Creating RAG Postgres connection pool")
+	logger.info(
+		"Creating RAG Postgres connection pool: min_size=%s max_size=%s",
+		_POOL_MIN_SIZE,
+		_POOL_MAX_SIZE,
+	)
 	return ConnectionPool(
 		get_postgres_url(),
 		kwargs={"autocommit": False},
+		min_size=_POOL_MIN_SIZE,
+		max_size=_POOL_MAX_SIZE,
 		configure=configure_rag_connection,
 		open=True,
 	)

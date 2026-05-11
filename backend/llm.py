@@ -1,0 +1,452 @@
+"""Single entry point for all CARIS generative LLM calls.
+
+Every non-embedding call to the OpenAI API must go through
+`generate_structured_llm_response` so that policies in `policies/llm.md` -
+the two-tier model + reasoning-effort split, verbosity, structured-output
+schema, no server-side storage - apply uniformly. Embedding calls have
+their own canonical helper in `backend/rag/embeddings.py` (`embed_texts`);
+they are not in scope here because the Embeddings API has no notion of
+reasoning or verbosity.
+
+Tiers
+=====
+
+`"rag_ingestion"`: offline RAG augmentation. Pinned to a small nano model
+with reasoning effort `none`. The work is structured generation from a
+fixed chunk, so there is no benefit to chain-of-thought.
+
+`"user_facing"`: SimpleChat and any future user-facing or agentic flow.
+Uses the stronger non-nano model with reasoning effort `low` so the model
+can plan tool calls coherently across iterations without paying the latency
+cost of `medium`/`high` reasoning.
+
+Callers supply the parts that vary: tier, instructions, input messages or
+text, the JSON schema, the schema name, and the per-call
+`max_output_tokens`. Everything else is enforced here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+import json
+import logging
+import re
+from typing import Any, Literal
+
+from backend.openai_client import get_openai_client
+from config import RAG_INGESTION_LLM_MODEL, USER_FACING_LLM_MODEL
+
+
+# Policy defaults. Treat these as load-bearing - changes go through
+# `policies/llm.md` first.
+VERBOSITY: str = "medium"
+STORE_OUTPUTS_SERVER_SIDE: bool = False
+
+# Recommended `max_output_tokens` per call site. Callers must pass an
+# explicit value; these are documented here as the single source of truth.
+SIMPLE_CHAT_MAX_OUTPUT_TOKENS: int = 8192
+AUGMENTATION_MAX_OUTPUT_TOKENS: int = 16_384
+
+
+LLMTier = Literal["rag_ingestion", "user_facing"]
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _LLMTierConfig:
+	model: str
+	reasoning_effort: str
+	include_encrypted_reasoning: bool
+
+
+# Per OpenAI's docs ("Keeping reasoning items in context" + "Reasoning items"
+# cookbook): when `store=False` and the tier actually produces reasoning items
+# (effort != "none"), `include=["reasoning.encrypted_content"]` is required to
+# get usable encrypted CoT items back. Without it the reasoning items in
+# `response.output` lack `encrypted_content`, and re-sending them on the next
+# call fails with `400 "Missing ..."`.
+_TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
+	"rag_ingestion": _LLMTierConfig(
+		model=RAG_INGESTION_LLM_MODEL,
+		reasoning_effort="none",
+		include_encrypted_reasoning=False,
+	),
+	"user_facing": _LLMTierConfig(
+		model=USER_FACING_LLM_MODEL,
+		reasoning_effort="low",
+		include_encrypted_reasoning=True,
+	),
+}
+
+
+@dataclass(frozen=True)
+class LLMStructuredResponse:
+	"""Result of a structured-output Responses API call.
+
+	`output_text` is the concatenated assistant text (a JSON string matching
+	the call's schema). `output_items` is the full ordered list of items the
+	API returned (reasoning + message + any others), each as a JSON-safe dict
+	produced by the SDK's `model_dump`. Callers that maintain conversation
+	state should append these items into the next call's `input` so the
+	model can keep its reasoning context across turns; see Rule 7 in
+	`policies/llm.md`.
+	"""
+
+	output_text: str
+	output_items: list[dict[str, Any]] = field(default_factory=list)
+
+
+class LLMResponseError(Exception):
+	"""Raised when the LLM response is unusable (missing output, etc.)."""
+
+
+class LLMOutputParseError(Exception):
+	"""Raised when assistant text cannot be coerced into a single JSON object."""
+
+
+_FENCE_OPEN_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n?")
+
+
+def strip_json_fences(text: str) -> str:
+	"""Remove every triple-backtick fence marker from `text`.
+
+	Strict JSON-schema output should never include fences, but small models
+	occasionally wrap their JSON in ```json ... ``` (sometimes more than once,
+	e.g. ```json {...} ``` ```json {...} ```). A JSON object cannot legitimately
+	contain a literal triple-backtick at the top level, so it is safe to strip
+	all fence markers before parsing.
+	"""
+	without_open = _FENCE_OPEN_RE.sub("", text)
+	return without_open.replace("```", "").strip()
+
+
+def decode_concatenated_json_objects(text: str) -> list[Any] | None:
+	"""Decode every top-level JSON object found in `text`, in order.
+
+	Returns the list of decoded objects, an empty list if `text` is whitespace
+	only, or `None` if any non-whitespace section between objects is not valid
+	JSON. Whitespace between objects is tolerated.
+	"""
+	decoder = json.JSONDecoder()
+	idx = 0
+	objects: list[Any] = []
+	length = len(text)
+	while idx < length:
+		while idx < length and text[idx].isspace():
+			idx += 1
+		if idx >= length:
+			break
+		try:
+			obj, end_idx = decoder.raw_decode(text, idx)
+		except json.JSONDecodeError:
+			return None
+		objects.append(obj)
+		idx = end_idx
+	return objects
+
+
+def parse_strict_json_output(
+	raw_text: str,
+	*,
+	context: str = "LLM response",
+) -> dict[str, Any]:
+	"""Parse strict-JSON-schema model output into a single dict.
+
+	Robust to two empirically-observed quirks of GPT-5.x structured outputs:
+
+	1. Triple-backtick fences that some models add despite strict mode.
+	2. Duplicate JSON objects in `output_text` when the model emits both a
+	   `phase: "commentary"` and a `phase: "final_answer"` message and the SDK
+	   concatenates them (see `_select_output_text` for the preferred fix at
+	   the source). When every emitted object is identical we keep the first
+	   and continue; when they differ we still fail so the caller can decide
+	   how to react.
+
+	The `context` string is used only in error messages.
+	"""
+	if not isinstance(raw_text, str):
+		raise LLMOutputParseError(f"{context} must be a string")
+	text = strip_json_fences(raw_text.strip())
+	if not text:
+		raise LLMOutputParseError(f"{context} is empty after fence stripping")
+	objects = decode_concatenated_json_objects(text)
+	if objects is None:
+		raise LLMOutputParseError(f"{context} is not valid JSON")
+	if not objects:
+		raise LLMOutputParseError(f"{context} contained no JSON object")
+	first = objects[0]
+	for extra in objects[1:]:
+		if extra != first:
+			raise LLMOutputParseError(
+				f"{context} contains multiple distinct JSON objects"
+			)
+	if len(objects) > 1:
+		logger.info(
+			"%s contained %s duplicate JSON objects; using the first",
+			context,
+			len(objects),
+		)
+	if not isinstance(first, dict):
+		raise LLMOutputParseError(f"{context} JSON must be an object")
+	return first
+
+
+def generate_structured_llm_response(
+	*,
+	tier: LLMTier,
+	instructions: str,
+	input: str | Sequence[Mapping[str, Any]],
+	schema: Mapping[str, Any],
+	schema_name: str,
+	max_output_tokens: int,
+) -> LLMStructuredResponse:
+	"""Run a structured-output Responses API call subject to LLM policy."""
+	if tier not in _TIER_CONFIGS:
+		raise ValueError(f"Unknown LLM tier: {tier!r}")
+	if not isinstance(instructions, str) or not instructions.strip():
+		raise ValueError("instructions must be a non-empty string")
+	if not isinstance(schema_name, str) or not schema_name.strip():
+		raise ValueError("schema_name must be a non-empty string")
+	if not isinstance(schema, Mapping):
+		raise ValueError("schema must be a mapping")
+	if not isinstance(max_output_tokens, int) or max_output_tokens <= 0:
+		raise ValueError("max_output_tokens must be a positive integer")
+
+	tier_config = _TIER_CONFIGS[tier]
+	client = get_openai_client()
+	logger.debug(
+		"LLM structured call: tier=%s model=%s effort=%s schema=%s max_output_tokens=%s",
+		tier,
+		tier_config.model,
+		tier_config.reasoning_effort,
+		schema_name,
+		max_output_tokens,
+	)
+	create_kwargs: dict[str, Any] = {
+		"model": tier_config.model,
+		"instructions": instructions,
+		"input": list(input) if not isinstance(input, str) else input,
+		"reasoning": {"effort": tier_config.reasoning_effort},
+		"text": {
+			"format": {
+				"type": "json_schema",
+				"name": schema_name,
+				"strict": True,
+				"schema": dict(schema),
+			},
+			"verbosity": VERBOSITY,
+		},
+		"max_output_tokens": max_output_tokens,
+		"store": STORE_OUTPUTS_SERVER_SIDE,
+	}
+	if tier_config.include_encrypted_reasoning:
+		create_kwargs["include"] = ["reasoning.encrypted_content"]
+	try:
+		response = client.responses.create(**create_kwargs)
+	except Exception as exc:
+		# Surface the API error body when present (the OpenAI SDK exposes it via
+		# `.response.text` / `.body`). Bare logs like "404 Not Found" are useless;
+		# the body usually says exactly which input field was rejected. We log a
+		# truncated body to the console (200-char limit) AND the full body to
+		# `rag_logs` so diagnosing future failures doesn't require attaching a
+		# debugger.
+		full_body = _api_error_body(exc)
+		logger.error(
+			"OpenAI Responses API call failed: tier=%s model=%s schema=%s error=%s body=%s",
+			tier,
+			tier_config.model,
+			schema_name,
+			type(exc).__name__,
+			full_body,
+		)
+		_log_api_error_to_rag_logs(
+			tier=tier,
+			model=tier_config.model,
+			schema_name=schema_name,
+			exc=exc,
+			full_body=full_body,
+		)
+		raise
+	output_text = _select_output_text(response)
+	if not isinstance(output_text, str) or not output_text.strip():
+		raise LLMResponseError("LLM response did not contain output text")
+	output_items = _dump_output_items(response)
+	return LLMStructuredResponse(output_text=output_text, output_items=output_items)
+
+
+def _select_output_text(response: Any) -> str | None:
+	"""Return the assistant text we should treat as the final answer.
+
+	GPT-5.x models in the Responses API can emit two assistant messages per
+	response: one with `phase: "commentary"` (intermediate update / tool-call
+	preamble) and one with `phase: "final_answer"`. The SDK's `output_text`
+	property concatenates both, producing the byte-identical duplicate JSON
+	we've seen in production. When `phase` is available we therefore prefer
+	the `final_answer` message's text. If no message carries that phase (older
+	SDK, older model, or a response that simply didn't split phases), we fall
+	back to the SDK's `output_text` so behavior is unchanged.
+	"""
+	final_text = _final_answer_text(response)
+	if final_text is not None:
+		return final_text
+	return getattr(response, "output_text", None)
+
+
+def _final_answer_text(response: Any) -> str | None:
+	raw_items = getattr(response, "output", None) or ()
+	parts: list[str] = []
+	saw_final = False
+	for item in raw_items:
+		if getattr(item, "type", None) != "message":
+			continue
+		if getattr(item, "role", None) != "assistant":
+			continue
+		if getattr(item, "phase", None) != "final_answer":
+			continue
+		saw_final = True
+		for content_part in getattr(item, "content", None) or ():
+			if getattr(content_part, "type", None) not in {"output_text", "text"}:
+				continue
+			text = getattr(content_part, "text", None)
+			if isinstance(text, str):
+				parts.append(text)
+	if not saw_final:
+		return None
+	joined = "".join(parts).strip()
+	return joined or None
+
+
+def _api_error_body(exc: Exception) -> str:
+	body = getattr(exc, "body", None)
+	if body is not None:
+		return str(body)
+	response_obj = getattr(exc, "response", None)
+	if response_obj is not None:
+		text = getattr(response_obj, "text", None)
+		if isinstance(text, str):
+			return text
+	return str(exc)
+
+
+def _log_api_error_to_rag_logs(
+	*,
+	tier: str,
+	model: str,
+	schema_name: str,
+	exc: Exception,
+	full_body: str,
+) -> None:
+	try:
+		from backend.rag.logs import try_write_rag_log
+
+		try_write_rag_log(
+			"ERROR",
+			"llm.api_call.failed",
+			{
+				"tier": tier,
+				"model": model,
+				"schema_name": schema_name,
+				"exception_type": type(exc).__name__,
+				"exception_message": str(exc),
+				"body": full_body,
+			},
+			source=__name__,
+		)
+	except Exception:
+		logger.exception("Failed to write LLM API error to rag_logs")
+
+
+def _dump_output_items(response: Any) -> list[dict[str, Any]]:
+	raw_items = getattr(response, "output", None) or ()
+	dumped: list[dict[str, Any]] = []
+	for item in raw_items:
+		dump = getattr(item, "model_dump", None)
+		if callable(dump):
+			dumped.append(dump(exclude_none=True))
+		elif isinstance(item, Mapping):
+			dumped.append(dict(item))
+	return dumped
+
+
+def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]]:
+	"""Return the round-trip-safe input items derived from a prior response.
+
+	Per OpenAI's reasoning + prompt-guidance docs:
+
+	- **Reasoning items** must be passed back with their full required shape
+	  (`type`, `id`, `summary`, `encrypted_content`). `id` is required on input
+	  reasoning items; stripping it produces a `400 "Missing ..."` error. The
+	  `encrypted_content` field only appears if
+	  `include=["reasoning.encrypted_content"]` was set on the create call
+	  (the `user_facing` tier sets this). Reasoning items must be followed by
+	  a non-reasoning item ("Item 'rs_...' was provided without its required
+	  following item.").
+
+	- **Assistant messages** (`phase: "commentary"` and `phase: "final_answer"`)
+	  must be round-tripped with their `phase` value preserved. The docs state
+	  explicitly: "For models like `gpt-5.3-codex` and beyond, when sending
+	  follow-up requests, preserve and resend `phase` on all assistant
+	  messages - dropping it can degrade performance." We pass each assistant
+	  message back as `{"role": "assistant", "phase": ..., "content": <text>}`,
+	  dropping API-side-only `id` / `status` fields but keeping `phase`.
+
+	A consequence: the next call's input includes both the commentary and
+	final-answer messages (which is what the docs want). Inside CARIS we still
+	parse only the final-answer text via `_select_output_text`, so the
+	duplicate-JSON quirk in `output_text` does not reach `parse_assistant_json`.
+	"""
+	safe_items: list[dict[str, Any]] = []
+	saw_assistant_message = False
+	for item in response.output_items:
+		item_type = item.get("type")
+		if item_type == "reasoning":
+			reasoning_id = item.get("id")
+			if not isinstance(reasoning_id, str) or not reasoning_id:
+				continue
+			entry: dict[str, Any] = {
+				"type": "reasoning",
+				"id": reasoning_id,
+				"summary": item.get("summary") or [],
+			}
+			encrypted_content = item.get("encrypted_content")
+			if encrypted_content is not None:
+				entry["encrypted_content"] = encrypted_content
+			safe_items.append(entry)
+		elif item_type == "message" and item.get("role") == "assistant":
+			text = _assistant_message_text_from_output_item(item)
+			if not text:
+				continue
+			message_entry: dict[str, Any] = {
+				"role": "assistant",
+				"content": text,
+			}
+			phase = item.get("phase")
+			if isinstance(phase, str) and phase:
+				message_entry["phase"] = phase
+			safe_items.append(message_entry)
+			saw_assistant_message = True
+	if not saw_assistant_message and response.output_text:
+		# Tests' fake responses synthesize only `output_text`; preserve the
+		# legacy single-message fallback so the rest of the pipeline works.
+		safe_items.append({"role": "assistant", "content": response.output_text})
+	return safe_items
+
+
+def _assistant_message_text_from_output_item(item: Mapping[str, Any]) -> str:
+	content = item.get("content")
+	if isinstance(content, str):
+		return content
+	if not isinstance(content, list):
+		return ""
+	parts: list[str] = []
+	for part in content:
+		if not isinstance(part, Mapping):
+			continue
+		if part.get("type") not in {"output_text", "text"}:
+			continue
+		text = part.get("text")
+		if isinstance(text, str):
+			parts.append(text)
+	return "".join(parts)

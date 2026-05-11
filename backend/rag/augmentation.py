@@ -4,18 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-import json
 import logging
 from typing import Any
 
-from backend.openai_client import get_openai_client
+from backend.llm import (
+	AUGMENTATION_MAX_OUTPUT_TOKENS,
+	LLMOutputParseError,
+	generate_structured_llm_response,
+	parse_strict_json_output,
+)
 from backend.rag.chunking import DocumentChunkDraft, new_rag_id
 from backend.rag.embeddings import (
 	DocumentChunkEmbeddingDraft,
 	Embedder,
 	embed_texts,
 )
-from config import LLM_MODEL
+from config import RAG_INGESTION_LLM_MODEL
 
 
 MAX_AUGMENTED_TEXTS_PER_TYPE: int = 32
@@ -61,36 +65,27 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 	logger.info(
 		"Generating RAG chunk augmentations: chars=%s model=%s",
 		len(chunk_content),
-		LLM_MODEL,
+		RAG_INGESTION_LLM_MODEL,
 	)
-	client = get_openai_client()
-	response = client.responses.create(
-		model=LLM_MODEL,
-		reasoning={"effort": "none"},
-		text={
-			"format": {
-				"type": "json_schema",
-				"name": "rag_chunk_augmentations",
-				"strict": True,
-				"schema": _AUGMENTATION_SCHEMA,
-			},
-			"verbosity": "low",
-		},
+	llm_response = generate_structured_llm_response(
+		tier="rag_ingestion",
 		instructions=(
 			"You generate retrieval augmentation text for a medical RAG system. "
 			"Use only the provided chunk. Do not invent facts. "
 			"Generate questions as questions ending in '?'. "
 			"Generate completion statements as non-question sentence fragments or "
 			"statements that the chunk can complete. "
-			"Return fewer than 32 items per list if the chunk does not support more. "
+			f"Return fewer than {MAX_AUGMENTED_TEXTS_PER_TYPE} items per list if "
+			"the chunk does not support more. "
 			"Return zero items only when the chunk is genuinely non-substantive, and "
 			"set non_substantive accordingly."
 		),
 		input=f"Chunk:\n{chunk_content.strip()}",
-		max_output_tokens=10000,
-		store=False,
+		schema=_AUGMENTATION_SCHEMA,
+		schema_name="rag_chunk_augmentations",
+		max_output_tokens=AUGMENTATION_MAX_OUTPUT_TOKENS,
 	)
-	augmentations = parse_chunk_augmentation_json(_response_output_text(response))
+	augmentations = parse_chunk_augmentation_json(llm_response.output_text)
 	logger.info(
 		"Generated RAG chunk augmentations: questions=%s completions=%s non_substantive=%s",
 		len(augmentations.questions),
@@ -101,10 +96,17 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 
 
 def parse_chunk_augmentation_json(raw_json: str) -> ChunkAugmentations:
+	# Same robust parser used by SimpleChat (`backend.llm.parse_strict_json_output`):
+	# strips any stray triple-backtick fences and collapses byte-identical duplicate
+	# objects in case a small model concatenates them in `output_text`. Even though
+	# the `rag_ingestion` tier runs single-shot at `effort="none"` (where this is
+	# unlikely), sharing the parser keeps both call sites uniform.
 	try:
-		raw_data = json.loads(raw_json)
-	except json.JSONDecodeError as exc:
-		raise AugmentationValidationError("Augmentation response is not valid JSON") from exc
+		raw_data = parse_strict_json_output(
+			raw_json, context="augmentation response"
+		)
+	except LLMOutputParseError as exc:
+		raise AugmentationValidationError(str(exc)) from exc
 	return validate_chunk_augmentations(raw_data)
 
 
@@ -233,8 +235,3 @@ def _validate_text_list(raw_value: Any, field_name: str) -> tuple[str, ...]:
 	return tuple(values)
 
 
-def _response_output_text(response: Any) -> str:
-	output_text = getattr(response, "output_text", None)
-	if isinstance(output_text, str) and output_text.strip():
-		return output_text
-	raise AugmentationValidationError("Response did not contain output text")

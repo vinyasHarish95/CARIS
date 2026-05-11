@@ -66,7 +66,8 @@ class _TruncatingColorFormatter(logging.Formatter):
 		try:
 			from colorama import Fore, Style, just_fix_windows_console
 
-			just_fix_windows_console()
+			if sys.platform == "win32":
+				just_fix_windows_console()
 			self._level_colors: dict[int, str] = {
 				logging.WARNING: Fore.YELLOW + Style.BRIGHT,
 				logging.ERROR: Fore.RED + Style.BRIGHT,

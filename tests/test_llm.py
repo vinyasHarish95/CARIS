@@ -1,0 +1,293 @@
+from types import SimpleNamespace
+
+import pytest
+
+import backend.llm as llm_module
+from backend.llm import (
+	LLMOutputParseError,
+	LLMResponseError,
+	LLMStructuredResponse,
+	decode_concatenated_json_objects,
+	generate_structured_llm_response,
+	items_for_next_input,
+	parse_strict_json_output,
+	strip_json_fences,
+)
+
+
+def _fake_response(*, output_text=None, output=None):
+	return SimpleNamespace(output_text=output_text, output=list(output or ()))
+
+
+def _fake_message(*, role="assistant", phase=None, text=""):
+	content_part = SimpleNamespace(type="output_text", text=text)
+	return SimpleNamespace(type="message", role=role, phase=phase, content=[content_part])
+
+
+def _fake_reasoning_item():
+	# Reasoning items aren't messages; they should never end up in the
+	# selected output text.
+	return SimpleNamespace(type="reasoning", role=None, phase=None, content=None)
+
+
+def _install_fake_client(monkeypatch, response):
+	calls = []
+
+	class FakeResponses:
+		def create(self, **kwargs):
+			calls.append(kwargs)
+			return response
+
+	class FakeOpenAI:
+		responses = FakeResponses()
+
+	monkeypatch.setattr(llm_module, "get_openai_client", lambda: FakeOpenAI())
+	return calls
+
+
+def test_generate_structured_llm_response_prefers_final_answer_phase(monkeypatch) -> None:
+	response = _fake_response(
+		output_text='{"type":"x"}{"type":"x"}',  # what the SDK would concatenate
+		output=[
+			_fake_reasoning_item(),
+			_fake_message(phase="commentary", text='{"type":"x"}'),
+			_fake_message(phase="final_answer", text='{"type":"x"}'),
+		],
+	)
+	_install_fake_client(monkeypatch, response)
+
+	result = generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert isinstance(result, LLMStructuredResponse)
+	# Phase-aware path took only the final_answer message - no duplication.
+	assert result.output_text == '{"type":"x"}'
+
+
+def test_generate_structured_llm_response_falls_back_to_output_text(monkeypatch) -> None:
+	# No phase on the message item - older SDK / older model. Fall back.
+	response = _fake_response(
+		output_text='{"type":"y"}',
+		output=[_fake_message(phase=None, text='{"type":"y"}')],
+	)
+	_install_fake_client(monkeypatch, response)
+
+	result = generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert result.output_text == '{"type":"y"}'
+
+
+def test_generate_structured_llm_response_raises_when_no_output(monkeypatch) -> None:
+	response = _fake_response(output_text=None, output=[])
+	_install_fake_client(monkeypatch, response)
+
+	with pytest.raises(LLMResponseError):
+		generate_structured_llm_response(
+			tier="user_facing",
+			instructions="sys",
+			input="hi",
+			schema={"type": "object"},
+			schema_name="t",
+			max_output_tokens=64,
+		)
+
+
+def test_items_for_next_input_round_trips_reasoning_with_required_shape() -> None:
+	# Per OpenAI docs: reasoning items must be passed back with `type`, `id`,
+	# `summary`, `encrypted_content` intact; `id` is REQUIRED.
+	# Assistant messages must round-trip with `phase` preserved (dropping
+	# `phase` degrades GPT-5.4+ performance per the prompt-guidance docs).
+	# Both commentary and final_answer messages are sent back; only `id` and
+	# `status` are stripped.
+	response = LLMStructuredResponse(
+		output_text='{"type":"response_to_user"}',
+		output_items=[
+			{
+				"id": "rs_abc",
+				"type": "reasoning",
+				"summary": [{"type": "summary_text", "text": "plan"}],
+				"encrypted_content": "encrypted-blob",
+				"status": "completed",
+			},
+			{
+				"id": "msg_commentary",
+				"type": "message",
+				"role": "assistant",
+				"status": "completed",
+				"phase": "commentary",
+				"content": [{"type": "output_text", "text": "thinking out loud"}],
+			},
+			{
+				"id": "msg_final",
+				"type": "message",
+				"role": "assistant",
+				"status": "completed",
+				"phase": "final_answer",
+				"content": [{"type": "output_text", "text": '{"type":"response_to_user"}'}],
+			},
+		],
+	)
+
+	replay = items_for_next_input(response)
+
+	assert replay == [
+		{
+			"type": "reasoning",
+			"id": "rs_abc",
+			"summary": [{"type": "summary_text", "text": "plan"}],
+			"encrypted_content": "encrypted-blob",
+		},
+		{
+			"role": "assistant",
+			"content": "thinking out loud",
+			"phase": "commentary",
+		},
+		{
+			"role": "assistant",
+			"content": '{"type":"response_to_user"}',
+			"phase": "final_answer",
+		},
+	]
+
+
+def test_items_for_next_input_skips_reasoning_without_id() -> None:
+	# A reasoning item without an id is not a valid input item; skip it
+	# rather than emit something the API will reject. Fall back to the
+	# legacy single-message form using output_text.
+	response = LLMStructuredResponse(
+		output_text='{"type":"x"}',
+		output_items=[
+			{"type": "reasoning", "summary": [], "encrypted_content": "blob"},
+		],
+	)
+	assert items_for_next_input(response) == [
+		{"role": "assistant", "content": '{"type":"x"}'},
+	]
+
+
+def test_items_for_next_input_handles_message_without_phase() -> None:
+	# Older models may not emit phase. We pass the message through without
+	# the phase key in that case (don't synthesize a value).
+	response = LLMStructuredResponse(
+		output_text='{"type":"x"}',
+		output_items=[
+			{
+				"id": "msg_xyz",
+				"type": "message",
+				"role": "assistant",
+				"status": "completed",
+				"content": [{"type": "output_text", "text": '{"type":"x"}'}],
+			},
+		],
+	)
+	assert items_for_next_input(response) == [
+		{"role": "assistant", "content": '{"type":"x"}'},
+	]
+
+
+def test_items_for_next_input_returns_empty_when_no_output_text() -> None:
+	response = LLMStructuredResponse(output_text="", output_items=[])
+	assert items_for_next_input(response) == []
+
+
+def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
+	response = _fake_response(output_text='{"type":"z"}')
+	calls = _install_fake_client(monkeypatch, response)
+
+	generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert calls[0].get("include") == ["reasoning.encrypted_content"]
+
+
+def test_strip_json_fences_handles_no_fence_and_single_and_multi() -> None:
+	assert strip_json_fences('{"a":1}') == '{"a":1}'
+	assert strip_json_fences('```json\n{"a":1}\n```') == '{"a":1}'
+	assert strip_json_fences(
+		'```{"a":1}``````json{"a":1}```'
+	) == '{"a":1}{"a":1}'
+
+
+def test_decode_concatenated_json_objects_returns_each_object() -> None:
+	assert decode_concatenated_json_objects('{"a":1}  {"a":1}') == [
+		{"a": 1},
+		{"a": 1},
+	]
+	assert decode_concatenated_json_objects("") == []
+	assert decode_concatenated_json_objects("not json") is None
+
+
+def test_parse_strict_json_output_accepts_duplicates_rejects_distinct() -> None:
+	# Byte-identical duplicates are silently collapsed.
+	obj = parse_strict_json_output('{"type":"x"}{"type":"x"}', context="t")
+	assert obj == {"type": "x"}
+
+	# Distinct objects fail.
+	with pytest.raises(LLMOutputParseError, match="multiple distinct"):
+		parse_strict_json_output('{"type":"x"}{"type":"y"}', context="t")
+
+	# Invalid JSON fails.
+	with pytest.raises(LLMOutputParseError, match="not valid JSON"):
+		parse_strict_json_output("not json", context="t")
+
+	# Empty after fence strip fails.
+	with pytest.raises(LLMOutputParseError, match="empty"):
+		parse_strict_json_output("```\n```", context="t")
+
+	# JSON literal that isn't an object (e.g. an array) fails.
+	with pytest.raises(LLMOutputParseError, match="must be an object"):
+		parse_strict_json_output("[1,2,3]", context="t")
+
+
+def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) -> None:
+	response = _fake_response(output_text='{"type":"z"}')
+	calls = _install_fake_client(monkeypatch, response)
+
+	generate_structured_llm_response(
+		tier="rag_ingestion",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert "include" not in calls[0]
+
+
+def test_generate_structured_llm_response_rag_ingestion_uses_nano_and_effort_none(
+	monkeypatch,
+) -> None:
+	response = _fake_response(output_text='{"type":"z"}')
+	calls = _install_fake_client(monkeypatch, response)
+
+	generate_structured_llm_response(
+		tier="rag_ingestion",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert calls[0]["model"] == "gpt-5.4-nano-2026-03-17"
+	assert calls[0]["reasoning"] == {"effort": "none"}

@@ -270,7 +270,7 @@ def test_temperature_is_sent_for_gpt_5_4_when_reasoning_is_none(monkeypatch) -> 
 		llm_module._TIER_CONFIGS,
 		"user_facing",
 		llm_module._LLMTierConfig(
-			model="gpt-5.4-mini-2026-03-17",
+			model="gpt-5.4-2026-03-05",
 			reasoning_effort="none",
 			include_encrypted_reasoning=False,
 		),

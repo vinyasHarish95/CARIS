@@ -16,9 +16,8 @@ with reasoning effort `none`. The work is structured generation from a
 fixed chunk, so there is no benefit to chain-of-thought.
 
 `"user_facing"`: SimpleChat and any future user-facing or agentic flow.
-Uses the mini chat model with reasoning effort `medium` so the model can
-plan tool calls coherently across iterations while keeping latency and cost
-below the full GPT-5.4 model.
+Uses GPT-5.4 with reasoning effort `medium` so the model can plan tool calls
+coherently across iterations and more reliably preserve exact tool arguments.
 
 Callers supply the parts that vary: tier, instructions, input messages or
 text, the JSON schema, the schema name, and the per-call

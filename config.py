@@ -12,4 +12,4 @@ EMBEDDING_MODEL: str = "text-embedding-3-large"
 EMBEDDING_MODEL_SLUG: str = f"openai/{EMBEDDING_MODEL}"
 
 RAG_INGESTION_LLM_MODEL: str = "gpt-5.4-nano-2026-03-17"
-USER_FACING_LLM_MODEL: str = "gpt-5.4-mini-2026-03-17"
+USER_FACING_LLM_MODEL: str = "gpt-5.4-2026-03-05"

@@ -245,9 +245,9 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypat
 	assert text_config["format"]["type"] == "json_schema"
 	assert text_config["format"]["strict"] is True
 	assert text_config["verbosity"] == "medium"
-	# SimpleChat is the user-facing tier: medium reasoning, mini chat model.
+	# SimpleChat is the user-facing tier: medium reasoning, GPT-5.4 chat model.
 	assert calls[0]["reasoning"] == {"effort": "medium"}
-	assert calls[0]["model"] == "gpt-5.4-mini-2026-03-17"
+	assert calls[0]["model"] == "gpt-5.4-2026-03-05"
 	assert "temperature" not in calls[0]
 	assert calls[0]["store"] is False
 	schema = text_config["format"]["schema"]
@@ -689,9 +689,10 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"CARIS SimpleChat" in response.data
 	assert b"dompurify@3.4.2" in response.data
 	assert b"marked/16.3.0" in response.data
-	assert b"bootstrap/5.3.8" in response.data
-	assert b"bootstrap-icons/1.13.1" in response.data
-	assert b"Lexend" in response.data
+	assert b"@material/web@2.4.1/button/filled-button.js/+esm" in response.data
+	assert b"@material/web@2.4.1/textfield/outlined-text-field.js/+esm" in response.data
+	assert b"md-outlined-text-field" in response.data
+	assert b"Inter" in response.data
 	assert b"function renderReferences" in response.data
 	assert b"class=\"references\"" in response.data
 	assert b"class=\"references-divider\"" in response.data
@@ -725,9 +726,9 @@ def test_simple_cite_routes_render_viewer_and_pdf(monkeypatch, workspace_tmp_dir
 	assert viewer_response.status_code == 200
 	assert b"pdfjs-dist" in viewer_response.data
 	assert b"pdfjs-dist@5.7.284/+esm" in viewer_response.data
-	assert b"bootstrap/5.3.8" in viewer_response.data
-	assert b"bootstrap-icons/1.13.1" in viewer_response.data
-	assert b"Lexend" in viewer_response.data
+	assert b"@material/web@2.4.1/button/outlined-button.js/+esm" in viewer_response.data
+	assert b"md-outlined-button" in viewer_response.data
+	assert b"Inter" in viewer_response.data
 	assert b"Patient Guide" in viewer_response.data
 	assert b"highlight" not in viewer_response.data
 	assert b"getTextContent" not in viewer_response.data

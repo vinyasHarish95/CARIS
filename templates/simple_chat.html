@@ -4,35 +4,138 @@
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>CARIS SimpleChat</title>
-	<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@300&display=swap" rel="stylesheet">
-	<link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/css/bootstrap.min.css" rel="stylesheet">
-	<link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.13.1/font/bootstrap-icons.min.css" rel="stylesheet">
+	<link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet">
+	<script type="module">
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/button/filled-button.js/+esm";
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/textfield/outlined-text-field.js/+esm";
+	</script>
 	<style>
-		body {
-			background: #f7f8fa;
-			font-family: "Lexend", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-			font-weight: 300;
+		:root {
+			color-scheme: light;
+			--caris-bg: #f5f8f7;
+			--caris-surface: #ffffff;
+			--caris-surface-alt: #eef5f3;
+			--caris-text: #17211f;
+			--caris-muted: #65736f;
+			--caris-border: #d7e2de;
+			--caris-primary: #0b5cad;
+			--caris-primary-hover: #084887;
+			--caris-primary-container: #d8eaff;
+			--caris-error: #b3261e;
+			--md-ref-typeface-brand: "Inter";
+			--md-ref-typeface-plain: "Inter";
+			--md-sys-color-primary: var(--caris-primary);
+			--md-sys-color-on-primary: #ffffff;
+			--md-sys-color-surface: var(--caris-surface);
+			--md-sys-color-on-surface: var(--caris-text);
+			--md-sys-color-on-surface-variant: var(--caris-muted);
+			--md-sys-color-outline: #6f7f7a;
+			--md-sys-color-outline-variant: var(--caris-border);
 		}
-		.chat-shell { max-width: 900px; }
-		.message { border-radius: 8px; }
-		.message-user { background: #e8f1ff; }
-		.message-assistant { background: #ffffff; }
+		* { box-sizing: border-box; }
+		body {
+			background: var(--caris-bg);
+			color: var(--caris-text);
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			font-weight: 400;
+			line-height: 1.5;
+			margin: 0;
+		}
+		a {
+			color: var(--caris-primary);
+		}
+		a:hover,
+		a:focus {
+			color: var(--caris-primary-hover);
+		}
+		.chat-shell {
+			margin: 0 auto;
+			max-width: 920px;
+			padding: 32px 20px 28px;
+			width: 100%;
+		}
+		.chat-header {
+			margin-bottom: 20px;
+		}
+		.app-title {
+			font-size: clamp(1.55rem, 3vw, 2rem);
+			font-weight: 720;
+			letter-spacing: 0;
+			line-height: 1.15;
+			margin: 0 0 6px;
+		}
+		.chat-id {
+			color: var(--caris-muted);
+			font-size: 0.86rem;
+			overflow-wrap: anywhere;
+		}
+		.error-alert {
+			background: #fff1ef;
+			border: 1px solid #ffcdc7;
+			border-radius: 8px;
+			color: var(--caris-error);
+			margin-bottom: 18px;
+			padding: 12px 14px;
+		}
+		.message-list {
+			display: flex;
+			flex-direction: column;
+			gap: 14px;
+			margin-bottom: 22px;
+		}
+		.empty-state {
+			background: var(--caris-surface);
+			border: 1px dashed #b8c7c3;
+			border-radius: 8px;
+			color: var(--caris-muted);
+			padding: 18px;
+		}
+		.message {
+			border: 1px solid var(--caris-border);
+			border-radius: 8px;
+			display: grid;
+			gap: 8px;
+			padding: 16px 18px;
+			box-shadow: 0 1px 3px rgba(23, 33, 31, 0.06);
+		}
+		.message-user {
+			background: var(--caris-primary-container);
+			border-color: #b6d5fa;
+			margin-left: clamp(18px, 9vw, 96px);
+		}
+		.message-assistant {
+			background: var(--caris-surface);
+			margin-right: clamp(18px, 9vw, 96px);
+		}
+		.message-role {
+			color: var(--caris-muted);
+			font-size: 0.75rem;
+			font-weight: 720;
+			letter-spacing: 0.04em;
+			text-transform: uppercase;
+		}
+		.message-body {
+			font-size: 1rem;
+			line-height: 1.65;
+			overflow-wrap: anywhere;
+		}
 		.message-body > :last-child { margin-bottom: 0; }
+		.message-body p { margin: 0 0 0.9rem; }
 		.message-body blockquote {
-			border-left: 3px solid #c8d1dc;
-			color: #4e5b69;
+			border-left: 3px solid #b8c7c3;
+			color: #44524e;
 			margin: 0 0 1rem;
 			padding-left: 0.75rem;
 		}
 		.message-body pre {
-			background: #f1f3f5;
+			background: #eef2f1;
 			border-radius: 6px;
 			padding: 0.75rem;
 			white-space: pre-wrap;
 		}
 		.message-body table {
-			--bs-table-bg: transparent;
-			border-color: #d7dce2;
+			border-collapse: collapse;
+			border-color: var(--caris-border);
 			caption-side: bottom;
 			margin-bottom: 1rem;
 			vertical-align: top;
@@ -40,13 +143,13 @@
 		}
 		.message-body th,
 		.message-body td {
-			border: 1px solid #d7dce2;
+			border: 1px solid var(--caris-border);
 			padding: 0.4rem 0.5rem;
 		}
 		.citation-pill {
 			align-items: center;
-			background: #eef3ff;
-			border: 1px solid #9db7ff;
+			background: #e8f1ff;
+			border: 1px solid #97b9f4;
 			border-radius: 999px;
 			display: inline-flex;
 			font-size: 0.72rem;
@@ -61,22 +164,42 @@
 		}
 		.citation-pill:hover,
 		.citation-pill:focus {
-			background: #dfe8ff;
-			border-color: #6f91f2;
+			background: #d9e9ff;
+			border-color: var(--caris-primary);
 			text-decoration: none;
+		}
+		.citation-unavailable,
+		.inline-error {
+			color: var(--caris-error);
+		}
+		.embedded-figure {
+			margin: 1rem 0;
+		}
+		.embedded-image {
+			border: 1px solid var(--caris-border);
+			border-radius: 8px;
+			display: block;
+			height: auto;
+			max-width: 100%;
+		}
+		.embedded-caption {
+			color: var(--caris-muted);
+			font-size: 0.84rem;
+			margin-top: 0.35rem;
 		}
 		.references {
 			margin-top: 1rem;
 		}
 		.references-divider {
-			border-color: #d7dce2;
+			border: 0;
+			border-top: 1px solid var(--caris-border);
 			margin: 1rem 0 0.75rem;
-			opacity: 1;
 		}
 		.references-title {
-			color: #4e5b69;
+			color: var(--caris-muted);
 			font-size: 0.78rem;
 			letter-spacing: 0.04em;
+			margin-bottom: 0.25rem;
 			text-transform: uppercase;
 		}
 		.references-list {
@@ -90,37 +213,83 @@
 		.references-list a:focus {
 			text-decoration: underline;
 		}
-		textarea { resize: vertical; }
+		.composer {
+			background: var(--caris-surface);
+			border: 1px solid var(--caris-border);
+			border-radius: 8px;
+			box-shadow: 0 6px 20px rgba(23, 33, 31, 0.08);
+			padding: 16px;
+		}
+		.composer-field {
+			resize: vertical;
+			width: 100%;
+			--md-outlined-text-field-container-shape: 8px;
+			--md-outlined-text-field-focus-outline-color: var(--caris-primary);
+			--md-outlined-text-field-focus-label-text-color: var(--caris-primary);
+			--md-outlined-text-field-input-text-font: "Inter";
+			--md-outlined-text-field-input-text-line-height: 1.55rem;
+			--md-outlined-text-field-input-text-size: 1rem;
+			--md-outlined-text-field-label-text-font: "Inter";
+			--md-outlined-text-field-supporting-text-font: "Inter";
+		}
+		.composer-actions {
+			display: flex;
+			justify-content: flex-end;
+			margin-top: 12px;
+		}
+		md-filled-button {
+			--md-filled-button-container-shape: 8px;
+			--md-filled-button-label-text-font: "Inter";
+			--md-filled-button-label-text-weight: 720;
+		}
+		@media (max-width: 640px) {
+			.chat-shell {
+				padding: 22px 14px;
+			}
+			.message-user,
+			.message-assistant {
+				margin-left: 0;
+				margin-right: 0;
+			}
+		}
 	</style>
 </head>
 <body>
-	<main class="container chat-shell py-4">
-		<header class="mb-3">
-			<h1 class="h3 mb-1">CARIS SimpleChat</h1>
-			<div class="text-muted small">Chat ID: {{ chat_id }}</div>
+	<main class="chat-shell">
+		<header class="chat-header">
+			<h1 class="app-title">CARIS SimpleChat</h1>
+			<div class="chat-id">Chat ID: {{ chat_id }}</div>
 		</header>
 		{% if error %}
-			<div class="alert alert-danger">{{ error }}</div>
+			<div class="error-alert">{{ error }}</div>
 		{% endif %}
-		<section class="d-flex flex-column gap-3 mb-4">
+		<section class="message-list">
 			{% for message in messages %}
-				<article class="message message-{{ message.role }} border p-3">
-					<div class="fw-semibold small text-uppercase text-muted mb-2">{{ message.role }}</div>
+				<article class="message message-{{ message.role }}">
+					<div class="message-role">{{ message.role }}</div>
 					<div class="message-body" data-message-payload='{{ render_payload(message.content)|tojson }}'></div>
 				</article>
 			{% else %}
-				<div class="text-muted border rounded p-3 bg-white">No messages yet.</div>
+				<div class="empty-state">No messages yet.</div>
 			{% endfor %}
 		</section>
-		<form method="post" class="bg-white border rounded p-3">
-			<label for="message" class="form-label">Message</label>
-			<textarea id="message" name="message" class="form-control mb-3" rows="4" required></textarea>
-			<button class="btn btn-primary" type="submit">Send</button>
+		<form method="post" class="composer" aria-label="Message CARIS">
+			<md-outlined-text-field
+				id="message"
+				class="composer-field"
+				name="message"
+				label="Message"
+				type="textarea"
+				rows="4"
+				required>
+			</md-outlined-text-field>
+			<div class="composer-actions">
+				<md-filled-button type="submit">Send</md-filled-button>
+			</div>
 		</form>
 	</main>
 	<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.2/dist/purify.min.js"></script>
 	<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/16.3.0/lib/marked.umd.min.js"></script>
-	<script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/js/bootstrap.min.js"></script>
 	<script>
 		const markedApi = window.marked?.parse
 			? window.marked
@@ -138,16 +307,16 @@
 
 		function renderCitation(part) {
 			if (!part || !part.available) {
-				return `<sup><span class="citation-pill text-danger" title="Unknown citation">${escapeHtml(part?.number ?? "?")}</span></sup>`;
+				return `<sup><span class="citation-pill citation-unavailable" title="Unknown citation">${escapeHtml(part?.number ?? "?")}</span></sup>`;
 			}
-			return `<sup><a class="citation-pill text-primary" href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(part.title)}" aria-label="${escapeHtml(part.title)}">${escapeHtml(part.number)}</a></sup>`;
+			return `<sup><a class="citation-pill" href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(part.title)}" aria-label="${escapeHtml(part.title)}">${escapeHtml(part.number)}</a></sup>`;
 		}
 
 		function renderImage(part) {
 			if (!part || !part.available) {
-				return `<span class="text-danger" title="Unknown image">[image unavailable: ${escapeHtml(part?.label ?? "unknown")}]</span>`;
+				return `<span class="inline-error" title="Unknown image">[image unavailable: ${escapeHtml(part?.label ?? "unknown")}]</span>`;
 			}
-			return `<figure class="my-3"><img class="img-fluid border rounded" src="/simple_chat/assets/images/${escapeHtml(part.image_id)}" alt="${escapeHtml(part.name)}"><figcaption class="small text-muted">${escapeHtml(part.name)}</figcaption></figure>`;
+			return `<figure class="embedded-figure"><img class="embedded-image" src="/simple_chat/assets/images/${escapeHtml(part.image_id)}" alt="${escapeHtml(part.name)}"><figcaption class="embedded-caption">${escapeHtml(part.name)}</figcaption></figure>`;
 		}
 
 		function renderMarkdownMessage(payload) {
@@ -158,7 +327,7 @@
 				return renderImage(payload.images[id]);
 			});
 			return DOMPurify.sanitize(markedApi.parse(markdown), {
-				ADD_ATTR: ["target", "rel", "data-bs-toggle", "data-bs-title", "aria-label"],
+				ADD_ATTR: ["target", "rel", "title", "aria-label"],
 				ADD_TAGS: ["figure", "figcaption"]
 			});
 		}
@@ -173,16 +342,20 @@
 			const items = references.map((part) => (
 				`<li value="${escapeHtml(part.number)}"><a href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(part.title)}</a></li>`
 			)).join("");
-			return `<hr class="references-divider"><section class="references"><div class="references-title mb-1">References</div><ol class="references-list">${items}</ol></section>`;
+			return `<hr class="references-divider"><section class="references"><div class="references-title">References</div><ol class="references-list">${items}</ol></section>`;
 		}
 
 		for (const element of document.querySelectorAll(".message-body[data-message-payload]")) {
 			const payload = JSON.parse(element.dataset.messagePayload);
 			element.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
 		}
-		for (const trigger of document.querySelectorAll('[data-bs-toggle="tooltip"]')) {
-			new bootstrap.Tooltip(trigger);
-		}
+		document.querySelector(".composer")?.addEventListener("submit", (event) => {
+			const submitButton = event.currentTarget.querySelector("md-filled-button[type='submit']");
+			if (submitButton) {
+				submitButton.disabled = true;
+				submitButton.textContent = "Sending";
+			}
+		});
 	</script>
 </body>
 </html>

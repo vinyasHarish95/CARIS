@@ -21,11 +21,12 @@ call `client.embeddings.create` directly elsewhere.
 | Tier | Model | Reasoning effort | Used for |
 | --- | --- | --- | --- |
 | `rag_ingestion` | `gpt-5.4-nano-2026-03-17` | `"none"` | Offline chunk QA/completion generation. |
-| `user_facing` | `gpt-5.4-mini-2026-03-17` | `"medium"` | SimpleChat and future user-facing or agentic flows. |
+| `user_facing` | `gpt-5.4-2026-03-05` | `"medium"` | SimpleChat and future user-facing or agentic flows. |
 
 RAG ingestion is fixed-input structured generation, so it uses the cheaper nano
-model with no reasoning. User-facing chat uses GPT-5.4 mini with medium
-reasoning because the flow is multi-step, tool-heavy, and latency-sensitive.
+model with no reasoning. User-facing chat uses GPT-5.4 with medium reasoning
+because the flow is multi-step, tool-heavy, and benefits from stronger
+instruction-following for exact tool argument handling.
 
 Pinned model names live in `config.py`; tier behavior lives in `backend/llm.py`.
 Changing either is a policy change and this file must be updated in the same
@@ -103,7 +104,7 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/guides/latest-model>
 - Prompt guidance and `phase`:
   <https://developers.openai.com/api/docs/guides/prompt-guidance>
-- GPT-5.4 mini model reference:
-  <https://developers.openai.com/api/docs/models/gpt-5.4-mini>
+- GPT-5.4 model reference:
+  <https://developers.openai.com/api/docs/models/gpt-5.4>
 - GPT-5.4 nano model reference:
   <https://developers.openai.com/api/docs/models/gpt-5.4-nano>

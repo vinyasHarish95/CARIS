@@ -36,6 +36,12 @@ When adding or changing RAG-related code paths, use the persistent `rag_logs` ta
 
 Hash user-specific inputs with `sha3_256` by default before storing them in `rag_logs`. Plaintext user input logging is allowed only behind the explicit runtime toggle for that purpose. Content returned from `rag_docs/` or derived from those configured documents may be logged in plaintext because it is not user-specific.
 
+## Persistent Postgres logging
+
+Every persistent log written to Postgres, including but not necessarily limited to `rag_logs`, must store the CARIS code version that produced it. Use `version.py` as the canonical source for that version value. Prefer storing the version in structured `jsonb` details when the log table already has such a field; otherwise add an explicit version field/column as appropriate for the table design.
+
+Update `version.py` whenever a substantive code change is completed so future logs can be tied back to the code that produced them. Trivial non-behavioral edits do not necessarily require a version bump, for example a single documentation-only update or a small HTML/CSS style-only update.
+
 ---
 
 ## Proactive review, fallibility, objectivity, and raising concerns

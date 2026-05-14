@@ -27,6 +27,7 @@ from psycopg.types.json import Jsonb
 
 from backend.rag.chunking import hash_text, new_rag_id
 from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
+from version import CARIS_VERSION
 
 
 RagLogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -304,7 +305,9 @@ def _validate_rag_log(
 def _json_safe_details(details: Mapping[str, Any]) -> dict[str, Any]:
 	if not isinstance(details, Mapping):
 		raise RagLogError("RAG log details must be a mapping")
+	versioned_details = dict(details)
+	versioned_details["caris_version"] = CARIS_VERSION
 	try:
-		return json.loads(json.dumps(dict(details), default=str))
+		return json.loads(json.dumps(versioned_details, default=str))
 	except (TypeError, ValueError) as exc:
 		raise RagLogError("RAG log details must be JSON-serializable") from exc

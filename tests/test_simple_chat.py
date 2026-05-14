@@ -245,9 +245,10 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypat
 	assert text_config["format"]["type"] == "json_schema"
 	assert text_config["format"]["strict"] is True
 	assert text_config["verbosity"] == "medium"
-	# SimpleChat is the user-facing tier: low reasoning, full non-nano model.
-	assert calls[0]["reasoning"] == {"effort": "low"}
-	assert calls[0]["model"] == "gpt-5.4-2026-03-05"
+	# SimpleChat is the user-facing tier: medium reasoning, mini chat model.
+	assert calls[0]["reasoning"] == {"effort": "medium"}
+	assert calls[0]["model"] == "gpt-5.4-mini-2026-03-17"
+	assert calls[0]["temperature"] == 0.0
 	assert calls[0]["store"] is False
 	schema = text_config["format"]["schema"]
 	assert schema["additionalProperties"] is False

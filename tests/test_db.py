@@ -3,6 +3,7 @@ import pytest
 from backend.rag import (
 	InvalidTableNameError,
 	RagTableNames,
+	connect_rag,
 	create_rag_connection_pool,
 	drop_rag_schema,
 	initialize_rag_schema,
@@ -33,6 +34,40 @@ def test_initialize_rag_schema_live_test_tables() -> None:
 
 		assert rag_schema_exists(TEST_TABLES)
 		assert vector_extension_exists()
+	finally:
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_initialize_rag_schema_creates_supporting_indexes() -> None:
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_rag_schema(TEST_TABLES)
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				rows = conn.execute(
+					"""
+					SELECT indexname
+					FROM pg_indexes
+					WHERE schemaname = current_schema()
+					AND indexname = ANY(%s)
+					""",
+					(
+						[
+							f"{TEST_TABLES.documents}_name_idx",
+							f"{TEST_TABLES.documents}_filename_idx",
+							f"{TEST_TABLES.document_chunk_embeddings}_source_dc_id_idx",
+							f"{TEST_TABLES.rag_logs}_created_at_idx",
+						],
+					),
+				).fetchall()
+
+		assert {row[0] for row in rows} == {
+			f"{TEST_TABLES.documents}_name_idx",
+			f"{TEST_TABLES.documents}_filename_idx",
+			f"{TEST_TABLES.document_chunk_embeddings}_source_dc_id_idx",
+			f"{TEST_TABLES.rag_logs}_created_at_idx",
+		}
 	finally:
 		drop_rag_schema(TEST_TABLES)
 

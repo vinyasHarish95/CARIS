@@ -3,7 +3,7 @@
 Every non-embedding call to the OpenAI API must go through
 `generate_structured_llm_response` so that policies in `policies/llm.md` -
 the two-tier model + reasoning-effort split, verbosity, structured-output
-schema, no server-side storage - apply uniformly. Embedding calls have
+schema, deterministic sampling, no server-side storage - apply uniformly. Embedding calls have
 their own canonical helper in `backend/rag/embeddings.py` (`embed_texts`);
 they are not in scope here because the Embeddings API has no notion of
 reasoning or verbosity.
@@ -16,9 +16,9 @@ with reasoning effort `none`. The work is structured generation from a
 fixed chunk, so there is no benefit to chain-of-thought.
 
 `"user_facing"`: SimpleChat and any future user-facing or agentic flow.
-Uses the stronger non-nano model with reasoning effort `low` so the model
-can plan tool calls coherently across iterations without paying the latency
-cost of `medium`/`high` reasoning.
+Uses the mini chat model with reasoning effort `medium` so the model can
+plan tool calls coherently across iterations while keeping latency and cost
+below the full GPT-5.4 model.
 
 Callers supply the parts that vary: tier, instructions, input messages or
 text, the JSON schema, the schema name, and the per-call
@@ -41,6 +41,7 @@ from config import RAG_INGESTION_LLM_MODEL, USER_FACING_LLM_MODEL
 # Policy defaults. Treat these as load-bearing - changes go through
 # `policies/llm.md` first.
 VERBOSITY: str = "medium"
+TEMPERATURE: float = 0.0
 STORE_OUTPUTS_SERVER_SIDE: bool = False
 
 # Recommended `max_output_tokens` per call site. Callers must pass an
@@ -61,12 +62,10 @@ class _LLMTierConfig:
 	include_encrypted_reasoning: bool
 
 
-# Per OpenAI's docs ("Keeping reasoning items in context" + "Reasoning items"
-# cookbook): when `store=False` and the tier actually produces reasoning items
-# (effort != "none"), `include=["reasoning.encrypted_content"]` is required to
-# get usable encrypted CoT items back. Without it the reasoning items in
-# `response.output` lack `encrypted_content`, and re-sending them on the next
-# call fails with `400 "Missing ..."`.
+# Per OpenAI's reasoning guide: when `store=False` and the tier actually
+# produces reasoning items (effort != "none"),
+# `include=["reasoning.encrypted_content"]` is required to get reasoning items
+# that can be passed along with future conversation turns.
 _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 	"rag_ingestion": _LLMTierConfig(
 		model=RAG_INGESTION_LLM_MODEL,
@@ -75,7 +74,7 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 	),
 	"user_facing": _LLMTierConfig(
 		model=USER_FACING_LLM_MODEL,
-		reasoning_effort="low",
+		reasoning_effort="medium",
 		include_encrypted_reasoning=True,
 	),
 }
@@ -85,12 +84,11 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 class LLMStructuredResponse:
 	"""Result of a structured-output Responses API call.
 
-	`output_text` is the concatenated assistant text (a JSON string matching
-	the call's schema). `output_items` is the full ordered list of items the
-	API returned (reasoning + message + any others), each as a JSON-safe dict
+	`output_text` is the phase-aware assistant text CARIS should parse as the
+	JSON response. `output_items` is the full ordered list of items the API
+	returned (reasoning + message + any others), each as a JSON-safe dict
 	produced by the SDK's `model_dump`. Callers that maintain conversation
-	state should append these items into the next call's `input` so the
-	model can keep its reasoning context across turns; see Rule 7 in
+	state should convert these items with `items_for_next_input`; see Rule 7 in
 	`policies/llm.md`.
 	"""
 
@@ -239,6 +237,7 @@ def generate_structured_llm_response(
 			"verbosity": VERBOSITY,
 		},
 		"max_output_tokens": max_output_tokens,
+		"temperature": TEMPERATURE,
 		"store": STORE_OUTPUTS_SERVER_SIDE,
 	}
 	if tier_config.include_encrypted_reasoning:
@@ -375,14 +374,16 @@ def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]
 
 	Per OpenAI's reasoning + prompt-guidance docs:
 
-	- **Reasoning items** must be passed back with their full required shape
+	- **Reasoning items** must be passed back with their full usable shape
 	  (`type`, `id`, `summary`, `encrypted_content`). `id` is required on input
 	  reasoning items; stripping it produces a `400 "Missing ..."` error. The
 	  `encrypted_content` field only appears if
 	  `include=["reasoning.encrypted_content"]` was set on the create call
-	  (the `user_facing` tier sets this). Reasoning items must be followed by
-	  a non-reasoning item ("Item 'rs_...' was provided without its required
-	  following item.").
+	  (the `user_facing` tier sets this). In stateless mode, reasoning items
+	  without encrypted content are not replayable, so this helper drops them
+	  instead of constructing input that the API may reject. Reasoning items
+	  must be followed by a non-reasoning item, so trailing reasoning-only
+	  fragments are also dropped defensively.
 
 	- **Assistant messages** (`phase: "commentary"` and `phase: "final_answer"`)
 	  must be round-tripped with their `phase` value preserved. The docs state
@@ -402,18 +403,9 @@ def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]
 	for item in response.output_items:
 		item_type = item.get("type")
 		if item_type == "reasoning":
-			reasoning_id = item.get("id")
-			if not isinstance(reasoning_id, str) or not reasoning_id:
-				continue
-			entry: dict[str, Any] = {
-				"type": "reasoning",
-				"id": reasoning_id,
-				"summary": item.get("summary") or [],
-			}
-			encrypted_content = item.get("encrypted_content")
-			if encrypted_content is not None:
-				entry["encrypted_content"] = encrypted_content
-			safe_items.append(entry)
+			entry = _reasoning_item_for_next_input(item)
+			if entry is not None:
+				safe_items.append(entry)
 		elif item_type == "message" and item.get("role") == "assistant":
 			text = _assistant_message_text_from_output_item(item)
 			if not text:
@@ -431,7 +423,40 @@ def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]
 		# Tests' fake responses synthesize only `output_text`; preserve the
 		# legacy single-message fallback so the rest of the pipeline works.
 		safe_items.append({"role": "assistant", "content": response.output_text})
+	_drop_trailing_reasoning_items(safe_items)
 	return safe_items
+
+
+def _reasoning_item_for_next_input(
+	item: Mapping[str, Any],
+) -> dict[str, Any] | None:
+	reasoning_id = item.get("id")
+	if not isinstance(reasoning_id, str) or not reasoning_id:
+		logger.warning("Skipping Responses reasoning item without an id")
+		return None
+	encrypted_content = item.get("encrypted_content")
+	if not isinstance(encrypted_content, str) or not encrypted_content:
+		logger.warning(
+			"Skipping Responses reasoning item without encrypted_content: id=%s",
+			reasoning_id,
+		)
+		return None
+	summary = item.get("summary")
+	return {
+		"type": "reasoning",
+		"id": reasoning_id,
+		"summary": summary if isinstance(summary, list) else [],
+		"encrypted_content": encrypted_content,
+	}
+
+
+def _drop_trailing_reasoning_items(items: list[dict[str, Any]]) -> None:
+	while items and items[-1].get("type") == "reasoning":
+		item = items.pop()
+		logger.warning(
+			"Dropping trailing Responses reasoning item without a following message: id=%s",
+			item.get("id"),
+		)
 
 
 def _assistant_message_text_from_output_item(item: Mapping[str, Any]) -> str:

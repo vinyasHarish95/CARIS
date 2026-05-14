@@ -169,6 +169,16 @@ CREATE TABLE rag_logs (
 );
 ```
 
+Supporting indexes:
+
+```sql
+CREATE INDEX IF NOT EXISTS documents_name_idx ON documents (name);
+CREATE INDEX IF NOT EXISTS documents_filename_idx ON documents (filename);
+CREATE INDEX IF NOT EXISTS document_chunk_embeddings_source_dc_id_idx
+	ON document_chunk_embeddings (source_dc_id);
+CREATE INDEX IF NOT EXISTS rag_logs_created_at_idx ON rag_logs (created_at);
+```
+
 Use cosine distance (`embedding <=> query_embedding`) for nearest-neighbor ordering. Store raw OpenAI embeddings unless we intentionally request a smaller dimension from the embedding API. If dimensions are manually changed after generation, normalize consistently before saving.
 
 ### Observability
@@ -322,7 +332,9 @@ Validation:
 - `text.strip()` must be non-empty.
 - `n_res` must be between 1 and `MAX_RAG_RESULTS`.
 - The implementation must score *all* embeddings in the database (yes, all), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. Do this exact full scan in Postgres so only the top deduplicated chunk rows are transferred to application code.
+- Keep the exact scan narrow: score embedding rows first, deduplicate by chunk ID, then join to chunk/document metadata only for the winning chunk rows.
 - Each chunk must have exactly one direct embedding, and may have many QA and completion embeddings. Deduplication keeps the best-scoring embedding match per chunk before final sorting.
+- Log retrieval duration metrics, including embedding time and SQL time, to `rag_logs`.
 
 ---
 

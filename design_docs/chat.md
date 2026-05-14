@@ -9,10 +9,15 @@ A simple chat for initial prototyping. The chat is "fresh" with no user-specific
 Future work may extend off of `SimpleChat`, copy it into `Chat`, or modify it directly. But for now, `SimpleChat` is sufficient for basic prototyping.
 
 ```python
+from dataclasses import dataclass
+from typing import Any
+
+
 @dataclass
 class SimpleChat:
 	chat_id: str # token_hex(32)
-	messages: list[dict[str, str]] # standard { "role": "system|user|assistant", "content": "..." }
+	messages: list[dict[str, Any]] # Responses input history, including assistant phase and current-turn reasoning items
+	visible_messages: list[dict[str, str]] # user-visible user/assistant transcript
 ```
 
 Served by `/simple_chat/<chat_id>` as a basic chat interface, no streaming.
@@ -212,7 +217,7 @@ the most relevant external references:
 - **Structured model outputs** (strict JSON schema enforcement that the JSON
   tool contract in this doc relies on):
   <https://developers.openai.com/api/docs/guides/structured-outputs>
-- **Reasoning models** (the `reasoning.effort` "low" setting used by the
+- **Reasoning models** (the `reasoning.effort` "medium" setting used by the
   `user_facing` tier and the rationale for `commentary` vs `final_answer`
   message emission): <https://developers.openai.com/api/docs/guides/reasoning>
 - **Prompt guidance** (`phase` preservation requirement on multi-turn

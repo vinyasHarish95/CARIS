@@ -178,6 +178,24 @@ def test_items_for_next_input_skips_reasoning_without_id() -> None:
 	]
 
 
+def test_items_for_next_input_skips_reasoning_without_encrypted_content() -> None:
+	response = LLMStructuredResponse(
+		output_text='{"type":"x"}',
+		output_items=[
+			{"type": "reasoning", "id": "rs_missing", "summary": []},
+			{
+				"type": "message",
+				"role": "assistant",
+				"content": [{"type": "output_text", "text": '{"type":"x"}'}],
+			},
+		],
+	)
+
+	assert items_for_next_input(response) == [
+		{"role": "assistant", "content": '{"type":"x"}'},
+	]
+
+
 def test_items_for_next_input_handles_message_without_phase() -> None:
 	# Older models may not emit phase. We pass the message through without
 	# the phase key in that case (don't synthesize a value).
@@ -217,6 +235,7 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 	)
 
 	assert calls[0].get("include") == ["reasoning.encrypted_content"]
+	assert calls[0]["temperature"] == 0.0
 
 
 def test_strip_json_fences_handles_no_fence_and_single_and_multi() -> None:
@@ -272,6 +291,7 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 	)
 
 	assert "include" not in calls[0]
+	assert calls[0]["temperature"] == 0.0
 
 
 def test_generate_structured_llm_response_rag_ingestion_uses_nano_and_effort_none(

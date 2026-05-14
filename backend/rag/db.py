@@ -138,6 +138,8 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 			conn.execute(_create_document_chunks_table_sql(tables))
 			conn.execute(_create_document_chunk_embeddings_table_sql(tables))
 			conn.execute(_create_rag_logs_table_sql(tables))
+			for index_sql in _create_rag_index_sql(tables):
+				conn.execute(index_sql)
 	logger.info("Initialized RAG schema")
 
 
@@ -455,3 +457,24 @@ def _create_rag_logs_table_sql(tables: RagTableNames) -> sql.Composed:
 		)
 		"""
 	).format(sql.Identifier(tables.rag_logs))
+
+
+def _create_rag_index_sql(tables: RagTableNames) -> tuple[sql.Composed, ...]:
+	return (
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (name)").format(
+			sql.Identifier(f"{tables.documents}_name_idx"),
+			sql.Identifier(tables.documents),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (filename)").format(
+			sql.Identifier(f"{tables.documents}_filename_idx"),
+			sql.Identifier(tables.documents),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (source_dc_id)").format(
+			sql.Identifier(f"{tables.document_chunk_embeddings}_source_dc_id_idx"),
+			sql.Identifier(tables.document_chunk_embeddings),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
+			sql.Identifier(f"{tables.rag_logs}_created_at_idx"),
+			sql.Identifier(tables.rag_logs),
+		),
+	)

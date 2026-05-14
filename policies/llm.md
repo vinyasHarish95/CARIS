@@ -1,184 +1,105 @@
 # LLM Call Policy
 
-This policy governs every generative LLM call CARIS makes to the OpenAI API
-(the "Responses" / chat-style API). Embedding calls have their own canonical
-helper, `backend.rag.embeddings.embed_texts`, and are out of scope for the
-reasoning/verbosity rules below.
+This policy governs CARIS generative OpenAI calls. Embeddings are covered by
+`backend.rag.embeddings.embed_texts`.
 
 ---
 
-## Rule 1: All generative LLM calls must go through `backend.llm`
+## Canonical Entry Points
 
-Every code path that invokes `client.responses.create`, `client.chat...`, or
-any other OpenAI generative completion endpoint must call
-`backend.llm.generate_structured_llm_response`. No other module may
-instantiate or invoke the OpenAI client for generative output directly.
+All generative LLM calls must go through
+`backend.llm.generate_structured_llm_response`. Do not call
+`client.responses.create`, `client.chat...`, or another completion endpoint from
+any other module. If a new use case needs a different shape, extend the helper
+first.
 
-This includes new tools, new chat modes, new augmentation routines, future
-agentic workflows, etc. If `generate_structured_llm_response` cannot express
-your call, extend the helper first and update this policy; do not bypass it.
+All embedding calls must go through `backend.rag.embeddings.embed_texts`. Do not
+call `client.embeddings.create` directly elsewhere.
 
-The single helper exists so that changes to defaults, observability,
-schema-enforcement strategy, retry behavior, and similar cross-cutting
-concerns happen in one place.
+## Model Tiers
 
-## Rule 2: Embedding calls must go through `backend.rag.embeddings.embed_texts`
+| Tier | Model | Reasoning effort | Used for |
+| --- | --- | --- | --- |
+| `rag_ingestion` | `gpt-5.4-nano-2026-03-17` | `"none"` | Offline chunk QA/completion generation. |
+| `user_facing` | `gpt-5.4-mini-2026-03-17` | `"medium"` | SimpleChat and future user-facing or agentic flows. |
 
-Embedding calls are separate from generative calls but follow the same
-"single canonical entry point" principle: every embedding call must go
-through `embed_texts`. No other module may invoke `client.embeddings.create`
-directly. Migrations between embedding models, batching changes, and similar
-adjustments all happen in that one function.
+RAG ingestion is fixed-input structured generation, so it uses the cheaper nano
+model with no reasoning. User-facing chat uses GPT-5.4 mini with medium
+reasoning because the flow is multi-step, tool-heavy, and latency-sensitive.
 
-## Rule 3: Two-tier model and reasoning-effort policy
+Pinned model names live in `config.py`; tier behavior lives in `backend/llm.py`.
+Changing either is a policy change and this file must be updated in the same
+change.
 
-Every generative call is one of two tiers, supplied to the helper via the
-`tier` argument:
+## Required Responses Settings
 
-| Tier             | Model                          | Reasoning effort | Used for                                                         |
-| ---------------- | ------------------------------ | ---------------- | ---------------------------------------------------------------- |
-| `rag_ingestion`  | `gpt-5.4-nano-2026-03-17`      | `"none"`         | Offline RAG augmentation (chunk QA + completion generation).     |
-| `user_facing`    | `gpt-5.4-2026-03-05`           | `"low"`          | SimpleChat and any future user-facing or agentic flow.           |
+`backend.llm` must set these on every generative call:
 
-The split exists because:
+- Responses API, not Chat Completions.
+- `temperature: 0.0`.
+- `store: false`.
+- `text.format.type: "json_schema"` with `strict: true` and a call-site schema
+  name.
+- `text.verbosity: "medium"`.
+- Explicit call-site `max_output_tokens`; recommended values stay in
+  `backend/llm.py`.
 
-- RAG ingestion is fixed-input structured generation. There is no benefit
-  to chain-of-thought, and using the small nano model with effort `none`
-  is the cheapest and fastest configuration that still produces good QA
-  and completion strings.
-- User-facing chat needs the larger non-nano model to pick the right tools
-  and ground answers correctly, and benefits from `low` reasoning so the
-  model can plan tool calls across iterations. Higher effort levels cost
-  latency without a meaningful quality lift for our tool-routing
-  workload.
+Free-form text outputs are not allowed. If a caller needs prose, wrap it in a
+strict schema field and unwrap after validation.
 
-Exact model strings and effort values are pinned as constants in
-`config.py` and `backend/llm.py`. Treat changes as policy changes: update
-this doc first.
+## Stateless Reasoning Replay
 
-## Rule 4: `verbosity: "medium"` and structured outputs always strict
+Because CARIS uses `store: false`, it does not use `previous_response_id`.
+Conversation state is replayed manually through the next request's `input`.
 
-`verbosity` is fixed at `"medium"` for every generative call. `"low"` makes
-the model drop user-facing detail and friendliness that CARIS' audience
-(older adults navigating outpatient TJR) actually needs in the
-`response_to_user` content. `"high"` adds prose padding without quality
-benefit on our tool-routing schema. Strict JSON-schema mode pins the
-output *shape* either way; `verbosity` controls how string-typed schema
-fields like `response_to_user.content` get filled.
+For `user_facing` calls, `backend.llm` requests
+`include=["reasoning.encrypted_content"]`. When building follow-up input,
+`items_for_next_input` preserves replayable reasoning items with `type`, `id`,
+`summary`, and `encrypted_content`. A reasoning item missing `id` or
+`encrypted_content` is dropped rather than sent in a malformed follow-up.
 
-Every generative call uses `text.format.type == "json_schema"` with
-`"strict": true` and a callsite-provided schema name. Free-form text
-outputs are not allowed; if you need prose, wrap it in a single-field
-schema and unwrap on the caller side. This keeps every assistant message
-machine-parseable and validation-ready, and lets the JSON-tool contract
-in `design_docs/chat.md` work uniformly.
+Assistant messages are replayed as assistant messages with `phase` preserved
+when present. Preserve `phase: "commentary"` and `phase: "final_answer"` exactly;
+do not add `phase` to user messages.
 
-## Rule 5: `store=False` on every generative call
+Reasoning items are scoped to the current user turn. At the start of a new user
+turn, SimpleChat removes prior-turn reasoning items and keeps normal user and
+assistant messages.
 
-CARIS does not retain assistant outputs on OpenAI's servers. This is a
-privacy default (user-derived content stays in our own database) and a
-billing default (no surprise long-tail retention costs).
+`rag_ingestion` is single-shot with reasoning effort `none`; it should not
+request encrypted reasoning.
 
-A consequence: `previous_response_id` is not available to us. Multi-turn
-reasoning context preservation must be done by manually round-tripping
-output items into the next call's `input` (see Rule 7).
+## Output Parsing
 
-## Rule 6: `max_output_tokens` is per call site, but documented in `backend.llm`
+CARIS parses the final assistant text from the Responses output. If the model
+emits both commentary and final-answer assistant messages, `backend.llm` uses
+the `final_answer` message text for internal JSON parsing while still replaying
+all assistant messages needed for context.
 
-Different call sites have different output-size needs (a tool selection
-message is small; a chunk-augmentation generation is large). Each call site
-passes its own `max_output_tokens`, but the recommended values live as
-module-level constants in `backend/llm.py` so the spread is reviewable at a
-glance.
-
-## Rule 7: Multi-iteration replay must preserve reasoning items and phase
-
-For `user_facing` flows that loop the model over multiple tool-call
-iterations, build each follow-up call's `input` by extending the prior
-message history with `backend.llm.items_for_next_input(response)`. That
-helper produces, per OpenAI's reasoning + prompt-guidance docs:
-
-- **Reasoning items**, preserved with their full required input shape:
-  `type` (`"reasoning"`), `id`, `summary`, `encrypted_content`. `id` is
-  required on input reasoning items; stripping it produces a `400
-  "Missing ..."` error. `encrypted_content` is only populated when the
-  create call sets `include=["reasoning.encrypted_content"]`, which the
-  `user_facing` tier config does automatically. Reasoning items must be
-  followed by a non-reasoning item ("Item 'rs_...' was provided without
-  its required following item.").
-
-- **Assistant messages with `phase` preserved**. Each output assistant
-  message (whether `phase: "commentary"` or `phase: "final_answer"`) is
-  passed back as `{"role": "assistant", "phase": ..., "content": <text>}`,
-  dropping API-side-only `id` / `status` fields but keeping `phase`. The
-  docs state this is required on GPT-5.4 and later: "For models like
-  `gpt-5.3-codex` and beyond, when sending follow-up requests, preserve
-  and resend `phase` on all assistant messages - dropping it can degrade
-  performance."
-
-Do not append `response.output` wholesale - the unfiltered items include
-output-only fields like `status` that the API rejects on input.
-
-For internal parsing inside CARIS (the JSON tool request),
-`generate_structured_llm_response` returns an `LLMStructuredResponse`
-whose `output_text` is *phase-aware*: when the model emits both a
-commentary and final_answer message, only the final_answer's text is
-returned, avoiding the "duplicate JSON" pattern that otherwise lands in
-the SDK's concatenated `output_text` property.
-
-Reasoning items are scoped to the current user turn. The OpenAI guide is
-explicit that only items "since the last user message" need to be retained;
-earlier reasoning items waste context tokens. At the start of each new user
-turn, prune all `type=reasoning` items from accumulated history before
-appending the new user message (see
-`backend.simple_chat._prune_prior_turn_reasoning_items`). Normal assistant
-and user messages stay; only reasoning items are dropped.
-
-This rule does not apply to `rag_ingestion`: it runs with reasoning
-effort `none`, never emits reasoning items, and is single-shot per chunk.
-The tier config skips the `include` parameter accordingly.
-
----
-
-These rules are non-negotiable. Like the other policy docs in this folder,
-they exist to keep the codebase consistent under independent agent edits.
-Any exception must be approved in a design document before implementation.
+The JSON parser strips accidental code fences and accepts byte-identical
+duplicate JSON objects, but rejects distinct multiple objects or non-object
+JSON. This is defensive compatibility, not permission to prompt for malformed
+output.
 
 ---
 
 ## Sources
 
-OpenAI documentation backing the rules above (verified against the live docs
-when this policy was last updated):
+Official OpenAI documentation used for this policy:
 
-- **Reasoning models, effort levels, encrypted reasoning round-trip**:
+- Reasoning models and encrypted reasoning:
   <https://developers.openai.com/api/docs/guides/reasoning>
-- **Better performance from reasoning models using the Responses API** (cookbook
-  with concrete code for `include=["reasoning.encrypted_content"]` and the
-  `context += response.output` pattern):
-  <https://developers.openai.com/cookbook/examples/responses_api/reasoning_items>
-- **Migrate to the Responses API** (default values for `store`, conversation
-  state semantics):
-  <https://developers.openai.com/api/docs/guides/migrate-to-responses>
-- **Structured model outputs** (`text.format.type == "json_schema"`,
-  `strict: true`):
-  <https://developers.openai.com/api/docs/guides/structured-outputs>
-- **Latest model guide** (`text.verbosity` defaults, GPT-5.5 specifics):
-  <https://developers.openai.com/api/docs/guides/latest-model>
-- **Prompt guidance** (`phase: "commentary"` vs `"final_answer"`, preservation
-  requirement on follow-up requests):
-  <https://developers.openai.com/api/docs/guides/prompt-guidance>
-- **GPT-5.4 model reference** (snapshots, supported `reasoning.effort` values):
-  <https://developers.openai.com/api/docs/models/gpt-5.4>
-- **GPT-5.4 nano model reference**:
-  <https://developers.openai.com/api/docs/models/gpt-5.4-nano>
-- **Responses API reference** (full parameter list, including `include`):
+- Responses conversation state:
+  <https://developers.openai.com/api/docs/guides/conversation-state>
+- Responses API create reference:
   <https://developers.openai.com/api/reference/resources/responses/methods/create>
-- **OpenAI Python SDK** (the installed `openai==2.36.0` exposes
-  `ResponseOutputMessage.phase`, `ResponseReasoningItem.encrypted_content`,
-  and the `reasoning.encrypted_content` value on `ResponseIncludable`):
-  <https://github.com/openai/openai-python>
-- **`how to use reasoning.encrypted_content with store=False` community
-  thread** (concrete error messages observed when fields are missing or
-  malformed on input reasoning items):
-  <https://community.openai.com/t/how-to-use-reasoning-encrypted-content-with-store-false-stateless/1286934>
+- Structured Outputs:
+  <https://developers.openai.com/api/docs/guides/structured-outputs>
+- Latest model guide:
+  <https://developers.openai.com/api/docs/guides/latest-model>
+- Prompt guidance and `phase`:
+  <https://developers.openai.com/api/docs/guides/prompt-guidance>
+- GPT-5.4 mini model reference:
+  <https://developers.openai.com/api/docs/models/gpt-5.4-mini>
+- GPT-5.4 nano model reference:
+  <https://developers.openai.com/api/docs/models/gpt-5.4-nano>

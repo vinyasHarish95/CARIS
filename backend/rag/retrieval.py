@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import logging
+import time
 from typing import Literal
 
 from pgvector import Vector
@@ -87,16 +88,25 @@ def find_similar_chunks(
 	Each stored embedding is scored before deduplicating by source chunk. The best
 	matching embedding per chunk determines the returned score and matched text.
 	"""
+	started_at = time.perf_counter()
 	logger.info("Running RAG retrieval: query_chars=%s n_res=%s", len(text), n_res)
+	embed_started_at = time.perf_counter()
 	query_embedding = _embed_query(text, n_res, embedder)
+	embedding_duration_ms = _elapsed_ms(embed_started_at)
+	db_started_at = time.perf_counter()
 	query_result = _load_top_retrieved_chunks(query_embedding, n_res, tables)
+	db_duration_ms = _elapsed_ms(db_started_at)
+	duration_ms = _elapsed_ms(started_at)
 	results = query_result.results
 	logger.info(
-		"Finished RAG retrieval: candidates=%s unique_chunks=%s returned=%s top_score=%s",
+		"Finished RAG retrieval: candidates=%s unique_chunks=%s returned=%s top_score=%s duration_ms=%.1f db_ms=%.1f embed_ms=%.1f",
 		query_result.candidate_embedding_count,
 		query_result.unique_chunk_count,
 		len(results),
 		results[0].score if results else None,
+		duration_ms,
+		db_duration_ms,
+		embedding_duration_ms,
 	)
 	try_write_rag_log(
 		"INFO",
@@ -108,6 +118,9 @@ def find_similar_chunks(
 			"unique_chunk_count": query_result.unique_chunk_count,
 			"returned_count": len(results),
 			"top_score": results[0].score if results else None,
+			"duration_ms": duration_ms,
+			"embedding_duration_ms": embedding_duration_ms,
+			"db_duration_ms": db_duration_ms,
 			"results": [
 				{
 					"dc_id": result.chunk.dc_id,
@@ -265,60 +278,46 @@ def _load_top_retrieved_chunks(
 					"""
 					WITH scored_embeddings AS (
 						SELECT
-							d.doc_id,
-							d.emb_mod_slug,
-							d.extractor_slug,
-							d.name,
-							d.filename,
-							d.content_hash,
-							d.extracted_text_hash,
-							dc.dc_id,
-							dc.source_doc_id,
-							dc.chunk_idx,
-							dc.content,
-							dc.content_hash AS chunk_content_hash,
-							dc.page_start,
-							dc.page_end,
-							dc.above_dc_id,
-							dc.below_dc_id,
 							dce.dce_id,
+							dce.source_dc_id,
 							dce.typ,
 							dce.embedded_text,
 							dce.embedding <=> %s AS distance
 						FROM {} dce
-						JOIN {} dc ON dc.dc_id = dce.source_dc_id
-						JOIN {} d ON d.doc_id = dc.source_doc_id
 					),
-					ranked_embeddings AS (
-						SELECT
-							*,
-							count(*) OVER () AS candidate_embedding_count,
-							row_number() OVER (
-								PARTITION BY dc_id
-								ORDER BY distance ASC, dce_id ASC
-							) AS chunk_rank
+					candidate_counts AS (
+						SELECT count(*) AS candidate_embedding_count
 						FROM scored_embeddings
+					),
+					best_embedding_per_chunk AS (
+						SELECT DISTINCT ON (source_dc_id)
+							source_dc_id,
+							dce_id,
+							typ,
+							embedded_text,
+							distance
+						FROM scored_embeddings
+						ORDER BY source_dc_id, distance ASC, dce_id ASC
 					),
 					best_chunks AS (
 						SELECT
 							*,
 							count(*) OVER () AS unique_chunk_count
-						FROM ranked_embeddings
-						WHERE chunk_rank = 1
+						FROM best_embedding_per_chunk
 					)
 					SELECT
-						doc_id,
-						emb_mod_slug,
-						extractor_slug,
-						name,
-						filename,
-						content_hash,
-						extracted_text_hash,
-						dc_id,
+						d.doc_id,
+						d.emb_mod_slug,
+						d.extractor_slug,
+						d.name,
+						d.filename,
+						d.content_hash,
+						d.extracted_text_hash,
+						dc.dc_id,
 						source_doc_id,
 						chunk_idx,
 						content,
-						chunk_content_hash,
+						dc.content_hash AS chunk_content_hash,
 						page_start,
 						page_end,
 						above_dc_id,
@@ -329,7 +328,10 @@ def _load_top_retrieved_chunks(
 						candidate_embedding_count,
 						unique_chunk_count
 					FROM best_chunks
-					ORDER BY distance ASC, doc_id ASC, chunk_idx ASC
+					CROSS JOIN candidate_counts
+					JOIN {} dc ON dc.dc_id = best_chunks.source_dc_id
+					JOIN {} d ON d.doc_id = dc.source_doc_id
+					ORDER BY distance ASC, d.doc_id ASC, dc.chunk_idx ASC
 					LIMIT %s
 					"""
 				).format(
@@ -354,6 +356,10 @@ def _load_top_retrieved_chunks(
 		candidate_embedding_count=candidate_embedding_count,
 		unique_chunk_count=unique_chunk_count,
 	)
+
+
+def _elapsed_ms(started_at: float) -> float:
+	return (time.perf_counter() - started_at) * 1000
 
 
 def _row_to_retrieved_chunk(row) -> RetrievedChunk:

@@ -42,6 +42,15 @@ def test_initialize_rag_schema_creates_supporting_indexes() -> None:
 	drop_rag_schema(TEST_TABLES)
 	try:
 		initialize_rag_schema(TEST_TABLES)
+		expected_indexes = {
+			f"{TEST_TABLES.documents}_name_idx",
+			f"{TEST_TABLES.documents}_filename_idx",
+			f"{TEST_TABLES.documents}_active_name_idx",
+			f"{TEST_TABLES.documents}_active_filename_idx",
+			f"{TEST_TABLES.documents}_deleted_at_idx",
+			f"{TEST_TABLES.document_chunk_embeddings}_source_dc_id_idx",
+			f"{TEST_TABLES.rag_logs}_created_at_idx",
+		}
 
 		with connect_rag() as conn:
 			with conn.transaction():
@@ -52,22 +61,36 @@ def test_initialize_rag_schema_creates_supporting_indexes() -> None:
 					WHERE schemaname = current_schema()
 					AND indexname = ANY(%s)
 					""",
+					(list(expected_indexes),),
+				).fetchall()
+
+		assert {row[0] for row in rows} == expected_indexes
+	finally:
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_initialize_rag_schema_creates_soft_delete_columns() -> None:
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_rag_schema(TEST_TABLES)
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				rows = conn.execute(
+					"""
+					SELECT column_name
+					FROM information_schema.columns
+					WHERE table_schema = current_schema()
+					AND table_name = %s
+					AND column_name = ANY(%s)
+					""",
 					(
-						[
-							f"{TEST_TABLES.documents}_name_idx",
-							f"{TEST_TABLES.documents}_filename_idx",
-							f"{TEST_TABLES.document_chunk_embeddings}_source_dc_id_idx",
-							f"{TEST_TABLES.rag_logs}_created_at_idx",
-						],
+						TEST_TABLES.documents,
+						["deleted_at", "deletion_reason"],
 					),
 				).fetchall()
 
-		assert {row[0] for row in rows} == {
-			f"{TEST_TABLES.documents}_name_idx",
-			f"{TEST_TABLES.documents}_filename_idx",
-			f"{TEST_TABLES.document_chunk_embeddings}_source_dc_id_idx",
-			f"{TEST_TABLES.rag_logs}_created_at_idx",
-		}
+		assert {row[0] for row in rows} == {"deleted_at", "deletion_reason"}
 	finally:
 		drop_rag_schema(TEST_TABLES)
 

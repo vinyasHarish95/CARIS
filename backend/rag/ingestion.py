@@ -222,6 +222,7 @@ def _load_existing_documents(tables: RagTableNames) -> tuple[_ExistingDocument, 
 						WHERE typ = 'direct'
 						GROUP BY source_dc_id
 					) direct_counts ON direct_counts.source_dc_id = dc.dc_id
+					WHERE d.deleted_at IS NULL
 					GROUP BY
 						d.doc_id,
 						d.name,

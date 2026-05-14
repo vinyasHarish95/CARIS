@@ -131,6 +131,35 @@ def _table_count(table_name: str) -> int:
 			return int(row[0])
 
 
+def _document_soft_delete_rows() -> list[tuple[str, str, bool, str | None]]:
+	with connect_rag() as conn:
+		with conn.transaction():
+			return conn.execute(
+				sql.SQL(
+					"""
+					SELECT name, filename, deleted_at IS NOT NULL, deletion_reason
+					FROM {}
+					ORDER BY name, filename
+					"""
+				).format(sql.Identifier(TEST_TABLES.documents))
+			).fetchall()
+
+
+def _active_document_rows() -> list[tuple[str, str]]:
+	with connect_rag() as conn:
+		with conn.transaction():
+			return conn.execute(
+				sql.SQL(
+					"""
+					SELECT name, filename
+					FROM {}
+					WHERE deleted_at IS NULL
+					ORDER BY name, filename
+					"""
+				).format(sql.Identifier(TEST_TABLES.documents))
+			).fetchall()
+
+
 def test_replace_rag_documents_inserts_document_chunks_and_embeddings(live_test_schema) -> None:
 	prepared = _prepared_document()
 
@@ -197,7 +226,7 @@ def test_replace_rag_documents_replaces_by_same_filename(live_test_schema) -> No
 		name="Replacement",
 		filename="shared.pdf",
 		chunk_prefix="c",
-		embedding_prefix="g",
+		embedding_prefix="i",
 	)
 	replace_rag_documents(
 		(original,),
@@ -211,15 +240,14 @@ def test_replace_rag_documents_replaces_by_same_filename(live_test_schema) -> No
 		TEST_TABLES,
 	)
 
-	with connect_rag() as conn:
-		with conn.transaction():
-			rows = conn.execute(
-				sql.SQL("SELECT name, filename FROM {}").format(
-					sql.Identifier(TEST_TABLES.documents)
-				)
-			).fetchall()
-
-	assert rows == [("Replacement", "shared.pdf")]
+	assert _active_document_rows() == [("Replacement", "shared.pdf")]
+	assert _document_soft_delete_rows() == [
+		("Original", "shared.pdf", True, "replaced_by_manifest_document"),
+		("Replacement", "shared.pdf", False, None),
+	]
+	assert _table_count(TEST_TABLES.documents) == 2
+	assert _table_count(TEST_TABLES.document_chunks) == 4
+	assert _table_count(TEST_TABLES.document_chunk_embeddings) == 8
 
 
 def test_replace_rag_documents_prunes_unconfigured_pairs(live_test_schema) -> None:
@@ -252,15 +280,14 @@ def test_replace_rag_documents_prunes_unconfigured_pairs(live_test_schema) -> No
 		TEST_TABLES,
 	)
 
-	with connect_rag() as conn:
-		with conn.transaction():
-			rows = conn.execute(
-				sql.SQL("SELECT name, filename FROM {}").format(
-					sql.Identifier(TEST_TABLES.documents)
-				)
-			).fetchall()
-
-	assert rows == [("Kept", "kept.pdf")]
+	assert _active_document_rows() == [("Kept", "kept.pdf")]
+	assert _document_soft_delete_rows() == [
+		("Kept", "kept.pdf", False, None),
+		("Pruned", "pruned.pdf", True, "removed_from_manifest"),
+	]
+	assert _table_count(TEST_TABLES.documents) == 2
+	assert _table_count(TEST_TABLES.document_chunks) == 4
+	assert _table_count(TEST_TABLES.document_chunk_embeddings) == 8
 
 
 def test_replace_rag_documents_rolls_back_failed_transaction(live_test_schema) -> None:

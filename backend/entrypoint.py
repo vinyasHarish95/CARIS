@@ -353,6 +353,7 @@ def _load_actual_rag_documents(
 							AS chunks_with_invalid_direct_count
 					FROM {} d
 					LEFT JOIN chunk_embedding_counts cec ON cec.source_doc_id = d.doc_id
+					WHERE d.deleted_at IS NULL
 					GROUP BY
 						d.doc_id,
 						d.name,

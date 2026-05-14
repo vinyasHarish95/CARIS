@@ -59,6 +59,8 @@ class Document:
 	filename: str # e.g. "pr-99987-hipkneeguide_acc_aug_2024.pdf"
 	content_hash: str # sha3_256
 	extracted_text_hash: str # sha3_256 of pdfminer.six extracted text
+	deleted_at: str | None # timestamptz soft-delete marker; None means active
+	deletion_reason: str | None # non-empty when deleted_at is not None
 
 
 @dataclass
@@ -120,7 +122,14 @@ CREATE TABLE documents (
 	name text NOT NULL,
 	filename text NOT NULL,
 	content_hash char(64) NOT NULL,
-	extracted_text_hash char(64) NOT NULL
+	extracted_text_hash char(64) NOT NULL,
+	deleted_at timestamptz,
+	deletion_reason text,
+	CHECK (
+		(deleted_at IS NULL AND deletion_reason IS NULL)
+		OR (deleted_at IS NOT NULL AND deletion_reason IS NOT NULL)
+	),
+	CHECK (deletion_reason IS NULL OR length(btrim(deletion_reason)) > 0)
 );
 ```
 
@@ -174,6 +183,11 @@ Supporting indexes:
 ```sql
 CREATE INDEX IF NOT EXISTS documents_name_idx ON documents (name);
 CREATE INDEX IF NOT EXISTS documents_filename_idx ON documents (filename);
+CREATE INDEX IF NOT EXISTS documents_active_name_idx
+	ON documents (name) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS documents_active_filename_idx
+	ON documents (filename) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS documents_deleted_at_idx ON documents (deleted_at);
 CREATE INDEX IF NOT EXISTS document_chunk_embeddings_source_dc_id_idx
 	ON document_chunk_embeddings (source_dc_id);
 CREATE INDEX IF NOT EXISTS rag_logs_created_at_idx ON rag_logs (created_at);
@@ -209,14 +223,25 @@ pool = ConnectionPool(..., configure=configure_rag_connection)
 
 ## Ingestion
 
-Ingestion must be idempotent and all-or-nothing for a startup run. Since the schema has no active/failed lifecycle columns, prepare all new/replaced documents fully before deleting or replacing any existing rows. If any configured source fails extraction, chunking, direct embedding, augmented generation, augmented embedding, or insert preparation, abort ingestion and leave existing database contents unchanged.
+Ingestion must be idempotent and all-or-nothing for a startup run. Prepare all
+new/replaced documents fully before soft-deleting or replacing any active rows.
+If any configured source fails extraction, chunking, direct embedding, augmented
+generation, augmented embedding, or insert preparation, abort ingestion and
+leave existing database contents unchanged.
+
+Document replacement and removal use soft-delete, not hard-delete. A document row
+is active only when `deleted_at IS NULL`; inactive documents keep their chunks
+and embeddings for retrospective analysis and reference by database ID. Runtime
+RAG retrieval, neighbor lookup, rendered-page lookup, and startup sanity checks
+operate only on active documents. Hard deletes are reserved for explicit schema
+reset/maintenance operations.
 
 High-level startup flow:
 
 1. Validate that every configured source is a `.pdf` and that configured `name` and `filename` values are unique.
 2. Read bytes for every configured source PDF and compute `content_hash`.
 3. In a short transaction, load existing `documents` rows needed to determine which configured documents are already current.
-4. Reuse any existing document with the same `name`, `filename`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
+4. Reuse any active existing document with the same `name`, `filename`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
 5. Outside any DB transaction, fully prepare every configured document that is not already current:
 	1. Extract per-page text with `pdfminer.high_level.extract_pages`.
 	2. Reject the document if no page has usable normalized text after stripping whitespace.
@@ -225,13 +250,17 @@ High-level startup flow:
 	5. Generate direct embeddings for every chunk.
 	6. Use LLM calls to generate QA prompts and completion statements for every chunk, then embed the generated texts.
 6. In one transaction, after every configured document has either been reused or fully prepared:
-	1. Delete any existing `documents` rows with the same `name` or `filename` as a prepared replacement document.
+	1. Soft-delete any active `documents` rows with the same `name` or `filename` as a prepared replacement document.
 	2. Insert all prepared `Document` rows.
 	3. Insert all prepared `DocumentChunk` rows with `above_dc_id` and `below_dc_id` initially null.
 	4. Update chunk neighbor IDs after all prepared chunk rows exist.
 	5. Insert all prepared `DocumentChunkEmbedding` rows.
-	6. Delete `documents` rows whose `(name, filename)` pair is no longer configured.
+	6. Soft-delete active `documents` rows whose `(name, filename)` pair is no longer configured.
 	7. Commit.
+
+Soft-delete events should be written to `rag_logs` with a structured list of the
+affected document IDs, names, filenames, and deletion reasons. As with all
+persistent logs, the details payload includes `caris_version`.
 
 ### PDF Extraction
 
@@ -328,8 +357,8 @@ def find_similar_chunks(
 	"""
 	Embeds `text`, searches stored documents, deduplicates by source_dc_id,
 	and returns the top `n_res` unique chunks with citation metadata and scores.
-	When document filters are provided, only embeddings from matching documents
-	are scored and ranked.
+	When document filters are provided, only embeddings from matching active
+	documents are scored and ranked.
 
 	Returns an empty list if and only if there are no stored document embeddings.
 	May raise Exceptions for embedding or database failures.
@@ -340,8 +369,8 @@ Validation:
 
 - `text.strip()` must be non-empty.
 - `n_res` must be between 1 and `MAX_RAG_RESULTS`.
-- Optional `document_name` and `document_filename` filters must be exact matches against `documents.name` and `documents.filename`; if both are provided, both must match. Empty string filters are invalid.
-- The implementation must score *all* embeddings in the selected corpus (all documents when no filter is provided, or all embeddings in the matching document set when filtered), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. Do this exact full scan in Postgres so only the top deduplicated chunk rows are transferred to application code.
+- Optional `document_name` and `document_filename` filters must be exact matches against active `documents.name` and `documents.filename`; if both are provided, both must match. Empty string filters are invalid.
+- The implementation must score *all* embeddings in the selected active corpus (all active documents when no filter is provided, or all embeddings in the matching active document set when filtered), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. Do this exact full scan in Postgres so only the top deduplicated chunk rows are transferred to application code.
 - Keep the exact scan narrow: score embedding rows first, deduplicate by chunk ID, then join to chunk/document metadata only for the winning chunk rows.
 - Each chunk must have exactly one direct embedding, and may have many QA and completion embeddings. Deduplication keeps the best-scoring embedding match per chunk before final sorting.
 - Log retrieval duration metrics, including embedding time and SQL time, to `rag_logs`.
@@ -355,7 +384,7 @@ The LLM should be able to request adjacent chunks when a retrieved chunk looks t
 ```python
 def get_neighbor_chunk(dc_id: str, direction: Literal["above", "below"]) -> DocumentChunk | None:
 	"""
-	Returns the immediate neighboring chunk from the same document if it exists.
+	Returns the immediate neighboring chunk from the same active document if it exists.
 	Returns None if there is no neighbor.
 	May raise Exceptions for database failures.
 	"""

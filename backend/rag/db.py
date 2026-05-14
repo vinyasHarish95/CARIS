@@ -62,6 +62,14 @@ class RagTableNames:
 DEFAULT_RAG_TABLES = RagTableNames()
 
 
+@dataclass(frozen=True)
+class _SoftDeletedDocument:
+	doc_id: str
+	name: str
+	filename: str
+	reason: str
+
+
 def get_postgres_url() -> str:
 	import _env  # noqa: F401
 
@@ -135,6 +143,8 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 		with conn.transaction():
 			conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
 			conn.execute(_create_documents_table_sql(tables))
+			for migration_sql in _migrate_documents_table_sql(tables):
+				conn.execute(migration_sql)
 			conn.execute(_create_document_chunks_table_sql(tables))
 			conn.execute(_create_document_chunk_embeddings_table_sql(tables))
 			conn.execute(_create_rag_logs_table_sql(tables))
@@ -158,23 +168,27 @@ def replace_rag_documents(
 		len(prepared_documents),
 		len(configured_pair_set),
 	)
+	soft_deleted_documents: list[_SoftDeletedDocument] = []
 	with connect_rag() as conn:
 		with conn.transaction():
 			for prepared_document in prepared_documents:
-				conn.execute(
-					sql.SQL("DELETE FROM {} WHERE name = %s OR filename = %s").format(
-						sql.Identifier(tables.documents)
-					),
-					(
-						prepared_document.document.name,
-						prepared_document.document.filename,
-					),
+				soft_deleted_documents.extend(
+					_soft_delete_matching_documents(
+						conn,
+						tables,
+						name=prepared_document.document.name,
+						filename=prepared_document.document.filename,
+						reason="replaced_by_manifest_document",
+					)
 				)
 
 			for prepared_document in prepared_documents:
 				insert_prepared_rag_document(conn, prepared_document, tables)
 
-			_prune_unconfigured_documents(conn, configured_pair_set, tables)
+			soft_deleted_documents.extend(
+				_prune_unconfigured_documents(conn, configured_pair_set, tables)
+			)
+	_log_soft_deleted_documents(soft_deleted_documents, tables)
 	logger.info("Finished replacing RAG documents")
 
 
@@ -364,25 +378,130 @@ def _prune_unconfigured_documents(
 	conn: Connection,
 	configured_pairs: set[tuple[str, str]],
 	tables: RagTableNames,
-) -> None:
+) -> tuple[_SoftDeletedDocument, ...]:
 	rows = conn.execute(
-		sql.SQL("SELECT doc_id, name, filename FROM {}").format(
+		sql.SQL(
+			"""
+			SELECT doc_id, name, filename
+			FROM {}
+			WHERE deleted_at IS NULL
+			"""
+		).format(
 			sql.Identifier(tables.documents)
 		)
 	).fetchall()
+	soft_deleted_documents: list[_SoftDeletedDocument] = []
 	for doc_id, name, filename in rows:
 		if (name, filename) not in configured_pairs:
 			logger.warning(
-				"Pruning unconfigured RAG document: name=%s filename=%s",
+				"Soft-deleting unconfigured RAG document: name=%s filename=%s",
 				name,
 				filename,
 			)
-			conn.execute(
-				sql.SQL("DELETE FROM {} WHERE doc_id = %s").format(
-					sql.Identifier(tables.documents)
-				),
-				(doc_id,),
+			soft_deleted_documents.extend(
+				_soft_delete_document_by_id(
+					conn,
+					tables,
+					doc_id=doc_id,
+					reason="removed_from_manifest",
+				)
 			)
+	return tuple(soft_deleted_documents)
+
+
+def _soft_delete_matching_documents(
+	conn: Connection,
+	tables: RagTableNames,
+	*,
+	name: str,
+	filename: str,
+	reason: str,
+) -> tuple[_SoftDeletedDocument, ...]:
+	rows = conn.execute(
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET deleted_at = now(),
+				deletion_reason = %s
+			WHERE deleted_at IS NULL
+			AND (name = %s OR filename = %s)
+			RETURNING doc_id, name, filename
+			"""
+		).format(sql.Identifier(tables.documents)),
+		(reason, name, filename),
+	).fetchall()
+	return tuple(
+		_SoftDeletedDocument(
+			doc_id=row[0],
+			name=row[1],
+			filename=row[2],
+			reason=reason,
+		)
+		for row in rows
+	)
+
+
+def _soft_delete_document_by_id(
+	conn: Connection,
+	tables: RagTableNames,
+	*,
+	doc_id: str,
+	reason: str,
+) -> tuple[_SoftDeletedDocument, ...]:
+	rows = conn.execute(
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET deleted_at = now(),
+				deletion_reason = %s
+			WHERE deleted_at IS NULL
+			AND doc_id = %s
+			RETURNING doc_id, name, filename
+			"""
+		).format(sql.Identifier(tables.documents)),
+		(reason, doc_id),
+	).fetchall()
+	return tuple(
+		_SoftDeletedDocument(
+			doc_id=row[0],
+			name=row[1],
+			filename=row[2],
+			reason=reason,
+		)
+		for row in rows
+	)
+
+
+def _log_soft_deleted_documents(
+	soft_deleted_documents: Sequence[_SoftDeletedDocument],
+	tables: RagTableNames,
+) -> None:
+	if not soft_deleted_documents:
+		return
+	logger.info("Soft-deleted RAG documents: count=%s", len(soft_deleted_documents))
+	try:
+		from backend.rag.logs import write_rag_log
+
+		write_rag_log(
+			"INFO",
+			"documents.soft_deleted",
+			{
+				"count": len(soft_deleted_documents),
+				"documents": [
+					{
+						"doc_id": document.doc_id,
+						"name": document.name,
+						"filename": document.filename,
+						"reason": document.reason,
+					}
+					for document in soft_deleted_documents
+				],
+			},
+			tables=tables,
+			source=__name__,
+		)
+	except Exception:
+		logger.exception("Failed to write RAG document soft-delete log")
 
 
 def _create_documents_table_sql(tables: RagTableNames) -> sql.Composed:
@@ -395,10 +514,81 @@ def _create_documents_table_sql(tables: RagTableNames) -> sql.Composed:
 			name text NOT NULL,
 			filename text NOT NULL,
 			content_hash char(64) NOT NULL,
-			extracted_text_hash char(64) NOT NULL
+			extracted_text_hash char(64) NOT NULL,
+			deleted_at timestamptz,
+			deletion_reason text,
+			CONSTRAINT {} CHECK (
+				(deleted_at IS NULL AND deletion_reason IS NULL)
+				OR (deleted_at IS NOT NULL AND deletion_reason IS NOT NULL)
+			),
+			CONSTRAINT {} CHECK (
+				deletion_reason IS NULL OR length(btrim(deletion_reason)) > 0
+			)
 		)
 		"""
-	).format(sql.Identifier(tables.documents))
+	).format(
+		sql.Identifier(tables.documents),
+		sql.Identifier(f"{tables.documents}_soft_delete_state_check"),
+		sql.Identifier(f"{tables.documents}_deletion_reason_nonempty_check"),
+	)
+
+
+def _migrate_documents_table_sql(tables: RagTableNames) -> tuple[sql.Composed, ...]:
+	state_constraint_name = f"{tables.documents}_soft_delete_state_check"
+	reason_constraint_name = f"{tables.documents}_deletion_reason_nonempty_check"
+	return (
+		sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS deleted_at timestamptz").format(
+			sql.Identifier(tables.documents)
+		),
+		sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS deletion_reason text").format(
+			sql.Identifier(tables.documents)
+		),
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND conname = {}
+				) THEN
+					ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+						(deleted_at IS NULL AND deletion_reason IS NULL)
+						OR (deleted_at IS NOT NULL AND deletion_reason IS NOT NULL)
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.documents),
+			sql.Literal(state_constraint_name),
+			sql.Identifier(tables.documents),
+			sql.Identifier(state_constraint_name),
+		),
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND conname = {}
+				) THEN
+					ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+						deletion_reason IS NULL OR length(btrim(deletion_reason)) > 0
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.documents),
+			sql.Literal(reason_constraint_name),
+			sql.Identifier(tables.documents),
+			sql.Identifier(reason_constraint_name),
+		),
+	)
 
 
 def _create_document_chunks_table_sql(tables: RagTableNames) -> sql.Composed:
@@ -467,6 +657,22 @@ def _create_rag_index_sql(tables: RagTableNames) -> tuple[sql.Composed, ...]:
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (filename)").format(
 			sql.Identifier(f"{tables.documents}_filename_idx"),
+			sql.Identifier(tables.documents),
+		),
+		sql.SQL(
+			"CREATE INDEX IF NOT EXISTS {} ON {} (name) WHERE deleted_at IS NULL"
+		).format(
+			sql.Identifier(f"{tables.documents}_active_name_idx"),
+			sql.Identifier(tables.documents),
+		),
+		sql.SQL(
+			"CREATE INDEX IF NOT EXISTS {} ON {} (filename) WHERE deleted_at IS NULL"
+		).format(
+			sql.Identifier(f"{tables.documents}_active_filename_idx"),
+			sql.Identifier(tables.documents),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (deleted_at)").format(
+			sql.Identifier(f"{tables.documents}_deleted_at_idx"),
 			sql.Identifier(tables.documents),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (source_dc_id)").format(

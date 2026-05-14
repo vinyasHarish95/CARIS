@@ -184,22 +184,25 @@ def get_neighbor_chunk(
 				sql.SQL(
 					"""
 					SELECT
-						dc_id,
-						source_doc_id,
-						chunk_idx,
-						content,
-						content_hash,
-						page_start,
-						page_end,
-						above_dc_id,
-						below_dc_id,
-						{}
-					FROM {}
-					WHERE dc_id = %s
+						dc.dc_id,
+						dc.source_doc_id,
+						dc.chunk_idx,
+						dc.content,
+						dc.content_hash,
+						dc.page_start,
+						dc.page_end,
+						dc.above_dc_id,
+						dc.below_dc_id,
+						dc.{}
+					FROM {} dc
+					JOIN {} d ON d.doc_id = dc.source_doc_id
+					WHERE dc.dc_id = %s
+					AND d.deleted_at IS NULL
 					"""
 				).format(
 					sql.Identifier(neighbor_col),
 					sql.Identifier(tables.document_chunks),
+					sql.Identifier(tables.documents),
 				),
 				(dc_id,),
 			).fetchone()
@@ -219,19 +222,24 @@ def get_neighbor_chunk(
 				sql.SQL(
 					"""
 					SELECT
-						dc_id,
-						source_doc_id,
-						chunk_idx,
-						content,
-						content_hash,
-						page_start,
-						page_end,
-						above_dc_id,
-						below_dc_id
-					FROM {}
-					WHERE dc_id = %s
+						dc.dc_id,
+						dc.source_doc_id,
+						dc.chunk_idx,
+						dc.content,
+						dc.content_hash,
+						dc.page_start,
+						dc.page_end,
+						dc.above_dc_id,
+						dc.below_dc_id
+					FROM {} dc
+					JOIN {} d ON d.doc_id = dc.source_doc_id
+					WHERE dc.dc_id = %s
+					AND d.deleted_at IS NULL
 					"""
-				).format(sql.Identifier(tables.document_chunks)),
+				).format(
+					sql.Identifier(tables.document_chunks),
+					sql.Identifier(tables.documents),
+				),
 				(neighbor_dc_id,),
 			).fetchone()
 			if neighbor_row is None:
@@ -310,7 +318,7 @@ def _load_top_retrieved_chunks(
 	document_filename: str | None,
 ) -> _RetrievalQueryResult:
 	tables.validate()
-	filter_clauses: list[sql.Composable] = []
+	filter_clauses: list[sql.Composable] = [sql.SQL("d_filter.deleted_at IS NULL")]
 	params: list[Any] = [Vector(query_embedding)]
 	if document_name is not None:
 		filter_clauses.append(sql.SQL("d_filter.name = %s"))

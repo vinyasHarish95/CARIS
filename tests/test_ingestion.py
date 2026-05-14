@@ -165,7 +165,22 @@ def _document_rows() -> list[tuple[str, str, str]]:
 					"""
 					SELECT name, filename, content_hash
 					FROM {}
+					WHERE deleted_at IS NULL
 					ORDER BY name
+					"""
+				).format(sql.Identifier(TEST_TABLES.documents))
+			).fetchall()
+
+
+def _document_soft_delete_rows() -> list[tuple[str, str, bool, str | None]]:
+	with connect_rag() as conn:
+		with conn.transaction():
+			return conn.execute(
+				sql.SQL(
+					"""
+					SELECT name, filename, deleted_at IS NOT NULL, deletion_reason
+					FROM {}
+					ORDER BY name, filename, deleted_at IS NULL
 					"""
 				).format(sql.Identifier(TEST_TABLES.documents))
 			).fetchall()
@@ -220,6 +235,10 @@ def test_ingest_rag_documents_replaces_changed_documents(
 	assert preparer.calls == ["guide.pdf", "guide.pdf"]
 	assert _document_rows() == [
 		("Guide", "guide.pdf", hash_bytes(b"changed pdf bytes")),
+	]
+	assert _document_soft_delete_rows() == [
+		("Guide", "guide.pdf", True, "replaced_by_manifest_document"),
+		("Guide", "guide.pdf", False, None),
 	]
 
 
@@ -300,6 +319,10 @@ def test_ingest_rag_documents_prunes_removed_manifest_entries(
 	assert preparer.calls == ["first.pdf", "second.pdf"]
 	assert _document_rows() == [
 		("First Guide", "first.pdf", hash_bytes(b"first pdf bytes")),
+	]
+	assert _document_soft_delete_rows() == [
+		("First Guide", "first.pdf", False, None),
+		("Second Guide", "second.pdf", True, "removed_from_manifest"),
 	]
 
 
@@ -420,6 +443,54 @@ def test_sanity_check_rag_database_rejects_unexpected_document_rows(
 
 	with pytest.raises(RagDatabaseSanityCheckError, match="Unexpected RAG document rows"):
 		sanity_check_rag_database(rag_docs_dir, TEST_TABLES)
+
+
+def test_sanity_check_rag_database_ignores_soft_deleted_unexpected_rows(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						doc_id,
+						emb_mod_slug,
+						extractor_slug,
+						name,
+						filename,
+						content_hash,
+						extracted_text_hash,
+						deleted_at,
+						deletion_reason
+					)
+					VALUES (%s, %s, %s, %s, %s, %s, %s, now(), %s)
+					"""
+				).format(sql.Identifier(TEST_TABLES.documents)),
+				(
+					_hex_id(999),
+					EMBEDDING_MODEL_SLUG,
+					EXTRACTOR_SLUG,
+					"Unexpected",
+					"unexpected.pdf",
+					hash_bytes(b"unexpected pdf bytes"),
+					hash_text("unexpected text"),
+					"test_inactive_row",
+				),
+			)
+
+	result = sanity_check_rag_database(rag_docs_dir, TEST_TABLES)
+
+	assert result.actual_documents == 1
 
 
 def test_sanity_check_rag_database_rejects_source_hash_mismatch(

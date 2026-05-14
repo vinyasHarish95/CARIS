@@ -119,6 +119,7 @@ def load_chunk_page_source(
 					FROM {} dc
 					JOIN {} d ON d.doc_id = dc.source_doc_id
 					WHERE dc.dc_id = %s
+					AND d.deleted_at IS NULL
 					"""
 				).format(
 					sql.Identifier(tables.document_chunks),

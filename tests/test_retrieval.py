@@ -19,6 +19,7 @@ from backend.rag import (
 	get_neighbor_chunk,
 	hash_text,
 	initialize_rag_schema,
+	load_chunk_page_source,
 	replace_rag_documents,
 )
 from constants import MAX_RAG_RESULTS, N_EMBD
@@ -309,6 +310,48 @@ def test_find_similar_chunks_filters_by_document_name_and_filename(
 	]
 
 
+def test_find_similar_chunks_ignores_soft_deleted_documents(live_test_schema) -> None:
+	original = _prepared_document(
+		doc_id_int=1,
+		name="Original Guide",
+		filename="shared-guide.pdf",
+		chunk_id_start=10,
+		embedding_id_start=100,
+		basis_start=0,
+	)
+	replacement = _prepared_document(
+		doc_id_int=2,
+		name="Replacement Guide",
+		filename="shared-guide.pdf",
+		chunk_id_start=20,
+		embedding_id_start=200,
+		basis_start=10,
+	)
+	replace_rag_documents(
+		(original,),
+		((original.document.name, original.document.filename),),
+		TEST_TABLES,
+	)
+	replace_rag_documents(
+		(replacement,),
+		((replacement.document.name, replacement.document.filename),),
+		TEST_TABLES,
+	)
+
+	results = find_similar_chunks(
+		"query text",
+		2,
+		tables=TEST_TABLES,
+		embedder=_embedder_for_basis(1),
+	)
+
+	assert results
+	assert {result.document.name for result in results} == {"Replacement Guide"}
+	assert original.document.chunks[0].dc_id not in {
+		result.chunk.dc_id for result in results
+	}
+
+
 def test_get_neighbor_chunk_returns_adjacent_chunks(live_test_schema) -> None:
 	prepared = _prepared_document(
 		doc_id_int=1,
@@ -338,6 +381,42 @@ def test_get_neighbor_chunk_returns_adjacent_chunks(live_test_schema) -> None:
 
 	with pytest.raises(NeighborDirectionError):
 		get_neighbor_chunk(first_chunk.dc_id, "sideways", TEST_TABLES)
+
+
+def test_inactive_chunk_tools_return_no_runtime_source(live_test_schema) -> None:
+	original = _prepared_document(
+		doc_id_int=1,
+		name="Original Guide",
+		filename="shared-guide.pdf",
+		chunk_id_start=10,
+		embedding_id_start=100,
+		basis_start=0,
+	)
+	replacement = _prepared_document(
+		doc_id_int=2,
+		name="Replacement Guide",
+		filename="shared-guide.pdf",
+		chunk_id_start=20,
+		embedding_id_start=200,
+		basis_start=10,
+	)
+	replace_rag_documents(
+		(original,),
+		((original.document.name, original.document.filename),),
+		TEST_TABLES,
+	)
+	replace_rag_documents(
+		(replacement,),
+		((replacement.document.name, replacement.document.filename),),
+		TEST_TABLES,
+	)
+
+	old_chunk = original.document.chunks[0]
+	new_chunk = replacement.document.chunks[0]
+
+	assert get_neighbor_chunk(old_chunk.dc_id, "below", TEST_TABLES) is None
+	assert load_chunk_page_source(old_chunk.dc_id, TEST_TABLES) is None
+	assert load_chunk_page_source(new_chunk.dc_id, TEST_TABLES) is not None
 
 
 def test_get_neighbor_chunk_rejects_cross_document_neighbor(live_test_schema) -> None:

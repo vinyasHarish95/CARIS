@@ -23,10 +23,12 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 
 1. source agreement/coherence: are cited chunks consistent or contradictory across sources?
 	a. use a 0 - 100 "agreement" score as judged by the LLM; but we supply the rough range interpretations for stability
-2. uncertainty: an LLM-self-authored uncertainty/confidence score from 0 - 100, 100 = fully confident, 0 = absolutely no confidence
+2. confidence: an LLM-self-authored uncertainty/confidence score from 0 - 100, 100 = fully confident, 0 = absolutely no confidence
 	a. include a list of possible reasons for uncertainty, e.g. including but not limited to:
 		insufficient_user_context, insufficient_rag_grounding, conflicting_sources, unclear_user_request, etc., and other
 		accept a dict[str, float] where .values() adds to 1.0, i.e. each value is how much weight/contribution each reason above has
+	b. note 1: if the LLM falls back to a generic "ask your doctor", etc. message, this does not mean confidence should be 100 because the LLM confidently knew this was the right way to respond; instead, it should actually be closer to 0 than to 100, indicating that there was a lack of substantive RAG information to produce a response to the user beyond a generic fallback message
+	c. note 2: the note 1 above does not apply to intentionally redirecting users to other sources/resources when going into out-of-scope rabbit holes, e.g. smoking cessation; see "# System Prompt" in `design_docs/chat.md` for more context
 3. escalation flags:
 	a. `mental_escalation`: if the LLM believes user is having mental health issue(s) that should be flagged to admins/medical team
 	b. `medical_escalation`: if the LLM believes user has a non-normal/non-expected/etc. medical problem that requires attention

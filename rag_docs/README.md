@@ -5,3 +5,5 @@ This folder stores all CARIS RAG documents. The documents themselves are .pdf fi
 There are also two additional non-PDF files in this folder:
 1. This README.md
 2. `manifest.json`: **keep this file up to date** whenever you add/delete/rename/etc. the PDFs in this folder
+
+**Also: after making any updates to `rag_docs/`, bump `version.py`.**

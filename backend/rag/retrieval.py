@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import logging
 import time
-from typing import Literal
+from typing import Any, Literal
 
 from pgvector import Vector
 from psycopg import sql
@@ -81,20 +81,41 @@ def find_similar_chunks(
 	n_res: int,
 	tables: RagTableNames = DEFAULT_RAG_TABLES,
 	embedder: Embedder = embed_texts,
+	*,
+	document_name: str | None = None,
+	document_filename: str | None = None,
 ) -> list[RetrievedChunk]:
 	"""
 	Embed text, scan stored embeddings, and return the top unique chunks.
 
 	Each stored embedding is scored before deduplicating by source chunk. The best
 	matching embedding per chunk determines the returned score and matched text.
+	Optional document filters restrict the scored corpus before ranking.
 	"""
+	document_name = _normalize_document_filter(document_name, "document_name")
+	document_filename = _normalize_document_filter(
+		document_filename,
+		"document_filename",
+	)
 	started_at = time.perf_counter()
-	logger.info("Running RAG retrieval: query_chars=%s n_res=%s", len(text), n_res)
+	logger.info(
+		"Running RAG retrieval: query_chars=%s n_res=%s document_name=%s document_filename=%s",
+		len(text),
+		n_res,
+		document_name,
+		document_filename,
+	)
 	embed_started_at = time.perf_counter()
 	query_embedding = _embed_query(text, n_res, embedder)
 	embedding_duration_ms = _elapsed_ms(embed_started_at)
 	db_started_at = time.perf_counter()
-	query_result = _load_top_retrieved_chunks(query_embedding, n_res, tables)
+	query_result = _load_top_retrieved_chunks(
+		query_embedding,
+		n_res,
+		tables,
+		document_name=document_name,
+		document_filename=document_filename,
+	)
 	db_duration_ms = _elapsed_ms(db_started_at)
 	duration_ms = _elapsed_ms(started_at)
 	results = query_result.results
@@ -114,6 +135,8 @@ def find_similar_chunks(
 		{
 			"query": user_input_log_details(text),
 			"n_res": n_res,
+			"document_name": _optional_user_input_log_details(document_name),
+			"document_filename": _optional_user_input_log_details(document_filename),
 			"candidate_embedding_count": query_result.candidate_embedding_count,
 			"unique_chunk_count": query_result.unique_chunk_count,
 			"returned_count": len(results),
@@ -254,6 +277,18 @@ def get_neighbor_chunk(
 			return neighbor_chunk
 
 
+def _normalize_document_filter(value: str | None, field_name: str) -> str | None:
+	if value is None:
+		return None
+	if not isinstance(value, str) or not value.strip():
+		raise RetrievalInputError(f"{field_name} must be a non-empty string or None")
+	return value.strip()
+
+
+def _optional_user_input_log_details(value: str | None) -> dict[str, Any] | None:
+	return user_input_log_details(value) if value is not None else None
+
+
 def _embed_query(text: str, n_res: int, embedder: Embedder) -> tuple[float, ...]:
 	if not isinstance(text, str) or not text.strip():
 		raise RetrievalInputError("text must be a non-empty string")
@@ -269,8 +304,25 @@ def _load_top_retrieved_chunks(
 	query_embedding: tuple[float, ...],
 	n_res: int,
 	tables: RagTableNames,
+	*,
+	document_name: str | None,
+	document_filename: str | None,
 ) -> _RetrievalQueryResult:
 	tables.validate()
+	filter_clauses: list[sql.Composable] = []
+	params: list[Any] = [Vector(query_embedding)]
+	if document_name is not None:
+		filter_clauses.append(sql.SQL("d_filter.name = %s"))
+		params.append(document_name)
+	if document_filename is not None:
+		filter_clauses.append(sql.SQL("d_filter.filename = %s"))
+		params.append(document_filename)
+	where_clause = (
+		sql.SQL("WHERE ") + sql.SQL(" AND ").join(filter_clauses)
+		if filter_clauses
+		else sql.SQL("")
+	)
+	params.append(n_res)
 	with connect_rag() as conn:
 		with conn.transaction():
 			rows = conn.execute(
@@ -284,6 +336,9 @@ def _load_top_retrieved_chunks(
 							dce.embedded_text,
 							dce.embedding <=> %s AS distance
 						FROM {} dce
+						JOIN {} dc_filter ON dc_filter.dc_id = dce.source_dc_id
+						JOIN {} d_filter ON d_filter.doc_id = dc_filter.source_doc_id
+						{}
 					),
 					candidate_counts AS (
 						SELECT count(*) AS candidate_embedding_count
@@ -338,8 +393,11 @@ def _load_top_retrieved_chunks(
 					sql.Identifier(tables.document_chunk_embeddings),
 					sql.Identifier(tables.document_chunks),
 					sql.Identifier(tables.documents),
+					where_clause,
+					sql.Identifier(tables.document_chunks),
+					sql.Identifier(tables.documents),
 				),
-				(Vector(query_embedding), n_res),
+				params,
 			).fetchall()
 
 	results = [_row_to_retrieved_chunk(row) for row in rows]

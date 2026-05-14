@@ -185,6 +185,14 @@ def test_find_similar_chunks_validates_inputs_before_db_lookup() -> None:
 			tables=TEST_TABLES,
 			embedder=fail_embedder,
 		)
+	with pytest.raises(RetrievalInputError):
+		find_similar_chunks(
+			"query text",
+			1,
+			tables=TEST_TABLES,
+			embedder=fail_embedder,
+			document_filename="",
+		)
 
 
 def test_find_similar_chunks_deduplicates_by_best_chunk_embedding(live_test_schema) -> None:
@@ -226,6 +234,68 @@ def test_find_similar_chunks_deduplicates_by_best_chunk_embedding(live_test_sche
 	assert completion_results[0].chunk.dc_id == prepared.document.chunks[1].dc_id
 	assert completion_results[0].matched_embedding_type == "completion"
 	assert completion_results[0].matched_text == "Clinical Guide second chunk says"
+
+
+def test_find_similar_chunks_filters_by_document_name_and_filename(
+	live_test_schema,
+) -> None:
+	first_document = _prepared_document(
+		doc_id_int=1,
+		name="First Guide",
+		filename="first-guide.pdf",
+		chunk_id_start=10,
+		embedding_id_start=100,
+		basis_start=0,
+	)
+	second_document = _prepared_document(
+		doc_id_int=2,
+		name="Second Guide",
+		filename="second-guide.pdf",
+		chunk_id_start=20,
+		embedding_id_start=200,
+		basis_start=10,
+	)
+	replace_rag_documents(
+		(first_document, second_document),
+		(
+			(first_document.document.name, first_document.document.filename),
+			(second_document.document.name, second_document.document.filename),
+		),
+		TEST_TABLES,
+	)
+
+	filename_results = find_similar_chunks(
+		"query text",
+		2,
+		tables=TEST_TABLES,
+		embedder=_embedder_for_basis(11),
+		document_filename="second-guide.pdf",
+	)
+	name_results = find_similar_chunks(
+		"query text",
+		2,
+		tables=TEST_TABLES,
+		embedder=_embedder_for_basis(11),
+		document_name="Second Guide",
+	)
+	mismatched_results = find_similar_chunks(
+		"query text",
+		2,
+		tables=TEST_TABLES,
+		embedder=_embedder_for_basis(11),
+		document_name="Second Guide",
+		document_filename="first-guide.pdf",
+	)
+
+	assert [result.document.filename for result in filename_results] == [
+		"second-guide.pdf",
+		"second-guide.pdf",
+	]
+	assert [result.document.name for result in name_results] == [
+		"Second Guide",
+		"Second Guide",
+	]
+	assert mismatched_results == []
 
 
 def test_get_neighbor_chunk_returns_adjacent_chunks(live_test_schema) -> None:

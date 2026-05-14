@@ -198,6 +198,12 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "Be proactive with image inspection" in SYSTEM_PROMPT
 	assert "Do not tell the user that you cannot reliably describe an image" in SYSTEM_PROMPT
 	assert "inspect all relevant recent image IDs" in SYSTEM_PROMPT
+	assert "Be objective, use critical thinking" in SYSTEM_PROMPT
+	assert "social support" in SYSTEM_PROMPT
+	assert "whether the user is the patient" in SYSTEM_PROMPT
+	assert "documents span multiple sources and institutions" in SYSTEM_PROMPT
+	assert "hip-knee-replacement-guide-aug-2024.pdf" in SYSTEM_PROMPT
+	assert "document_filename" in SYSTEM_PROMPT
 	assert "output exactly one JSON object only" in SYSTEM_PROMPT
 	assert "Never combine a tool call with `response_to_user`" in SYSTEM_PROMPT
 	assert "An operational invariant" in SYSTEM_PROMPT
@@ -257,6 +263,8 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypat
 		"query",
 		"range_start",
 		"range_end",
+		"document_name",
+		"document_filename",
 		"chunk_id",
 		"direction",
 		"image_id",
@@ -289,6 +297,35 @@ def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> 
 	assert payload["results"][0]["document"]["name"] == "Patient Guide"
 	assert payload["results"][0]["has_above"] is True
 	assert "see_page_containing_chunk" in payload["results"][0]["available_tool_calls"]
+
+
+def test_dispatcher_passes_rag_query_document_filters() -> None:
+	seen = []
+
+	def filtered_query(query, n_res, document_name=None, document_filename=None):
+		seen.append((query, n_res, document_name, document_filename))
+		return [_retrieved_chunk()]
+
+	dispatcher = SimpleChatToolDispatcher(rag_query=filtered_query)
+
+	result = dispatcher.dispatch(
+		{
+			"type": "rag_query",
+			"query": "wound drainage",
+			"range_start": 0,
+			"range_end": 1,
+			"document_name": "Patient Guide",
+			"document_filename": "patient-guide.pdf",
+		}
+	)
+
+	payload = json.loads(result.model_content)
+
+	assert seen == [("wound drainage", 1, "Patient Guide", "patient-guide.pdf")]
+	assert payload["document_filter"] == {
+		"name": "Patient Guide",
+		"filename": "patient-guide.pdf",
+	}
 
 
 def test_dispatcher_maps_neighbor_direction_and_returns_neighbor_content() -> None:

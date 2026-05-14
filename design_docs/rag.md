@@ -319,10 +319,17 @@ class RetrievedChunk:
 	matched_text: str
 
 
-def find_similar_chunks(text: str, n_res: int) -> list[RetrievedChunk]:
+def find_similar_chunks(
+	text: str,
+	n_res: int,
+	document_name: str | None = None,
+	document_filename: str | None = None,
+) -> list[RetrievedChunk]:
 	"""
 	Embeds `text`, searches stored documents, deduplicates by source_dc_id,
 	and returns the top `n_res` unique chunks with citation metadata and scores.
+	When document filters are provided, only embeddings from matching documents
+	are scored and ranked.
 
 	Returns an empty list if and only if there are no stored document embeddings.
 	May raise Exceptions for embedding or database failures.
@@ -333,7 +340,8 @@ Validation:
 
 - `text.strip()` must be non-empty.
 - `n_res` must be between 1 and `MAX_RAG_RESULTS`.
-- The implementation must score *all* embeddings in the database (yes, all), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. Do this exact full scan in Postgres so only the top deduplicated chunk rows are transferred to application code.
+- Optional `document_name` and `document_filename` filters must be exact matches against `documents.name` and `documents.filename`; if both are provided, both must match. Empty string filters are invalid.
+- The implementation must score *all* embeddings in the selected corpus (all documents when no filter is provided, or all embeddings in the matching document set when filtered), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. Do this exact full scan in Postgres so only the top deduplicated chunk rows are transferred to application code.
 - Keep the exact scan narrow: score embedding rows first, deduplicate by chunk ID, then join to chunk/document metadata only for the winning chunk rows.
 - Each chunk must have exactly one direct embedding, and may have many QA and completion embeddings. Deduplication keeps the best-scoring embedding match per chunk before final sorting.
 - Log retrieval duration metrics, including embedding time and SQL time, to `rag_logs`.

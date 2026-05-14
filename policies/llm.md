@@ -36,13 +36,17 @@ change.
 `backend.llm` must set these on every generative call:
 
 - Responses API, not Chat Completions.
-- `temperature: 0.0`.
 - `store: false`.
 - `text.format.type: "json_schema"` with `strict: true` and a call-site schema
   name.
 - `text.verbosity: "medium"`.
 - Explicit call-site `max_output_tokens`; recommended values stay in
   `backend/llm.py`.
+
+For models that support `temperature`, `backend.llm` sets `temperature: 0.0`.
+Current GPT-5.4 models accept it only when `reasoning.effort` is `"none"`;
+with reasoning enabled (`"low"` or higher), the API rejects `temperature`, so
+CARIS omits it for those requests.
 
 Free-form text outputs are not allowed. If a caller needs prose, wrap it in a
 strict schema field and unwrap after validation.

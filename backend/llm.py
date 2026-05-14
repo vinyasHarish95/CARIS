@@ -3,7 +3,7 @@
 Every non-embedding call to the OpenAI API must go through
 `generate_structured_llm_response` so that policies in `policies/llm.md` -
 the two-tier model + reasoning-effort split, verbosity, structured-output
-schema, deterministic sampling, no server-side storage - apply uniformly. Embedding calls have
+schema, no server-side storage - apply uniformly. Embedding calls have
 their own canonical helper in `backend/rag/embeddings.py` (`embed_texts`);
 they are not in scope here because the Embeddings API has no notion of
 reasoning or verbosity.
@@ -43,6 +43,7 @@ from config import RAG_INGESTION_LLM_MODEL, USER_FACING_LLM_MODEL
 VERBOSITY: str = "medium"
 TEMPERATURE: float = 0.0
 STORE_OUTPUTS_SERVER_SIDE: bool = False
+GPT_5_4_MODEL_PREFIX: str = "gpt-5.4"
 
 # Recommended `max_output_tokens` per call site. Callers must pass an
 # explicit value; these are documented here as the single source of truth.
@@ -237,9 +238,10 @@ def generate_structured_llm_response(
 			"verbosity": VERBOSITY,
 		},
 		"max_output_tokens": max_output_tokens,
-		"temperature": TEMPERATURE,
 		"store": STORE_OUTPUTS_SERVER_SIDE,
 	}
+	if _supports_temperature(tier_config):
+		create_kwargs["temperature"] = TEMPERATURE
 	if tier_config.include_encrypted_reasoning:
 		create_kwargs["include"] = ["reasoning.encrypted_content"]
 	try:
@@ -327,6 +329,21 @@ def _api_error_body(exc: Exception) -> str:
 		if isinstance(text, str):
 			return text
 	return str(exc)
+
+
+def _supports_temperature(tier_config: _LLMTierConfig) -> bool:
+	"""Return whether the Responses request may include `temperature`.
+
+	The Responses API has a temperature parameter, but live GPT-5.4 calls reject
+	`temperature` when reasoning effort is enabled (`low` or higher). GPT-5.4
+	with effort `none` accepts it, which keeps RAG ingestion deterministic.
+	"""
+	if (
+		tier_config.model.startswith(GPT_5_4_MODEL_PREFIX)
+		and tier_config.reasoning_effort != "none"
+	):
+		return False
+	return True
 
 
 def _log_api_error_to_rag_logs(

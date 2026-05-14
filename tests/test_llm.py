@@ -235,6 +235,56 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 	)
 
 	assert calls[0].get("include") == ["reasoning.encrypted_content"]
+	assert "temperature" not in calls[0]
+
+
+def test_temperature_is_sent_for_non_5_4_models_that_support_it(monkeypatch) -> None:
+	response = _fake_response(output_text='{"type":"z"}')
+	calls = _install_fake_client(monkeypatch, response)
+	monkeypatch.setitem(
+		llm_module._TIER_CONFIGS,
+		"user_facing",
+		llm_module._LLMTierConfig(
+			model="gpt-4.1",
+			reasoning_effort="low",
+			include_encrypted_reasoning=False,
+		),
+	)
+
+	generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert calls[0]["temperature"] == 0.0
+
+
+def test_temperature_is_sent_for_gpt_5_4_when_reasoning_is_none(monkeypatch) -> None:
+	response = _fake_response(output_text='{"type":"z"}')
+	calls = _install_fake_client(monkeypatch, response)
+	monkeypatch.setitem(
+		llm_module._TIER_CONFIGS,
+		"user_facing",
+		llm_module._LLMTierConfig(
+			model="gpt-5.4-mini-2026-03-17",
+			reasoning_effort="none",
+			include_encrypted_reasoning=False,
+		),
+	)
+
+	generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
 	assert calls[0]["temperature"] == 0.0
 
 

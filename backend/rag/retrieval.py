@@ -282,7 +282,8 @@ def _normalize_document_filter(value: str | None, field_name: str) -> str | None
 		return None
 	if not isinstance(value, str) or not value.strip():
 		raise RetrievalInputError(f"{field_name} must be a non-empty string or None")
-	return value.strip()
+	value = value.strip()
+	return None if value.lower() == "null" else value
 
 
 def _optional_user_input_log_details(value: str | None) -> dict[str, Any] | None:

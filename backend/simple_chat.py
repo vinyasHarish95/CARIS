@@ -103,8 +103,8 @@ These documents span multiple sources and institutions. Specific instructions, p
 	"query": "<text>",
 	"range_start": "<int>",
 	"range_end": "<int>",
-	"document_name": "<optional exact document name or null>",
-	"document_filename": "<optional exact filename or null>"
+	"document_name": null,
+	"document_filename": null
 }
 ```
 
@@ -119,7 +119,7 @@ Note: you are not restricted to the three forms; they are illustrative/suggestiv
 
 Use your best judgment and situational context for the best RAG results.
 
-Use `document_name` and/or `document_filename` to restrict retrieval to a specific source only when that is appropriate. Prefer `document_filename` when you know the exact file. Use `null` or omit both fields for broad retrieval across all RAG documents. Do not filter prematurely when the user's institution/source context is unclear or when source differences may matter; search broadly first, then narrow to verify source-specific details.
+Use `document_name` and/or `document_filename` to restrict retrieval to a specific source only when that is appropriate. Prefer `document_filename` when you know the exact file. Use exact document names or filenames as JSON strings only when filtering, for example `"document_filename": "patient-guide.pdf"`. For broad retrieval across all RAG documents, use bare JSON `null` or omit both fields; do not use the string `"null"`. Do not filter prematurely when the user's institution/source context is unclear or when source differences may matter; search broadly first, then narrow to verify source-specific details.
 
 If this is the first RAG query call for a specific `"query"` text, you can do:
 
@@ -1846,7 +1846,11 @@ def _optional_tool_log_details(value: Any) -> dict[str, Any] | None:
 		return None
 	if isinstance(value, str):
 		value = value.strip()
-		return user_input_log_details(value) if value else None
+		return (
+			user_input_log_details(value)
+			if value and value.lower() != "null"
+			else None
+		)
 	return {"mode": "invalid", "type": type(value).__name__}
 
 
@@ -2024,7 +2028,9 @@ def _optional_str(data: Mapping[str, Any], key: str) -> str | None:
 	if not isinstance(value, str):
 		raise SimpleChatToolInputError(f"{key} must be a string or null")
 	value = value.strip()
-	return value or None
+	if not value or value.lower() == "null":
+		return None
+	return value
 
 
 def _validate_chat_id(chat_id: str) -> None:

@@ -204,6 +204,8 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "documents span multiple sources and institutions" in SYSTEM_PROMPT
 	assert "hip-knee-replacement-guide-aug-2024.pdf" in SYSTEM_PROMPT
 	assert "document_filename" in SYSTEM_PROMPT
+	assert "bare JSON `null`" in SYSTEM_PROMPT
+	assert 'do not use the string `"null"`' in SYSTEM_PROMPT
 	assert "output exactly one JSON object only" in SYSTEM_PROMPT
 	assert "Never combine a tool call with `response_to_user`" in SYSTEM_PROMPT
 	assert "An operational invariant" in SYSTEM_PROMPT
@@ -326,6 +328,32 @@ def test_dispatcher_passes_rag_query_document_filters() -> None:
 		"name": "Patient Guide",
 		"filename": "patient-guide.pdf",
 	}
+
+
+def test_dispatcher_treats_string_null_document_filters_as_unfiltered() -> None:
+	seen = []
+
+	def broad_query(query, n_res):
+		seen.append((query, n_res))
+		return [_retrieved_chunk()]
+
+	dispatcher = SimpleChatToolDispatcher(rag_query=broad_query)
+
+	result = dispatcher.dispatch(
+		{
+			"type": "rag_query",
+			"query": "anesthesia",
+			"range_start": 0,
+			"range_end": 1,
+			"document_name": "null",
+			"document_filename": " null ",
+		}
+	)
+
+	payload = json.loads(result.model_content)
+
+	assert seen == [("anesthesia", 1)]
+	assert payload["document_filter"] == {"name": None, "filename": None}
 
 
 def test_dispatcher_maps_neighbor_direction_and_returns_neighbor_content() -> None:

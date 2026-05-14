@@ -257,7 +257,7 @@ def sanity_check_rag_database(
 	)
 	return result
 
-
+# this is probably unnecessary but considering it's only a few lines, might as well include
 def _register_pillow_heif() -> None:
 	"""Make PIL able to decode HEIF/HEIC streams embedded in PDFs.
 

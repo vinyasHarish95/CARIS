@@ -143,3 +143,42 @@ The tier config skips the `include` parameter accordingly.
 These rules are non-negotiable. Like the other policy docs in this folder,
 they exist to keep the codebase consistent under independent agent edits.
 Any exception must be approved in a design document before implementation.
+
+---
+
+## Sources
+
+OpenAI documentation backing the rules above (verified against the live docs
+when this policy was last updated):
+
+- **Reasoning models, effort levels, encrypted reasoning round-trip**:
+  <https://developers.openai.com/api/docs/guides/reasoning>
+- **Better performance from reasoning models using the Responses API** (cookbook
+  with concrete code for `include=["reasoning.encrypted_content"]` and the
+  `context += response.output` pattern):
+  <https://developers.openai.com/cookbook/examples/responses_api/reasoning_items>
+- **Migrate to the Responses API** (default values for `store`, conversation
+  state semantics):
+  <https://developers.openai.com/api/docs/guides/migrate-to-responses>
+- **Structured model outputs** (`text.format.type == "json_schema"`,
+  `strict: true`):
+  <https://developers.openai.com/api/docs/guides/structured-outputs>
+- **Latest model guide** (`text.verbosity` defaults, GPT-5.5 specifics):
+  <https://developers.openai.com/api/docs/guides/latest-model>
+- **Prompt guidance** (`phase: "commentary"` vs `"final_answer"`, preservation
+  requirement on follow-up requests):
+  <https://developers.openai.com/api/docs/guides/prompt-guidance>
+- **GPT-5.4 model reference** (snapshots, supported `reasoning.effort` values):
+  <https://developers.openai.com/api/docs/models/gpt-5.4>
+- **GPT-5.4 nano model reference**:
+  <https://developers.openai.com/api/docs/models/gpt-5.4-nano>
+- **Responses API reference** (full parameter list, including `include`):
+  <https://developers.openai.com/api/reference/resources/responses/methods/create>
+- **OpenAI Python SDK** (the installed `openai==2.36.0` exposes
+  `ResponseOutputMessage.phase`, `ResponseReasoningItem.encrypted_content`,
+  and the `reasoning.encrypted_content` value on `ResponseIncludable`):
+  <https://github.com/openai/openai-python>
+- **`how to use reasoning.encrypted_content with store=False` community
+  thread** (concrete error messages observed when fields are missing or
+  malformed on input reasoning items):
+  <https://community.openai.com/t/how-to-use-reasoning-encrypted-content-with-store-false-stateless/1286934>

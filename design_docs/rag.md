@@ -340,3 +340,25 @@ def get_neighbor_chunk(dc_id: str, direction: Literal["above", "below"]) -> Docu
 ```
 
 If a stored neighbor ID points to a chunk with a different `source_doc_id`, treat that as database corruption and raise.
+
+---
+
+## Sources
+
+- **OpenAI embeddings guide** (semantics, cosine similarity, batching):
+  <https://platform.openai.com/docs/guides/embeddings>
+- **`text-embedding-3-large` model reference** (3072-dim output, 8192-token
+  input window): <https://platform.openai.com/docs/models/text-embedding-3-large>
+- **pgvector** (PostgreSQL extension, `vector` column type, `<=>` cosine
+  distance operator, indexing options):
+  <https://github.com/pgvector/pgvector>
+- **pgvector-python** (the Python bindings used in
+  `backend/rag/retrieval.py` and `backend/rag/db.py`):
+  <https://github.com/pgvector/pgvector-python>
+- **pdfminer.six** (text extraction layer used by `backend/rag/pdf_helper.py`):
+  <https://pdfminersix.readthedocs.io/>
+- **pypdfium2** (page rendering and image extraction used by
+  `backend/rag/pdf_assets.py`):
+  <https://pypdfium2.readthedocs.io/>
+- **pypdf** (the in-PDF image-extraction primary path; PDFium is the
+  fallback): <https://pypdf.readthedocs.io/>

@@ -1,7 +1,6 @@
 """Process-wide OpenAI client singleton.
 
-This is a connection/keep-alive primitive, not a derived data cache; see
-`policies/cache.md`. The OpenAI SDK `Client` is thread-safe and its underlying
+The OpenAI SDK `Client` is thread-safe and its underlying
 `httpx.Client` reuses HTTPS keep-alive sockets to `api.openai.com`. A single
 shared instance therefore avoids paying the TLS handshake on every embedding
 or chat completion call.

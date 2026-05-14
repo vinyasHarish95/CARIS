@@ -183,7 +183,7 @@ def parse_strict_json_output(
 				f"{context} contains multiple distinct JSON objects"
 			)
 	if len(objects) > 1:
-		logger.info(
+		logger.warning(
 			"%s contained %s duplicate JSON objects; using the first",
 			context,
 			len(objects),
@@ -364,7 +364,7 @@ def _dump_output_items(response: Any) -> list[dict[str, Any]]:
 	for item in raw_items:
 		dump = getattr(item, "model_dump", None)
 		if callable(dump):
-			dumped.append(dump(exclude_none=True))
+			dumped.append(dump(exclude_none=True)) # type: ignore
 		elif isinstance(item, Mapping):
 			dumped.append(dict(item))
 	return dumped

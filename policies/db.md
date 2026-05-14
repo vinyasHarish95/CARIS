@@ -21,3 +21,22 @@ Foreign Keys (FKs) must always be present when applicable; never drop because of
 # Rule 5: Ensure Proper CASCADE
 
 Beyond explicitly/contextually approved tables, e.g. for logging, dropping a row from a table should drop all relevant rows from other tables. No table should ever grow unbounded/unaccounted for/forgotten to be cleaned up, unless obviously appropriate otherwise, like for logging.
+
+---
+
+## Sources
+
+- **PostgreSQL transaction isolation** (SERIALIZABLE semantics, SSI, expected
+  `serialization_failure` errors): <https://www.postgresql.org/docs/current/transaction-iso.html>
+- **PostgreSQL `SET TRANSACTION`** (isolation level syntax / scope):
+  <https://www.postgresql.org/docs/current/sql-set-transaction.html>
+- **psycopg 3 connection pools** (the `psycopg_pool.ConnectionPool` we use in
+  `backend/rag/db.py`, including `configure` callback, `min_size` / `max_size`,
+  and the "return connection to pool immediately after each discrete unit of
+  work" guidance): <https://www.psycopg.org/psycopg3/docs/advanced/pool.html>
+- **psycopg 3 transactions** (`with conn.transaction():` semantics and
+  nesting): <https://www.psycopg.org/psycopg3/docs/basic/transactions.html>
+- **pgvector / pgvector-python** (PostgreSQL extension and `register_vector`
+  per-connection setup that the pool's `configure` callback runs):
+  <https://github.com/pgvector/pgvector> and
+  <https://github.com/pgvector/pgvector-python>

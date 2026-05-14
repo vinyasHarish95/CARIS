@@ -2,11 +2,7 @@
 
 The module exposes `connect_rag()` as a context manager that hands out
 connections from a process-wide `psycopg_pool.ConnectionPool`. Reusing pooled
-connections avoids paying TCP+TLS+auth handshakes on every query (each one
-costs ~50-200 ms against a managed Postgres). This is connection lifecycle
-infrastructure, not a data cache, so it does not require a `policies/cache.md`
-exception (see `policies/concurrency.md`, which already pushes us toward
-1-process-many-threads).
+connections avoids paying TCP+TLS+auth handshakes on every query.
 """
 
 from __future__ import annotations
@@ -32,10 +28,6 @@ from constants import N_EMBD
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _POOL_LOCK = threading.Lock()
 _POOL: ConnectionPool | None = None
-# Sized for a 256 MiB Render instance: a small floor so we always have a
-# warm connection ready, and a hard ceiling so a request spike can't blow
-# memory (each pooled connection costs ~5-10 MiB RSS plus Postgres-side
-# resources). Tune in lockstep with `DEFAULT_WAITRESS_THREADS` if changed.
 _POOL_MIN_SIZE: int = 2
 _POOL_MAX_SIZE: int = 8
 logger = logging.getLogger(__name__)
@@ -124,10 +116,6 @@ def _close_rag_pool() -> None:
 @contextmanager
 def connect_rag() -> Iterator[Connection]:
 	"""Yield a pooled RAG Postgres connection.
-
-	Usage matches the previous `with connect_rag() as conn:` pattern. The
-	connection is returned to the pool on exit; callers still open their own
-	`with conn.transaction():` block, per `policies/db.md`.
 	"""
 	pool = get_rag_pool()
 	with pool.connection() as conn:

@@ -177,7 +177,7 @@ def ingest_rag_documents(
 				"rag_docs_dir": str(rag_docs_dir),
 				"exception_type": type(exc).__name__,
 				"exception_message": str(exc),
-				"traceback": traceback.format_exc(limit=20),
+				"traceback": traceback.format_exc(),
 			},
 			tables=tables,
 			source=__name__,

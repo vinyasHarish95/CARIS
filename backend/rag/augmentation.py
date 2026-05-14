@@ -1,8 +1,10 @@
-"""LLM-generated retrieval augmentation for RAG chunks."""
+"""
+LLM-generated retrieval augmentation for RAG chunks.
+
+Idea: expand data chunks into different forms (Q&A, completion/generation) to expand coverage and RAG effectiveness.
+"""
 
 from __future__ import annotations
-
-from collections.abc import Sequence
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -71,14 +73,14 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 		tier="rag_ingestion",
 		instructions=(
 			"You generate retrieval augmentation text for a medical RAG system. "
-			"Use only the provided chunk. Do not invent facts. "
-			"Generate questions as questions ending in '?'. "
+			"Use only the provided chunk content. Do not invent facts. "
+			"The goal is to expand the chunk content into different forms, phrasing, etc. for better RAG coverage and effectiveness. "
+			"Generate questions as questions ending in '?' that could be answered using the chunk's content or be reasonably related. "
 			"Generate completion statements as non-question sentence fragments or "
-			"statements that the chunk can complete. "
-			f"Return fewer than {MAX_AUGMENTED_TEXTS_PER_TYPE} items per list if "
-			"the chunk does not support more. "
+			"statements that info from the chunk could be used to complete. "
+			f"Return at most {MAX_AUGMENTED_TEXTS_PER_TYPE} items per list. "
 			"Return zero items only when the chunk is genuinely non-substantive, and "
-			"set non_substantive accordingly."
+			"set non_substantive accordingly (e.g. an empty/whitespace-only chunk due to PDF ingestion quirks, etc.)."
 		),
 		input=f"Chunk:\n{chunk_content.strip()}",
 		schema=_AUGMENTATION_SCHEMA,
@@ -98,7 +100,7 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 def parse_chunk_augmentation_json(raw_json: str) -> ChunkAugmentations:
 	# Same robust parser used by SimpleChat (`backend.llm.parse_strict_json_output`):
 	# strips any stray triple-backtick fences and collapses byte-identical duplicate
-	# objects in case a small model concatenates them in `output_text`. Even though
+	# objects in case a small model concatenates them in `output_text` (an odd observed behavior in early test). Even though
 	# the `rag_ingestion` tier runs single-shot at `effort="none"` (where this is
 	# unlikely), sharing the parser keeps both call sites uniform.
 	try:
@@ -129,17 +131,17 @@ def validate_chunk_augmentations(raw_data: Any) -> ChunkAugmentations:
 			"RAG augmentation generated more questions than expected: count=%s expected_max=%s",
 			len(questions),
 			MAX_AUGMENTED_TEXTS_PER_TYPE,
-		)
+		) # not a big problem, just warn and accept
 	if len(completions) > MAX_AUGMENTED_TEXTS_PER_TYPE:
 		logger.warning(
 			"RAG augmentation generated more completions than expected: count=%s expected_max=%s",
 			len(completions),
 			MAX_AUGMENTED_TEXTS_PER_TYPE,
-		)
+		) # not a big problem, just warn and accept
 	if not questions and not completions and not non_substantive:
 		raise AugmentationValidationError(
 			"Zero augmentations are allowed only for non-substantive chunks"
-		)
+		) # possibly some pathological error, hence non_substantive helps differentiate this
 
 	question_without_question_mark_count = sum(
 		1
@@ -150,7 +152,10 @@ def validate_chunk_augmentations(raw_data: Any) -> ChunkAugmentations:
 		logger.warning(
 			"RAG augmentation generated questions without trailing question marks: count=%s",
 			question_without_question_mark_count,
-		)
+		) # not a big problem, just warn and accept
+	if question_without_question_mark_count > 10:
+		raise AugmentationValidationError("suspiciously high question_without_question_mark_count")
+
 	completion_question_count = sum(
 		1
 		for completion in completions
@@ -160,7 +165,9 @@ def validate_chunk_augmentations(raw_data: Any) -> ChunkAugmentations:
 		logger.warning(
 			"RAG augmentation generated completions that look like questions: count=%s",
 			completion_question_count,
-		)
+		) # not a big problem, just warn and accept
+	if completion_question_count > 10:
+		raise AugmentationValidationError("suspiciously high completion_question_count")
 
 	return ChunkAugmentations(
 		questions=questions,
@@ -199,7 +206,7 @@ def build_augmented_embedding_drafts(
 			source_dc_id=chunk.dc_id,
 			embedded_text=text,
 			embedding=embedding,
-			typ=typ,
+			typ=typ, # type: ignore # Literal
 		)
 		for (typ, text), embedding in zip(typed_texts, embeddings, strict=True)
 	)
@@ -233,5 +240,3 @@ def _validate_text_list(raw_value: Any, field_name: str) -> tuple[str, ...]:
 			seen.add(item)
 			values.append(item)
 	return tuple(values)
-
-

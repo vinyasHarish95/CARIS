@@ -406,7 +406,7 @@ def _row_to_chunk(row) -> RetrievedDocumentChunk:
 
 def _coerce_embedding(embedding: Sequence[float]) -> tuple[float, ...]:
 	if hasattr(embedding, "to_list"):
-		embedding = embedding.to_list()
+		embedding = embedding.to_list() # type: ignore
 	coerced = tuple(float(value) for value in embedding)
 	if len(coerced) != N_EMBD:
 		raise RetrievalError(f"Expected embedding dimension {N_EMBD}, got {len(coerced)}")

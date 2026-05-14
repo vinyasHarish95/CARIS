@@ -2,8 +2,7 @@
 
 `try_write_rag_log` enqueues rows to a bounded in-memory queue, drained by a
 background daemon worker that inserts them through the pooled connection (see
-`backend/rag/db.py`). This keeps log writes off the SimpleChat critical path,
-which previously paid one TCP+TLS+auth handshake per `rag_logs` row.
+`backend/rag/db.py`). This keeps log writes off the critical path.
 
 This is a deferred-write queue for an append-only logging table, not a derived
 data cache: the source of truth is `rag_logs` itself. Bounded queue size +
@@ -135,7 +134,7 @@ def try_write_rag_log(
 
 	Returns the new `rl_id` if successfully enqueued, `None` if validation
 	failed or the queue is full. Validation errors are swallowed (logged) so
-	that the SimpleChat critical path is never broken by observability.
+	that the critical path is never broken by observability.
 	"""
 	try:
 		tables.validate()

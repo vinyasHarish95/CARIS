@@ -26,8 +26,7 @@ _IMAGE_ID_RE = re.compile(r"^(?:pdfpage_[0-9a-f]{64}|pdfimg_[0-9a-f]{64}_[0-9]+)
 # different documents can be rendered in parallel. We keep one lock per source
 # path so a chat turn touching two PDFs can saturate CPU instead of serializing
 # on a single global lock. The dict itself is small (one entry per RAG PDF) and
-# guarded by `_PDFIUM_LOCK_GUARD`; this is a synchronization primitive, not a
-# data cache (see `policies/cache.md` and `policies/concurrency.md`).
+# guarded by `_PDFIUM_LOCK_GUARD`
 _PDFIUM_LOCK_GUARD = threading.Lock()
 _PDFIUM_LOCKS: dict[str, threading.Lock] = {}
 logger = logging.getLogger(__name__)
@@ -341,12 +340,8 @@ def _extract_images_with_pypdf(source: PdfChunkPageSource) -> tuple[PdfImageAsse
 
 
 def _extract_images_with_pdfium(source: PdfChunkPageSource) -> tuple[PdfImageAsset, ...]:
-	try:
-		import pypdfium2 as pdfium
-		import pypdfium2.raw as pdfium_c
-	except ImportError:
-		logger.warning("pypdfium2 is not installed; skipping PDFium image extraction")
-		return ()
+	import pypdfium2 as pdfium
+	import pypdfium2.raw as pdfium_c
 
 	images: list[PdfImageAsset] = []
 	with _pdfium_lock_for(source.source_path):
@@ -357,6 +352,7 @@ def _extract_images_with_pdfium(source: PdfChunkPageSource) -> tuple[PdfImageAss
 				image_objects = page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE])
 				for idx, image_object in enumerate(image_objects):
 					try:
+						assert isinstance(image_object, pdfium.PdfImage)
 						bitmap = image_object.get_bitmap(render=True)
 						try:
 							png_bytes, width, height = _bitmap_to_png(bitmap)
@@ -396,10 +392,7 @@ def _render_pdf_page_to_png(
 ) -> tuple[bytes, int, int]:
 	if scale <= 0:
 		raise PdfPageRenderError("scale must be positive")
-	try:
-		import pypdfium2 as pdfium
-	except ImportError as exc:
-		raise PdfPageRenderError("pypdfium2 is required to render PDF pages") from exc
+	import pypdfium2 as pdfium
 
 	with _pdfium_lock_for(source_path):
 		pdf = pdfium.PdfDocument(str(source_path))
@@ -407,7 +400,7 @@ def _render_pdf_page_to_png(
 			page = pdf[page_number - 1]
 			try:
 				bitmap = page.render(
-					scale=scale,
+					scale=int(scale),
 					rev_byteorder=True,
 					maybe_alpha=True,
 					fill_color=(255, 255, 255, 255),

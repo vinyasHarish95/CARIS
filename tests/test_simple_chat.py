@@ -201,7 +201,15 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "Be objective, use critical thinking" in SYSTEM_PROMPT
 	assert "social support" in SYSTEM_PROMPT
 	assert "whether the user is the patient" in SYSTEM_PROMPT
+	assert "surgery tomorrow" in SYSTEM_PROMPT
+	assert "Do not be annoying" in SYSTEM_PROMPT
+	assert "CARIS is a fast helper" in SYSTEM_PROMPT
+	assert "smoking-cessation specialist" in SYSTEM_PROMPT
+	assert "rabbit hole" in SYSTEM_PROMPT
 	assert "documents span multiple sources and institutions" in SYSTEM_PROMPT
+	assert "If sources conflict" in SYSTEM_PROMPT
+	assert "canonical physical PDF page numbers" in SYSTEM_PROMPT
+	assert "Do not trust page numbers printed inside extracted page text" in SYSTEM_PROMPT
 	assert "hip-knee-replacement-guide-aug-2024.pdf" in SYSTEM_PROMPT
 	assert "document_filename" in SYSTEM_PROMPT
 	assert "bare JSON `null`" in SYSTEM_PROMPT
@@ -297,6 +305,8 @@ def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> 
 	assert payload["results"][0]["chunk_id"] == "a" * 64
 	assert payload["results"][0]["citation"] == "$cite{" + "a" * 64 + "}"
 	assert payload["results"][0]["document"]["name"] == "Patient Guide"
+	assert payload["results"][0]["page_start"] == 5
+	assert payload["results"][0]["page_end"] == 5
 	assert payload["results"][0]["has_above"] is True
 	assert "see_page_containing_chunk" in payload["results"][0]["available_tool_calls"]
 
@@ -393,6 +403,10 @@ def test_dispatcher_attaches_rendered_page_image_for_model() -> None:
 	assert result.model_content[0]["type"] == "input_text"
 	assert result.model_content[1]["type"] == "input_image"
 	assert result.model_content[1]["image_url"].startswith("data:image/png;base64,")
+	payload = json.loads(result.model_content[0]["text"])
+	assert payload["page"]["page_number"] == 5
+	assert payload["page"]["page_start"] == 5
+	assert payload["page"]["page_end"] == 5
 
 
 def test_dispatcher_returns_image_ids_and_view_image_payloads() -> None:

@@ -18,6 +18,8 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 	b. furthermore, what were the used similarity scores, source document attribution, etc.?
 	c. these stats will probably be a list of (possibly nested) dicts
 4. evidence density: number of citations per 100 words
+5. assumptions: a list of assumptions that were used in generating this response, if any
+6. open questions: any questions whose answer could materially change the response, if any
 
 ## Internal monitoring
 
@@ -34,3 +36,13 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 	b. `medical_escalation`: if the LLM believes user has a non-normal/non-expected/etc. medical problem that requires attention
 	c. `other_escalation`: a wildcard/other category
 	d. value is { "confidence": 0 - 100, "reason": "string" }
+
+# Database tables/schemas
+
+WIP...
+
+# Downstream analysis
+
+Using the above collected info, what can we do?
+
+WIP...

@@ -13,23 +13,33 @@ import sys
 if __package__ in {None, ""}:
 	sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, render_template, request, url_for
 from psycopg import sql
 from waitress import serve
 
+from backend.auth import current_user, login_required, register_auth_routes
+from backend.observability import write_chat_turn_observation
 from backend.rag import (
 	DEFAULT_RAG_DOCS_DIR,
+	DEFAULT_OBSERVABILITY_TABLES,
 	DEFAULT_RAG_TABLES,
 	EXTRACTOR_SLUG,
+	ObservabilityTableNames,
 	RagIngestionResult,
 	RagTableNames,
 	connect_rag,
 	hash_bytes,
+	initialize_observability_schema,
 	ingest_rag_documents,
 	load_manifest,
+	new_rag_id,
 	try_write_rag_log,
 )
-from backend.simple_chat import SimpleChatService, register_simple_chat_routes
+from backend.simple_chat import (
+	SimpleChatService,
+	SimpleChatToolDispatcher,
+	register_simple_chat_routes,
+)
 from config import EMBEDDING_MODEL_SLUG
 
 
@@ -161,6 +171,9 @@ def load_server_settings() -> ServerSettings:
 def create_app(
 	rag_ingestion_result: RagIngestionResult | None = None,
 	simple_chat_service: SimpleChatService | None = None,
+	auth_enabled: bool = True,
+	observability_tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+	rag_tables: RagTableNames = DEFAULT_RAG_TABLES,
 ) -> Flask:
 	app = Flask(
 		__name__,
@@ -168,7 +181,17 @@ def create_app(
 	)
 	app.secret_key = secrets.token_hex(32)
 	app.config["RAG_INGESTION_RESULT"] = rag_ingestion_result
-	app.config["SIMPLE_CHAT_SERVICE"] = simple_chat_service or SimpleChatService()
+	app.config["CARIS_AUTH_ENABLED"] = auth_enabled
+	app.config["CARIS_OBSERVABILITY_TABLES"] = observability_tables
+	app.config["RAG_TABLES"] = rag_tables
+	app.config["SIMPLE_CHAT_SERVICE"] = simple_chat_service or SimpleChatService(
+		dispatcher=SimpleChatToolDispatcher(tables=rag_tables),
+		observation_writer=lambda observation: write_chat_turn_observation(
+			observation,
+			tables=observability_tables,
+			rag_tables=rag_tables,
+		),
+	)
 
 	@app.after_request
 	def add_no_cache_headers(response):
@@ -181,19 +204,39 @@ def create_app(
 	def healthz():
 		return jsonify({"status": "ok"})
 
+	@app.get("/")
+	@login_required
+	def index():
+		return render_template(
+			"index.html",
+			user=current_user(),
+			rag_ingestion_result=app.config["RAG_INGESTION_RESULT"],
+			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
+		)
+
 	@app.get("/rag/status")
 	def rag_status():
 		result = app.config["RAG_INGESTION_RESULT"]
-		return jsonify(
-			{
-				"status": "ok" if result is not None else "not_initialized",
-				"ingestion": asdict(result) if result is not None else None,
-			}
-		)
+		payload = {
+			"status": "ok" if result is not None else "not_initialized",
+			"ingestion": asdict(result) if result is not None else None,
+		}
+		if _prefers_html():
+			return render_template("rag_status.html", status_payload=payload)
+		return jsonify(payload)
 
+	register_auth_routes(app, observability_tables)
 	register_simple_chat_routes(app, app.config["SIMPLE_CHAT_SERVICE"])
 
 	return app
+
+
+def _prefers_html() -> bool:
+	accept = request.accept_mimetypes
+	return (
+		accept.accept_html
+		and accept["text/html"] >= accept["application/json"]
+	)
 
 
 def run_rag_setup() -> RagIngestionResult:
@@ -201,6 +244,7 @@ def run_rag_setup() -> RagIngestionResult:
 	import _env  # noqa: F401
 
 	result = ingest_rag_documents()
+	initialize_observability_schema()
 	logger.info(
 		"Finished RAG setup: configured=%s reused=%s prepared=%s",
 		result.configured_count,

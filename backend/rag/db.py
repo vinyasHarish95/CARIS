@@ -63,6 +63,43 @@ DEFAULT_RAG_TABLES = RagTableNames()
 
 
 @dataclass(frozen=True)
+class ObservabilityTableNames:
+	users: str = "users"
+	chat_turn_observations: str = "chat_turn_observations"
+	chat_tool_call_observations: str = "chat_tool_call_observations"
+	chat_rag_retrieval_observations: str = "chat_rag_retrieval_observations"
+	chat_rag_retrieval_chunks: str = "chat_rag_retrieval_chunks"
+	chat_turn_citations: str = "chat_turn_citations"
+	chat_response_claims: str = "chat_response_claims"
+	chat_response_claim_citations: str = "chat_response_claim_citations"
+	chat_turn_notes: str = "chat_turn_notes"
+	chat_turn_evaluations: str = "chat_turn_evaluations"
+	chat_turn_escalations: str = "chat_turn_escalations"
+
+	def validate(self) -> None:
+		for table_name in (
+			self.users,
+			self.chat_turn_observations,
+			self.chat_tool_call_observations,
+			self.chat_rag_retrieval_observations,
+			self.chat_rag_retrieval_chunks,
+			self.chat_turn_citations,
+			self.chat_response_claims,
+			self.chat_response_claim_citations,
+			self.chat_turn_notes,
+			self.chat_turn_evaluations,
+			self.chat_turn_escalations,
+		):
+			if not _IDENTIFIER_RE.fullmatch(table_name):
+				raise InvalidTableNameError(
+					f"Invalid observability table name: {table_name}"
+				)
+
+
+DEFAULT_OBSERVABILITY_TABLES = ObservabilityTableNames()
+
+
+@dataclass(frozen=True)
 class _SoftDeletedDocument:
 	doc_id: str
 	name: str
@@ -151,6 +188,39 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 			for index_sql in _create_rag_index_sql(tables):
 				conn.execute(index_sql)
 	logger.info("Initialized RAG schema")
+
+
+def initialize_observability_schema(
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+	rag_tables: RagTableNames = DEFAULT_RAG_TABLES,
+) -> None:
+	tables.validate()
+	rag_tables.validate()
+	initialize_rag_schema(rag_tables)
+	logger.info(
+		"Initializing observability schema: users=%s turns=%s tool_calls=%s",
+		tables.users,
+		tables.chat_turn_observations,
+		tables.chat_tool_call_observations,
+	)
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(_create_users_table_sql(tables))
+			conn.execute(_create_chat_turn_observations_table_sql(tables))
+			conn.execute(_create_chat_tool_call_observations_table_sql(tables))
+			conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
+			conn.execute(
+				_create_chat_rag_retrieval_chunks_table_sql(tables, rag_tables)
+			)
+			conn.execute(_create_chat_turn_citations_table_sql(tables, rag_tables))
+			conn.execute(_create_chat_response_claims_table_sql(tables))
+			conn.execute(_create_chat_response_claim_citations_table_sql(tables))
+			conn.execute(_create_chat_turn_notes_table_sql(tables))
+			conn.execute(_create_chat_turn_evaluations_table_sql(tables))
+			conn.execute(_create_chat_turn_escalations_table_sql(tables))
+			for index_sql in _create_observability_index_sql(tables):
+				conn.execute(index_sql)
+	logger.info("Initialized observability schema")
 
 
 def replace_rag_documents(
@@ -332,6 +402,38 @@ def drop_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 			)
 
 
+def drop_observability_schema(
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> None:
+	tables.validate()
+	logger.debug(
+		"Dropping observability schema if it exists: users=%s turns=%s tool_calls=%s",
+		tables.users,
+		tables.chat_turn_observations,
+		tables.chat_tool_call_observations,
+	)
+	with connect_rag() as conn:
+		with conn.transaction():
+			for table_name in (
+				tables.chat_response_claim_citations,
+				tables.chat_turn_escalations,
+				tables.chat_turn_evaluations,
+				tables.chat_turn_notes,
+				tables.chat_response_claims,
+				tables.chat_turn_citations,
+				tables.chat_rag_retrieval_chunks,
+				tables.chat_rag_retrieval_observations,
+				tables.chat_tool_call_observations,
+				tables.chat_turn_observations,
+				tables.users,
+			):
+				conn.execute(
+					sql.SQL("DROP TABLE IF EXISTS {}").format(
+						sql.Identifier(table_name)
+					)
+				)
+
+
 def rag_schema_exists(tables: RagTableNames = DEFAULT_RAG_TABLES) -> bool:
 	tables.validate()
 	with connect_rag() as conn:
@@ -350,6 +452,34 @@ def rag_schema_exists(tables: RagTableNames = DEFAULT_RAG_TABLES) -> bool:
 			if rows is None:
 				return False
 			return all(row is not None for row in rows)
+
+
+def observability_schema_exists(
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> bool:
+	tables.validate()
+	table_names = (
+		tables.users,
+		tables.chat_turn_observations,
+		tables.chat_tool_call_observations,
+		tables.chat_rag_retrieval_observations,
+		tables.chat_rag_retrieval_chunks,
+		tables.chat_turn_citations,
+		tables.chat_response_claims,
+		tables.chat_response_claim_citations,
+		tables.chat_turn_notes,
+		tables.chat_turn_evaluations,
+		tables.chat_turn_escalations,
+	)
+	with connect_rag() as conn:
+		with conn.transaction():
+			rows = conn.execute(
+				"SELECT to_regclass(name) FROM unnest(%s::text[]) AS names(name)",
+				(list(table_names),),
+			).fetchall()
+			return len(rows) == len(table_names) and all(
+				row[0] is not None for row in rows
+			)
 
 
 def vector_extension_exists() -> bool:
@@ -386,9 +516,7 @@ def _prune_unconfigured_documents(
 			FROM {}
 			WHERE deleted_at IS NULL
 			"""
-		).format(
-			sql.Identifier(tables.documents)
-		)
+		).format(sql.Identifier(tables.documents))
 	).fetchall()
 	soft_deleted_documents: list[_SoftDeletedDocument] = []
 	for doc_id, name, filename in rows:
@@ -504,6 +632,364 @@ def _log_soft_deleted_documents(
 		logger.exception("Failed to write RAG document soft-delete log")
 
 
+def _create_users_table_sql(tables: ObservabilityTableNames) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			user_id char(64) PRIMARY KEY,
+			username text NOT NULL CHECK (length(btrim(username)) > 0),
+			password_hash text NOT NULL CHECK (password_hash LIKE '$argon2%'),
+			role text NOT NULL CHECK (role IN ('user', 'admin'))
+		)
+		"""
+	).format(sql.Identifier(tables.users))
+
+
+def _create_chat_turn_observations_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			turn_id char(64) PRIMARY KEY,
+			user_id char(64) REFERENCES {}(user_id) ON DELETE SET NULL,
+			chat_id_hash char(64) NOT NULL,
+			turn_idx integer NOT NULL CHECK (turn_idx >= 0),
+			started_at timestamptz NOT NULL DEFAULT now(),
+			responded_at timestamptz,
+			status text NOT NULL CHECK (
+				status IN ('started', 'finished', 'failed', 'iteration_cap')
+			),
+			duration_ms numeric CHECK (duration_ms >= 0),
+			tool_iterations integer NOT NULL DEFAULT 0 CHECK (tool_iterations >= 0),
+			user_message_hash char(64) NOT NULL,
+			user_message_chars integer NOT NULL CHECK (user_message_chars >= 0),
+			user_message_logging_mode text NOT NULL CHECK (
+				user_message_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			user_message_text text,
+			response_hash char(64),
+			response_chars integer CHECK (response_chars >= 0),
+			response_word_count integer CHECK (response_word_count >= 0),
+			response_logging_mode text CHECK (
+				response_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			response_text text,
+			citation_count integer NOT NULL DEFAULT 0 CHECK (citation_count >= 0),
+			evidence_density_per_100_words numeric CHECK (
+				evidence_density_per_100_words >= 0
+			),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			CHECK (
+				user_message_logging_mode = 'plaintext'
+				OR user_message_text IS NULL
+			),
+			CHECK (
+				response_logging_mode = 'plaintext'
+				OR response_text IS NULL
+			),
+			UNIQUE (chat_id_hash, turn_idx)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_turn_observations),
+		sql.Identifier(tables.users),
+	)
+
+
+def _create_chat_tool_call_observations_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			tool_call_id char(64) PRIMARY KEY,
+			turn_id char(64) NOT NULL REFERENCES {}(turn_id) ON DELETE CASCADE,
+			iteration integer NOT NULL CHECK (iteration >= 1),
+			sequence_idx integer NOT NULL CHECK (sequence_idx >= 0),
+			batch_id char(64),
+			tool_type text NOT NULL CHECK (
+				tool_type IN (
+					'rag_query',
+					'rag_neighbor',
+					'see_page_containing_chunk',
+					'image_ids_from_page_by_chunk',
+					'view_image_by_id'
+				)
+			),
+			started_at timestamptz NOT NULL DEFAULT now(),
+			finished_at timestamptz,
+			duration_ms numeric CHECK (duration_ms >= 0),
+			status text NOT NULL CHECK (status IN ('started', 'finished', 'failed')),
+			request_details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			result_details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			error_type text,
+			error_message text,
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			UNIQUE (turn_id, sequence_idx)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_tool_call_observations),
+		sql.Identifier(tables.chat_turn_observations),
+	)
+
+
+def _create_chat_rag_retrieval_observations_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			retrieval_id char(64) PRIMARY KEY,
+			tool_call_id char(64) NOT NULL UNIQUE REFERENCES {}(tool_call_id)
+				ON DELETE CASCADE,
+			query_hash char(64) NOT NULL,
+			query_chars integer NOT NULL CHECK (query_chars >= 0),
+			query_logging_mode text NOT NULL CHECK (
+				query_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			query_text text,
+			range_start integer NOT NULL CHECK (range_start >= 0),
+			range_end integer NOT NULL CHECK (range_end > range_start),
+			document_name text,
+			document_filename text,
+			returned_count integer NOT NULL CHECK (returned_count >= 0),
+			range_exhausted boolean NOT NULL,
+			candidate_embedding_count integer CHECK (candidate_embedding_count >= 0),
+			unique_chunk_count integer CHECK (unique_chunk_count >= 0),
+			chunk_chars_avg numeric CHECK (chunk_chars_avg >= 0),
+			score_top double precision,
+			score_lowest double precision,
+			score_avg double precision,
+			score_median double precision,
+			score_stddev double precision,
+			top_source_documents jsonb NOT NULL DEFAULT '[]'::jsonb,
+			embedding_duration_ms numeric CHECK (embedding_duration_ms >= 0),
+			db_duration_ms numeric CHECK (db_duration_ms >= 0),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			CHECK (query_logging_mode = 'plaintext' OR query_text IS NULL)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_rag_retrieval_observations),
+		sql.Identifier(tables.chat_tool_call_observations),
+	)
+
+
+def _create_chat_rag_retrieval_chunks_table_sql(
+	tables: ObservabilityTableNames,
+	rag_tables: RagTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			retrieval_chunk_id char(64) PRIMARY KEY,
+			retrieval_id char(64) NOT NULL REFERENCES {}(retrieval_id)
+				ON DELETE CASCADE,
+			rank integer NOT NULL CHECK (rank >= 0),
+			dc_id char(64) REFERENCES {}(dc_id) ON DELETE SET NULL,
+			doc_id char(64) REFERENCES {}(doc_id) ON DELETE SET NULL,
+			document_name text NOT NULL CHECK (length(btrim(document_name)) > 0),
+			filename text NOT NULL CHECK (length(btrim(filename)) > 0),
+			page_start integer NOT NULL CHECK (page_start >= 1),
+			page_end integer NOT NULL CHECK (page_end >= page_start),
+			chunk_idx integer NOT NULL CHECK (chunk_idx >= 0),
+			chunk_chars integer NOT NULL CHECK (chunk_chars >= 0),
+			chunk_content text NOT NULL,
+			score double precision,
+			matched_embedding_type text CHECK (
+				matched_embedding_type IN ('direct', 'qa', 'completion')
+			),
+			matched_text text,
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			UNIQUE (retrieval_id, rank)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_rag_retrieval_chunks),
+		sql.Identifier(tables.chat_rag_retrieval_observations),
+		sql.Identifier(rag_tables.document_chunks),
+		sql.Identifier(rag_tables.documents),
+	)
+
+
+def _create_chat_turn_citations_table_sql(
+	tables: ObservabilityTableNames,
+	rag_tables: RagTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			turn_citation_id char(64) PRIMARY KEY,
+			turn_id char(64) NOT NULL REFERENCES {}(turn_id) ON DELETE CASCADE,
+			citation_idx integer NOT NULL CHECK (citation_idx >= 0),
+			dc_id char(64) REFERENCES {}(dc_id) ON DELETE SET NULL,
+			doc_id char(64) REFERENCES {}(doc_id) ON DELETE SET NULL,
+			retrieval_id char(64) REFERENCES {}(retrieval_id) ON DELETE SET NULL,
+			score double precision,
+			document_name text NOT NULL CHECK (length(btrim(document_name)) > 0),
+			filename text NOT NULL CHECK (length(btrim(filename)) > 0),
+			page_start integer NOT NULL CHECK (page_start >= 1),
+			page_end integer NOT NULL CHECK (page_end >= page_start),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			UNIQUE (turn_id, citation_idx)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_turn_citations),
+		sql.Identifier(tables.chat_turn_observations),
+		sql.Identifier(rag_tables.document_chunks),
+		sql.Identifier(rag_tables.documents),
+		sql.Identifier(tables.chat_rag_retrieval_observations),
+	)
+
+
+def _create_chat_response_claims_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			claim_id char(64) PRIMARY KEY,
+			turn_id char(64) NOT NULL REFERENCES {}(turn_id) ON DELETE CASCADE,
+			claim_idx integer NOT NULL CHECK (claim_idx >= 0),
+			claim_hash char(64) NOT NULL,
+			claim_logging_mode text NOT NULL CHECK (
+				claim_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			claim_text text,
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (claim_logging_mode = 'plaintext' OR claim_text IS NULL),
+			UNIQUE (turn_id, claim_idx)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_response_claims),
+		sql.Identifier(tables.chat_turn_observations),
+	)
+
+
+def _create_chat_response_claim_citations_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			claim_id char(64) NOT NULL REFERENCES {}(claim_id) ON DELETE CASCADE,
+			turn_citation_id char(64) NOT NULL REFERENCES {}(turn_citation_id)
+				ON DELETE CASCADE,
+			support_role text NOT NULL DEFAULT 'supporting' CHECK (
+				support_role IN ('supporting', 'context', 'contradicting')
+			),
+			PRIMARY KEY (claim_id, turn_citation_id)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_response_claim_citations),
+		sql.Identifier(tables.chat_response_claims),
+		sql.Identifier(tables.chat_turn_citations),
+	)
+
+
+def _create_chat_turn_notes_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			note_id char(64) PRIMARY KEY,
+			turn_id char(64) NOT NULL REFERENCES {}(turn_id) ON DELETE CASCADE,
+			note_type text NOT NULL CHECK (
+				note_type IN ('assumption', 'open_question')
+			),
+			note_idx integer NOT NULL CHECK (note_idx >= 0),
+			content_hash char(64) NOT NULL,
+			content_logging_mode text NOT NULL CHECK (
+				content_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			content_text text,
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (content_logging_mode = 'plaintext' OR content_text IS NULL),
+			UNIQUE (turn_id, note_type, note_idx)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_turn_notes),
+		sql.Identifier(tables.chat_turn_observations),
+	)
+
+
+def _create_chat_turn_evaluations_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			turn_id char(64) PRIMARY KEY REFERENCES {}(turn_id) ON DELETE CASCADE,
+			source_agreement_score smallint CHECK (
+				source_agreement_score BETWEEN 0 AND 100
+			),
+			source_agreement_reason_hash char(64),
+			source_agreement_reason_logging_mode text CHECK (
+				source_agreement_reason_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			source_agreement_reason_text text,
+			confidence_score smallint CHECK (confidence_score BETWEEN 0 AND 100),
+			uncertainty_reasons jsonb NOT NULL DEFAULT '[]'::jsonb,
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (
+				source_agreement_reason_logging_mode = 'plaintext'
+				OR source_agreement_reason_text IS NULL
+			)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_turn_evaluations),
+		sql.Identifier(tables.chat_turn_observations),
+	)
+
+
+def _create_chat_turn_escalations_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			escalation_id char(64) PRIMARY KEY,
+			turn_id char(64) NOT NULL REFERENCES {}(turn_id) ON DELETE CASCADE,
+			escalation_type text NOT NULL CHECK (
+				escalation_type IN ('mental', 'medical', 'other')
+			),
+			confidence smallint NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+			reason_hash char(64) NOT NULL,
+			reason_logging_mode text NOT NULL CHECK (
+				reason_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			reason_text text,
+			review_status text NOT NULL DEFAULT 'new' CHECK (
+				review_status IN ('new', 'acknowledged', 'resolved', 'dismissed')
+			),
+			reviewed_at timestamptz,
+			reviewer_user_id char(64) REFERENCES {}(user_id) ON DELETE SET NULL,
+			review_notes text,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (reason_logging_mode = 'plaintext' OR reason_text IS NULL),
+			UNIQUE (turn_id, escalation_type)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_turn_escalations),
+		sql.Identifier(tables.chat_turn_observations),
+		sql.Identifier(tables.users),
+	)
+
+
 def _create_documents_table_sql(tables: RagTableNames) -> sql.Composed:
 	return sql.SQL(
 		"""
@@ -537,9 +1023,9 @@ def _migrate_documents_table_sql(tables: RagTableNames) -> tuple[sql.Composed, .
 	state_constraint_name = f"{tables.documents}_soft_delete_state_check"
 	reason_constraint_name = f"{tables.documents}_deletion_reason_nonempty_check"
 	return (
-		sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS deleted_at timestamptz").format(
-			sql.Identifier(tables.documents)
-		),
+		sql.SQL(
+			"ALTER TABLE {} ADD COLUMN IF NOT EXISTS deleted_at timestamptz"
+		).format(sql.Identifier(tables.documents)),
 		sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS deletion_reason text").format(
 			sql.Identifier(tables.documents)
 		),
@@ -682,5 +1168,120 @@ def _create_rag_index_sql(tables: RagTableNames) -> tuple[sql.Composed, ...]:
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
 			sql.Identifier(f"{tables.rag_logs}_created_at_idx"),
 			sql.Identifier(tables.rag_logs),
+		),
+	)
+
+
+def _create_observability_index_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	return (
+		sql.SQL("CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} (lower(username))").format(
+			sql.Identifier(f"{tables.users}_username_lower_idx"),
+			sql.Identifier(tables.users),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (role)").format(
+			sql.Identifier(f"{tables.users}_role_idx"),
+			sql.Identifier(tables.users),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id)").format(
+			sql.Identifier(f"{tables.chat_turn_observations}_user_id_idx"),
+			sql.Identifier(tables.chat_turn_observations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id, started_at DESC)").format(
+			sql.Identifier(f"{tables.chat_turn_observations}_user_started_at_idx"),
+			sql.Identifier(tables.chat_turn_observations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (started_at)").format(
+			sql.Identifier(f"{tables.chat_turn_observations}_started_at_idx"),
+			sql.Identifier(tables.chat_turn_observations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (status)").format(
+			sql.Identifier(f"{tables.chat_turn_observations}_status_idx"),
+			sql.Identifier(tables.chat_turn_observations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (status, started_at DESC)").format(
+			sql.Identifier(f"{tables.chat_turn_observations}_status_started_at_idx"),
+			sql.Identifier(tables.chat_turn_observations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (turn_id)").format(
+			sql.Identifier(f"{tables.chat_tool_call_observations}_turn_id_idx"),
+			sql.Identifier(tables.chat_tool_call_observations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (tool_type)").format(
+			sql.Identifier(f"{tables.chat_tool_call_observations}_tool_type_idx"),
+			sql.Identifier(tables.chat_tool_call_observations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (query_hash)").format(
+			sql.Identifier(f"{tables.chat_rag_retrieval_observations}_query_hash_idx"),
+			sql.Identifier(tables.chat_rag_retrieval_observations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (retrieval_id)").format(
+			sql.Identifier(f"{tables.chat_rag_retrieval_chunks}_retrieval_id_idx"),
+			sql.Identifier(tables.chat_rag_retrieval_chunks),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (dc_id)").format(
+			sql.Identifier(f"{tables.chat_rag_retrieval_chunks}_dc_id_idx"),
+			sql.Identifier(tables.chat_rag_retrieval_chunks),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (document_name, filename)").format(
+			sql.Identifier(f"{tables.chat_rag_retrieval_chunks}_document_idx"),
+			sql.Identifier(tables.chat_rag_retrieval_chunks),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (score)").format(
+			sql.Identifier(f"{tables.chat_rag_retrieval_chunks}_score_idx"),
+			sql.Identifier(tables.chat_rag_retrieval_chunks),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (turn_id)").format(
+			sql.Identifier(f"{tables.chat_turn_citations}_turn_id_idx"),
+			sql.Identifier(tables.chat_turn_citations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (dc_id)").format(
+			sql.Identifier(f"{tables.chat_turn_citations}_dc_id_idx"),
+			sql.Identifier(tables.chat_turn_citations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (turn_id)").format(
+			sql.Identifier(f"{tables.chat_response_claims}_turn_id_idx"),
+			sql.Identifier(tables.chat_response_claims),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (claim_hash)").format(
+			sql.Identifier(f"{tables.chat_response_claims}_claim_hash_idx"),
+			sql.Identifier(tables.chat_response_claims),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (turn_id)").format(
+			sql.Identifier(f"{tables.chat_turn_notes}_turn_id_idx"),
+			sql.Identifier(tables.chat_turn_notes),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (note_type, content_hash)").format(
+			sql.Identifier(f"{tables.chat_turn_notes}_type_hash_idx"),
+			sql.Identifier(tables.chat_turn_notes),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (confidence_score)").format(
+			sql.Identifier(f"{tables.chat_turn_evaluations}_confidence_score_idx"),
+			sql.Identifier(tables.chat_turn_evaluations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (source_agreement_score)").format(
+			sql.Identifier(f"{tables.chat_turn_evaluations}_source_agreement_score_idx"),
+			sql.Identifier(tables.chat_turn_evaluations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (turn_id)").format(
+			sql.Identifier(f"{tables.chat_turn_escalations}_turn_id_idx"),
+			sql.Identifier(tables.chat_turn_escalations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (escalation_type)").format(
+			sql.Identifier(f"{tables.chat_turn_escalations}_type_idx"),
+			sql.Identifier(tables.chat_turn_escalations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (review_status)").format(
+			sql.Identifier(f"{tables.chat_turn_escalations}_review_status_idx"),
+			sql.Identifier(tables.chat_turn_escalations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (review_status, created_at DESC)").format(
+			sql.Identifier(f"{tables.chat_turn_escalations}_review_status_created_at_idx"),
+			sql.Identifier(tables.chat_turn_escalations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
+			sql.Identifier(f"{tables.chat_turn_escalations}_created_at_idx"),
+			sql.Identifier(tables.chat_turn_escalations),
 		),
 	)

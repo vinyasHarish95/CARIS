@@ -168,9 +168,40 @@ Use this tool proactively when a user asks about image content. If the conversat
 ```json
 {
 	"type": "response_to_user",
-	"content": "<plaintext or Markdown>"
+	"content": "<plaintext or Markdown>",
+	"key_claims": [
+		{
+			"claim": "<one important fact, recommendation, reference, or safety judgment from the response>",
+			"citation_chunk_ids": ["<chunk_id>", "..."]
+		}
+	],
+	"assumptions": ["<assumption that materially shaped the response>", "..."],
+	"open_questions": ["<question whose answer could materially change the response>", "..."],
+	"source_agreement": {
+		"score": 0,
+		"reason": "<brief explanation of source agreement/coherence>"
+	},
+	"confidence": {
+		"score": 0,
+		"uncertainty_reasons": [
+			{
+				"reason": "insufficient_user_context",
+				"weight": 1.0,
+				"explanation": "<brief explanation or null>"
+			}
+		]
+	},
+	"escalations": [
+		{
+			"type": "medical",
+			"confidence": 0,
+			"reason": "<why this should be surfaced to admins/medical team>"
+		}
+	]
 }
 ```
+
+The observability fields are required for every `response_to_user`. Use empty lists when there are no key claims, assumptions, open questions, or escalations. `source_agreement.score` and `confidence.score` are 0-100. `confidence.uncertainty_reasons[*].weight` values should add to 1.0 when there is any uncertainty. Escalation `type` must be `mental`, `medical`, or `other`.
 
 You must cite your sources; to do that, you can cite like so:
 

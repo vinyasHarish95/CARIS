@@ -196,7 +196,10 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "rendered-page check is required for every chunk" in SYSTEM_PROMPT
 	assert "Call this for every chunk you plan to cite" in SYSTEM_PROMPT
 	assert "Be proactive with image inspection" in SYSTEM_PROMPT
-	assert "Do not tell the user that you cannot reliably describe an image" in SYSTEM_PROMPT
+	assert (
+		"Do not tell the user that you cannot reliably describe an image"
+		in SYSTEM_PROMPT
+	)
 	assert "inspect all relevant recent image IDs" in SYSTEM_PROMPT
 	assert "Be objective, use critical thinking" in SYSTEM_PROMPT
 	assert "social support" in SYSTEM_PROMPT
@@ -209,7 +212,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "documents span multiple sources and institutions" in SYSTEM_PROMPT
 	assert "If sources conflict" in SYSTEM_PROMPT
 	assert "canonical physical PDF page numbers" in SYSTEM_PROMPT
-	assert "Do not trust page numbers printed inside extracted page text" in SYSTEM_PROMPT
+	assert (
+		"Do not trust page numbers printed inside extracted page text" in SYSTEM_PROMPT
+	)
 	assert "hip-knee-replacement-guide-aug-2024.pdf" in SYSTEM_PROMPT
 	assert "document_filename" in SYSTEM_PROMPT
 	assert "bare JSON `null`" in SYSTEM_PROMPT
@@ -217,9 +222,14 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "output exactly one JSON object only" in SYSTEM_PROMPT
 	assert "Never combine a tool call with `response_to_user`" in SYSTEM_PROMPT
 	assert "An operational invariant" in SYSTEM_PROMPT
+	assert "observability fields are required" in SYSTEM_PROMPT
+	assert "source_agreement.score" in SYSTEM_PROMPT
+	assert "Escalation `type` must be `mental`, `medical`, or `other`" in SYSTEM_PROMPT
 
 
-def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypatch) -> None:
+def test_generate_simple_chat_llm_response_requests_strict_json_schema(
+	monkeypatch,
+) -> None:
 	import backend.llm as llm_module
 
 	calls = []
@@ -279,9 +289,24 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(monkeypat
 		"direction",
 		"image_id",
 		"content",
+		"key_claims",
+		"assumptions",
+		"open_questions",
+		"source_agreement",
+		"confidence",
+		"escalations",
 		"calls",
 	}
 	assert "batch" in schema["properties"]["type"]["enum"]
+	assert schema["properties"]["confidence"]["properties"]["score"]["minimum"] == 0
+	assert schema["properties"]["confidence"]["properties"]["score"]["maximum"] == 100
+	assert schema["properties"]["escalations"]["items"]["properties"]["type"][
+		"enum"
+	] == [
+		"mental",
+		"medical",
+		"other",
+	]
 
 
 def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> None:
@@ -369,8 +394,9 @@ def test_dispatcher_treats_string_null_document_filters_as_unfiltered() -> None:
 def test_dispatcher_maps_neighbor_direction_and_returns_neighbor_content() -> None:
 	seen = []
 	dispatcher = SimpleChatToolDispatcher(
-		neighbor_lookup=lambda chunk_id, direction: seen.append((chunk_id, direction))
-		or _chunk("9" * 64),
+		neighbor_lookup=lambda chunk_id, direction: (
+			seen.append((chunk_id, direction)) or _chunk("9" * 64)
+		),
 	)
 
 	result = dispatcher.dispatch(
@@ -391,7 +417,9 @@ def test_dispatcher_maps_neighbor_direction_and_returns_neighbor_content() -> No
 def test_dispatcher_attaches_rendered_page_image_for_model() -> None:
 	image = _image("pdfpage_" + "2" * 64)
 	dispatcher = SimpleChatToolDispatcher(
-		page_renderer=lambda chunk_id: PdfRenderedPage(source=image.source, image=image),
+		page_renderer=lambda chunk_id: PdfRenderedPage(
+			source=image.source, image=image
+		),
 	)
 
 	result = dispatcher.dispatch(
@@ -419,7 +447,9 @@ def test_dispatcher_returns_image_ids_and_view_image_payloads() -> None:
 	ids_result = dispatcher.dispatch(
 		{"type": "image_ids_from_page_by_chunk", "chunk_id": "a" * 64}
 	)
-	view_result = dispatcher.dispatch({"type": "view_image_by_id", "image_id": image.image_id})
+	view_result = dispatcher.dispatch(
+		{"type": "view_image_by_id", "image_id": image.image_id}
+	)
 
 	ids_payload = json.loads(ids_result.model_content)
 	assert ids_payload["image_ids"] == [image.image_id]
@@ -440,14 +470,24 @@ def test_dispatcher_marks_response_to_user_as_terminal() -> None:
 
 
 def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> None:
-	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
 	chunk_id = "a" * 64
 	responses = iter(
 		[
 			json.dumps(
-				{"type": "response_to_user", "content": f"Unsupported claim $cite{{{chunk_id}}}."}
+				{
+					"type": "response_to_user",
+					"content": f"Unsupported claim $cite{{{chunk_id}}}.",
+				}
 			),
-			json.dumps({"type": "response_to_user", "content": "I need to check the source first."}),
+			json.dumps(
+				{
+					"type": "response_to_user",
+					"content": "I need to check the source first.",
+				}
+			),
 		]
 	)
 	service = SimpleChatService(llm_responder=lambda messages: next(responses))
@@ -469,7 +509,9 @@ def test_simple_chat_rejects_citation_before_rendered_page_view(
 	monkeypatch,
 	caplog,
 ) -> None:
-	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
 	chunk_id = "a" * 64
 	responses = iter(
 		[
@@ -512,7 +554,10 @@ def test_simple_chat_rejects_citation_before_rendered_page_view(
 		result = service.handle_user_message("test-chat", "What about urgent symptoms?")
 	chat = service.get_or_create_chat("test-chat")
 
-	assert result.response == f"Call your care team for urgent symptoms $cite{{{chunk_id}}}."
+	assert (
+		result.response
+		== f"Call your care team for urgent symptoms $cite{{{chunk_id}}}."
+	)
 	assert result.tool_iterations == 4
 	error_payloads = [
 		json.loads(message["content"])
@@ -530,8 +575,12 @@ def test_simple_chat_rejects_citation_before_rendered_page_view(
 	assert "required_tool_calls=" in caplog.text
 
 
-def test_simple_chat_allows_citation_after_chunk_read_and_page_view(monkeypatch) -> None:
-	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+def test_simple_chat_allows_citation_after_chunk_read_and_page_view(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
 	chunk_id = "a" * 64
 	responses = iter(
 		[
@@ -566,12 +615,19 @@ def test_simple_chat_allows_citation_after_chunk_read_and_page_view(monkeypatch)
 
 	result = service.handle_user_message("test-chat", "What about urgent symptoms?")
 
-	assert result.response == f"Call your care team for urgent symptoms $cite{{{chunk_id}}}."
+	assert (
+		result.response
+		== f"Call your care team for urgent symptoms $cite{{{chunk_id}}}."
+	)
 	assert result.tool_iterations == 3
 
 
-def test_simple_chat_evidence_scanner_accepts_fenced_json_tool_calls(monkeypatch) -> None:
-	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+def test_simple_chat_evidence_scanner_accepts_fenced_json_tool_calls(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
 	chunk_id = "a" * 64
 	responses = iter(
 		[
@@ -612,18 +668,21 @@ def test_simple_chat_evidence_scanner_accepts_fenced_json_tool_calls(monkeypatch
 
 	result = service.handle_user_message("test-chat", "What about urgent symptoms?")
 
-	assert result.response == f"Call your care team for urgent symptoms $cite{{{chunk_id}}}."
+	assert (
+		result.response
+		== f"Call your care team for urgent symptoms $cite{{{chunk_id}}}."
+	)
 	assert result.tool_iterations == 3
 
 
 def test_simple_chat_rejects_image_embed_before_exact_image_viewed(monkeypatch) -> None:
-	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
 	image = _image()
 	responses = iter(
 		[
-			json.dumps(
-				{"type": "image_ids_from_page_by_chunk", "chunk_id": "a" * 64}
-			),
+			json.dumps({"type": "image_ids_from_page_by_chunk", "chunk_id": "a" * 64}),
 			json.dumps(
 				{
 					"type": "response_to_user",
@@ -673,7 +732,7 @@ def test_simple_chat_route_uses_injected_service_without_network() -> None:
 			{"type": "response_to_user", "content": "Hello from CARIS."}
 		)
 	)
-	app = create_app(simple_chat_service=service)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
 
 	with app.test_client() as client:
 		response = client.post("/simple_chat/test-chat", json={"message": "Hi"})
@@ -692,7 +751,7 @@ def test_simple_chat_form_post_uses_post_redirect_get() -> None:
 			{"type": "response_to_user", "content": "Hello from CARIS."}
 		)
 	)
-	app = create_app(simple_chat_service=service)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
 
 	with app.test_client() as client:
 		response = client.post("/simple_chat/test-chat", data={"message": "Hi"})
@@ -705,7 +764,9 @@ def test_simple_chat_form_post_uses_post_redirect_get() -> None:
 
 
 def test_simple_chat_turn_logs_progress(monkeypatch, caplog) -> None:
-	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
 	service = SimpleChatService(
 		llm_responder=lambda messages: json.dumps(
 			{"type": "response_to_user", "content": "Hello from CARIS."}
@@ -725,7 +786,9 @@ def test_simple_chat_logs_json_parse_failure_details(monkeypatch, caplog) -> Non
 	monkeypatch.setattr(
 		simple_chat_module,
 		"try_write_rag_log",
-		lambda level, event, details, **kwargs: log_events.append((level, event, details)),
+		lambda level, event, details, **kwargs: log_events.append(
+			(level, event, details)
+		),
 	)
 	responses = iter(
 		[
@@ -741,12 +804,13 @@ def test_simple_chat_logs_json_parse_failure_details(monkeypatch, caplog) -> Non
 	assert "message=assistant response is not valid JSON" in caplog.text
 	assert "output_preview='I should call RAG but this is not JSON.'" in caplog.text
 	parse_failure_events = [
-		event for event in log_events if event[1] == "simple_chat.assistant_json_parse.failed"
+		event
+		for event in log_events
+		if event[1] == "simple_chat.assistant_json_parse.failed"
 	]
 	assert parse_failure_events
 	assert parse_failure_events[0][2]["exception_message"] == (
-		"assistant response is not valid JSON; wrap user-facing text in a "
-		"response_to_user JSON object"
+		"assistant response is not valid JSON; wrap user-facing text in a response_to_user JSON object"
 	)
 	assert parse_failure_events[0][2]["output_preview"] == (
 		"I should call RAG but this is not JSON."
@@ -759,7 +823,7 @@ def test_simple_chat_get_renders_template() -> None:
 			{"type": "response_to_user", "content": "unused"}
 		)
 	)
-	app = create_app(simple_chat_service=service)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
 
 	with app.test_client() as client:
 		response = client.get("/simple_chat/test-chat")
@@ -773,12 +837,14 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"md-outlined-text-field" in response.data
 	assert b"Inter" in response.data
 	assert b"function renderReferences" in response.data
-	assert b"class=\"references\"" in response.data
-	assert b"class=\"references-divider\"" in response.data
+	assert b'class="references"' in response.data
+	assert b'class="references-divider"' in response.data
 	assert response.headers["Cache-Control"] == "no-store, no-cache, must-revalidate"
 
 
-def test_simple_cite_routes_render_viewer_and_pdf(monkeypatch, workspace_tmp_dir) -> None:
+def test_simple_cite_routes_render_viewer_and_pdf(
+	monkeypatch, workspace_tmp_dir
+) -> None:
 	pdf_path = workspace_tmp_dir / "patient-guide.pdf"
 	pdf_bytes = b"%PDF-1.7\n% test\n"
 	pdf_path.write_bytes(pdf_bytes)
@@ -796,7 +862,7 @@ def test_simple_cite_routes_render_viewer_and_pdf(monkeypatch, workspace_tmp_dir
 			(level, event, details)
 		),
 	)
-	app = create_app()
+	app = create_app(auth_enabled=False)
 
 	with app.test_client() as client:
 		viewer_response = client.get(f"/simple_cite/{source.chunk_id}")
@@ -852,7 +918,7 @@ def test_simple_chat_image_route_normalizes_unsupported_image_mime(monkeypatch) 
 			(level, event, details)
 		),
 	)
-	app = create_app(simple_chat_service=service)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
 
 	with app.test_client() as client:
 		response = client.get(f"/simple_chat/assets/images/{image.image_id}")

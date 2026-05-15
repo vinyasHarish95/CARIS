@@ -1,0 +1,841 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>CARIS Simple Admin</title>
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" defer></script>
+	<style>
+		:root {
+			color-scheme: light;
+			--bg: #f5f8f7;
+			--surface: #ffffff;
+			--surface-alt: #eef5f3;
+			--text: #17211f;
+			--muted: #65736f;
+			--border: #d7e2de;
+			--primary: #0b5cad;
+			--secondary: #227b66;
+			--warning: #a36b00;
+			--danger: #b3261e;
+			--purple: #6c4ab6;
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		* { box-sizing: border-box; }
+		body {
+			background: var(--bg);
+			color: var(--text);
+			margin: 0;
+		}
+		a { color: var(--primary); }
+		.inline-link {
+			font-weight: 700;
+			white-space: nowrap;
+		}
+		.shell {
+			margin: 0 auto;
+			max-width: 1380px;
+			padding: 28px 18px 36px;
+		}
+		.topbar {
+			align-items: center;
+			display: flex;
+			gap: 16px;
+			justify-content: space-between;
+			margin-bottom: 20px;
+		}
+		h1 {
+			font-size: 1.55rem;
+			letter-spacing: 0;
+			margin: 0;
+		}
+		.nav-actions {
+			align-items: center;
+			display: flex;
+			flex-wrap: wrap;
+			gap: 10px;
+		}
+		.nav-actions a,
+		.nav-actions button,
+		.review-form button {
+			background: #ffffff;
+			border: 1px solid var(--primary);
+			border-radius: 8px;
+			color: var(--primary);
+			cursor: pointer;
+			font: inherit;
+			font-weight: 700;
+			padding: 8px 11px;
+			text-decoration: none;
+		}
+		.nav-actions a:hover,
+		.nav-actions a:focus,
+		.nav-actions button:hover,
+		.nav-actions button:focus,
+		.review-form button:hover,
+		.review-form button:focus {
+			background: var(--primary);
+			color: #ffffff;
+		}
+		.metrics {
+			display: grid;
+			gap: 10px;
+			grid-template-columns: repeat(6, minmax(0, 1fr));
+			margin-bottom: 16px;
+		}
+		.metric {
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			min-height: 86px;
+			padding: 12px;
+		}
+		.metric-label {
+			color: var(--muted);
+			font-size: 0.78rem;
+			font-weight: 600;
+		}
+		.metric-value {
+			font-size: 1.35rem;
+			font-weight: 700;
+			line-height: 1.25;
+			margin-top: 4px;
+		}
+		.metric-sub {
+			color: var(--muted);
+			font-size: 0.78rem;
+			margin-top: 4px;
+		}
+		.metric-alert .metric-value { color: var(--danger); }
+		.chart-grid {
+			display: grid;
+			gap: 14px;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			margin-bottom: 16px;
+		}
+		.chart-panel,
+		.section {
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			overflow: hidden;
+		}
+		.chart-panel h2,
+		.section h2 {
+			background: var(--surface-alt);
+			border-bottom: 1px solid var(--border);
+			font-size: 0.98rem;
+			margin: 0;
+			padding: 11px 13px;
+		}
+		.chart-wrap {
+			height: 280px;
+			padding: 12px;
+			position: relative;
+		}
+		.chart-wrap-sm {
+			height: 230px;
+		}
+		.section {
+			margin-bottom: 16px;
+		}
+		.section-grid {
+			display: grid;
+			gap: 16px;
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		}
+		table {
+			border-collapse: collapse;
+			width: 100%;
+		}
+		th,
+		td {
+			border-bottom: 1px solid var(--border);
+			font-size: 0.88rem;
+			padding: 9px 11px;
+			text-align: left;
+			vertical-align: top;
+		}
+		th {
+			color: var(--muted);
+			font-size: 0.74rem;
+			font-weight: 700;
+			text-transform: uppercase;
+		}
+		tr:last-child td {
+			border-bottom: 0;
+		}
+		.empty {
+			color: var(--muted);
+			padding: 16px;
+		}
+		.status-new,
+		.text-danger {
+			color: var(--danger);
+			font-weight: 700;
+		}
+		.text-warning {
+			color: var(--warning);
+			font-weight: 700;
+		}
+		.mono {
+			font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+			font-size: 0.82rem;
+		}
+		.private-text {
+			max-width: 360px;
+			overflow-wrap: anywhere;
+		}
+		.json-inline,
+		.source-list {
+			color: var(--muted);
+			font-size: 0.8rem;
+			margin: 4px 0 0;
+			max-width: 420px;
+			overflow-wrap: anywhere;
+		}
+		.review-form {
+			display: grid;
+			gap: 7px;
+			min-width: 210px;
+		}
+		.review-form select,
+		.review-form input {
+			border: 1px solid var(--border);
+			border-radius: 6px;
+			font: inherit;
+			padding: 7px 8px;
+		}
+		@media (max-width: 1120px) {
+			.metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+			.chart-grid,
+			.section-grid { grid-template-columns: 1fr; }
+			.table-wrap { overflow-x: auto; }
+		}
+		@media (max-width: 640px) {
+			.metrics { grid-template-columns: 1fr; }
+			.topbar { align-items: flex-start; flex-direction: column; }
+			.chart-wrap { height: 250px; }
+		}
+	</style>
+</head>
+<body>
+{% macro user_label(username, user_id) -%}
+	{%- if username -%}
+		{{ username }}
+	{%- elif user_id -%}
+		<span class="mono">{{ user_id[:10] }}</span>
+	{%- else -%}
+		unknown
+	{%- endif -%}
+{%- endmacro %}
+
+{% macro private_text(text, mode, hash_value) -%}
+	{%- if text -%}
+		{{ text }}
+	{%- elif hash_value -%}
+		<span class="mono">{{ mode }}: {{ hash_value[:16] }}</span>
+	{%- else -%}
+		n/a
+	{%- endif -%}
+{%- endmacro %}
+
+	<main class="shell">
+		<header class="topbar">
+			<h1>CARIS Simple Admin</h1>
+			<nav class="nav-actions" aria-label="Primary">
+				<a href="{{ url_for('index') }}">Home</a>
+				<a href="{{ new_chat_url }}">New SimpleChat</a>
+				<form method="post" action="{{ url_for('logout') }}">
+					<button type="submit">Logout</button>
+				</form>
+			</nav>
+		</header>
+
+		<section class="metrics" aria-label="Summary metrics">
+			<div class="metric">
+				<div class="metric-label">Turns</div>
+				<div class="metric-value">{{ dashboard.summary.turn_count }}</div>
+				<div class="metric-sub">{{ dashboard.summary.finished_turn_count }} finished</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Latency</div>
+				<div class="metric-value">{{ "%.0f ms"|format(dashboard.summary.avg_duration_ms) if dashboard.summary.avg_duration_ms is not none else "n/a" }}</div>
+				<div class="metric-sub">p95 {{ "%.0f ms"|format(dashboard.summary.p95_duration_ms) if dashboard.summary.p95_duration_ms is not none else "n/a" }}</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Confidence</div>
+				<div class="metric-value">{{ "%.0f"|format(dashboard.summary.avg_confidence_score) if dashboard.summary.avg_confidence_score is not none else "n/a" }}</div>
+				<div class="metric-sub">{{ dashboard.summary.low_confidence_turn_count }} low</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Source Agreement</div>
+				<div class="metric-value">{{ "%.0f"|format(dashboard.summary.avg_source_agreement_score) if dashboard.summary.avg_source_agreement_score is not none else "n/a" }}</div>
+				<div class="metric-sub">{{ dashboard.summary.low_agreement_turn_count }} low</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Evidence Density</div>
+				<div class="metric-value">{{ "%.1f"|format(dashboard.summary.avg_evidence_density) if dashboard.summary.avg_evidence_density is not none else "n/a" }}</div>
+				<div class="metric-sub">citations / 100 words</div>
+			</div>
+			<div class="metric metric-alert">
+				<div class="metric-label">New Escalations</div>
+				<div class="metric-value">{{ dashboard.summary.new_escalation_count }}</div>
+				<div class="metric-sub">{{ dashboard.summary.total_escalation_count }} total</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Users</div>
+				<div class="metric-value">{{ dashboard.summary.user_count }}</div>
+				<div class="metric-sub">{{ dashboard.summary.admin_count }} admins</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Tool Calls</div>
+				<div class="metric-value">{{ dashboard.summary.total_tool_calls }}</div>
+				<div class="metric-sub">{{ dashboard.summary.retrieval_count }} retrievals</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Retrieval Issues</div>
+				<div class="metric-value">{{ dashboard.summary.empty_retrieval_count + dashboard.summary.low_retrieval_score_count }}</div>
+				<div class="metric-sub">{{ dashboard.summary.empty_retrieval_count }} empty, {{ dashboard.summary.low_retrieval_score_count }} low</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Citations</div>
+				<div class="metric-value">{{ dashboard.summary.total_citations }}</div>
+				<div class="metric-sub">{{ dashboard.summary.total_claims }} claims</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Notes</div>
+				<div class="metric-value">{{ dashboard.summary.total_notes }}</div>
+				<div class="metric-sub">assumptions + open questions</div>
+			</div>
+			<div class="metric metric-alert">
+				<div class="metric-label">Turn Issues</div>
+				<div class="metric-value">{{ dashboard.summary.failed_turn_count + dashboard.summary.iteration_cap_count }}</div>
+				<div class="metric-sub">{{ dashboard.summary.failed_turn_count }} failed, {{ dashboard.summary.iteration_cap_count }} capped</div>
+			</div>
+		</section>
+
+		<section class="chart-grid" aria-label="Charts">
+			<div class="chart-panel">
+				<h2>Volume</h2>
+				<div class="chart-wrap"><canvas id="activityChart"></canvas></div>
+			</div>
+			<div class="chart-panel">
+				<h2>Quality Trend</h2>
+				<div class="chart-wrap"><canvas id="qualityChart"></canvas></div>
+			</div>
+			<div class="chart-panel">
+				<h2>Tool Calls</h2>
+				<div class="chart-wrap chart-wrap-sm"><canvas id="toolChart"></canvas></div>
+			</div>
+			<div class="chart-panel">
+				<h2>Score Distribution</h2>
+				<div class="chart-wrap chart-wrap-sm"><canvas id="scoreChart"></canvas></div>
+			</div>
+			<div class="chart-panel">
+				<h2>Escalation Queue</h2>
+				<div class="chart-wrap chart-wrap-sm"><canvas id="escalationStatusChart"></canvas></div>
+			</div>
+			<div class="chart-panel">
+				<h2>Escalation Types</h2>
+				<div class="chart-wrap chart-wrap-sm"><canvas id="escalationTypeChart"></canvas></div>
+			</div>
+		</section>
+
+		<section class="section">
+			<h2>Escalations</h2>
+			{% if dashboard.escalations %}
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Created</th>
+								<th>User</th>
+								<th>Type</th>
+									<th>Confidence</th>
+									<th>Status</th>
+									<th>Reason</th>
+									<th>Turn</th>
+									<th>Review</th>
+								</tr>
+							</thead>
+						<tbody>
+							{% for escalation in dashboard.escalations %}
+								<tr>
+									<td>{{ escalation.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+									<td>{{ user_label(escalation.username, escalation.user_id) }}</td>
+									<td>{{ escalation.escalation_type }}</td>
+									<td class="{{ 'text-danger' if escalation.confidence >= 75 else '' }}">{{ escalation.confidence }}</td>
+									<td class="{{ 'status-new' if escalation.review_status == 'new' else '' }}">{{ escalation.review_status }}</td>
+									<td class="private-text">{{ private_text(escalation.reason_text, escalation.reason_logging_mode, escalation.reason_hash) }}</td>
+									<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=escalation.turn_id) }}">Open</a></td>
+									<td>
+										<form class="review-form" method="post" action="{{ url_for('admin_escalation_review', escalation_id=escalation.escalation_id) }}">
+											<select name="review_status">
+												{% for status in ["new", "acknowledged", "resolved", "dismissed"] %}
+													<option value="{{ status }}" {{ "selected" if status == escalation.review_status else "" }}>{{ status }}</option>
+												{% endfor %}
+											</select>
+											<input name="review_notes" placeholder="Review note">
+											<button type="submit">Save</button>
+										</form>
+									</td>
+								</tr>
+							{% endfor %}
+						</tbody>
+					</table>
+				</div>
+			{% else %}
+				<div class="empty">No escalation rows.</div>
+			{% endif %}
+		</section>
+
+		<section class="section-grid">
+			<section class="section">
+				<h2>Retrieval Issues</h2>
+				{% if dashboard.retrieval_issues %}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Started</th>
+									<th>User</th>
+									<th>Query</th>
+									<th>Returned</th>
+									<th>Top</th>
+									<th>Lowest</th>
+									<th>Range</th>
+									<th>Sources</th>
+									<th>Turn</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for retrieval in dashboard.retrieval_issues %}
+									<tr>
+										<td>{{ retrieval.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
+										<td>{{ user_label(retrieval.username, retrieval.user_id) }}</td>
+										<td class="private-text">{{ private_text(retrieval.query_text, retrieval.query_logging_mode, retrieval.query_hash) }}</td>
+										<td class="{{ 'text-danger' if retrieval.returned_count == 0 else '' }}">{{ retrieval.returned_count }}</td>
+										<td class="{{ 'text-warning' if retrieval.score_top is not none and retrieval.score_top < 0.70 else '' }}">{{ "%.2f"|format(retrieval.score_top) if retrieval.score_top is not none else "n/a" }}</td>
+										<td>{{ "%.2f"|format(retrieval.score_lowest) if retrieval.score_lowest is not none else "n/a" }}</td>
+										<td>{{ "exhausted" if retrieval.range_exhausted else "ok" }}</td>
+										<td>
+											{% for source in retrieval.top_source_documents[:3] %}
+												<div class="source-list">{{ source.document_name }} ({{ source.chunk_count }})</div>
+											{% else %}
+												n/a
+											{% endfor %}
+										</td>
+										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=retrieval.turn_id) }}">Open</a></td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
+				{% else %}
+					<div class="empty">No retrieval issue rows.</div>
+				{% endif %}
+			</section>
+
+			<section class="section">
+				<h2>Repeated Queries</h2>
+				{% if dashboard.repeated_queries %}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Query</th>
+									<th>Calls</th>
+									<th>Avg Returned</th>
+									<th>Avg Top</th>
+									<th>Issues</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for query in dashboard.repeated_queries %}
+									<tr>
+										<td class="private-text">{{ private_text(query.query_text, query.query_logging_mode, query.query_hash) }}</td>
+										<td>{{ query.call_count }}</td>
+										<td>{{ "%.1f"|format(query.avg_returned_count) if query.avg_returned_count is not none else "n/a" }}</td>
+										<td>{{ "%.2f"|format(query.avg_top_score) if query.avg_top_score is not none else "n/a" }}</td>
+										<td>{{ query.empty_count }} empty, {{ query.low_score_count }} low</td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
+				{% else %}
+					<div class="empty">No repeated query rows.</div>
+				{% endif %}
+			</section>
+		</section>
+
+		<section class="section-grid">
+			<section class="section">
+				<h2>Recent Claims, Assumptions, Open Questions</h2>
+				{% if dashboard.recent_text %}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Started</th>
+									<th>User</th>
+									<th>Type</th>
+									<th>Content</th>
+									<th>Cites</th>
+									<th>Turn</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for item in dashboard.recent_text %}
+									<tr>
+										<td>{{ item.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
+										<td>{{ user_label(item.username, item.user_id) }}</td>
+										<td>{{ item.item_type }}</td>
+										<td class="private-text">{{ private_text(item.content_text, item.logging_mode, item.content_hash) }}</td>
+										<td>{{ item.citation_count if item.citation_count is not none else "n/a" }}</td>
+										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=item.turn_id) }}">Open</a></td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
+				{% else %}
+					<div class="empty">No claim, assumption, or open question rows.</div>
+				{% endif %}
+			</section>
+
+			<section class="section">
+				<h2>Recent Evaluations</h2>
+				{% if dashboard.recent_evaluations %}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Started</th>
+									<th>User</th>
+									<th>Conf</th>
+									<th>Agree</th>
+									<th>Source Agreement Reason</th>
+									<th>Uncertainty</th>
+									<th>Turn</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for evaluation in dashboard.recent_evaluations %}
+									<tr>
+										<td>{{ evaluation.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
+										<td>{{ user_label(evaluation.username, evaluation.user_id) }}</td>
+										<td class="{{ 'text-warning' if evaluation.confidence_score is not none and evaluation.confidence_score < 50 else '' }}">{{ evaluation.confidence_score if evaluation.confidence_score is not none else "n/a" }}</td>
+										<td class="{{ 'text-warning' if evaluation.source_agreement_score is not none and evaluation.source_agreement_score < 60 else '' }}">{{ evaluation.source_agreement_score if evaluation.source_agreement_score is not none else "n/a" }}</td>
+										<td class="private-text">{{ private_text(evaluation.source_agreement_reason_text, evaluation.source_agreement_reason_logging_mode, evaluation.source_agreement_reason_hash) }}</td>
+										<td>
+											{% for reason in evaluation.uncertainty_reasons[:3] %}
+												<div class="json-inline">{{ reason.reason or "unknown" }}{% if reason.weight is not none %}: {{ "%.2f"|format(reason.weight) }}{% endif %}</div>
+											{% else %}
+												n/a
+											{% endfor %}
+										</td>
+										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=evaluation.turn_id) }}">Open</a></td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
+				{% else %}
+					<div class="empty">No evaluation rows.</div>
+				{% endif %}
+			</section>
+		</section>
+
+		<section class="section-grid">
+			<section class="section">
+				<h2>Recent Turns</h2>
+				{% if dashboard.recent_turns %}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Started</th>
+									<th>User</th>
+									<th>Status</th>
+									<th>Latency</th>
+									<th>Tools</th>
+									<th>Cites</th>
+									<th>Density</th>
+									<th>Conf</th>
+									<th>Agree</th>
+									<th>Esc</th>
+									<th>Detail</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for turn in dashboard.recent_turns %}
+									<tr>
+										<td>{{ turn.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
+										<td>{{ user_label(turn.username, turn.user_id) }}</td>
+										<td class="{{ 'text-danger' if turn.status != 'finished' else '' }}">{{ turn.status }}</td>
+										<td>{{ "%.0f ms"|format(turn.duration_ms) if turn.duration_ms is not none else "n/a" }}</td>
+										<td>{{ turn.tool_iterations }}</td>
+										<td>{{ turn.citation_count }}</td>
+										<td>{{ "%.1f"|format(turn.evidence_density) if turn.evidence_density is not none else "n/a" }}</td>
+										<td class="{{ 'text-warning' if turn.confidence_score is not none and turn.confidence_score < 50 else '' }}">{{ turn.confidence_score if turn.confidence_score is not none else "n/a" }}</td>
+										<td class="{{ 'text-warning' if turn.source_agreement_score is not none and turn.source_agreement_score < 60 else '' }}">{{ turn.source_agreement_score if turn.source_agreement_score is not none else "n/a" }}</td>
+										<td>{{ turn.escalation_count }}</td>
+										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=turn.turn_id) }}">Open</a></td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
+				{% else %}
+					<div class="empty">No turn rows.</div>
+				{% endif %}
+			</section>
+
+			<section class="section">
+				<h2>User Summary</h2>
+				{% if dashboard.user_summaries %}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>User</th>
+									<th>Turns</th>
+									<th>Avg Conf</th>
+									<th>Esc</th>
+									<th>Last Turn</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for row in dashboard.user_summaries %}
+									<tr>
+										<td>{{ user_label(row.username, row.user_id) }}</td>
+										<td>{{ row.turn_count }}</td>
+										<td>{{ "%.0f"|format(row.avg_confidence_score) if row.avg_confidence_score is not none else "n/a" }}</td>
+										<td>{{ row.escalation_count }}</td>
+										<td>{{ row.last_turn_at.strftime("%Y-%m-%d %H:%M") if row.last_turn_at else "n/a" }}</td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
+				{% else %}
+					<div class="empty">No user summary rows.</div>
+				{% endif %}
+			</section>
+		</section>
+
+		<section class="section-grid">
+			<section class="section">
+				<h2>Recurring Claims, Assumptions, Open Questions</h2>
+				{% if dashboard.recurring_text %}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Type</th>
+									<th>Content</th>
+									<th>Count</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for item in dashboard.recurring_text %}
+									<tr>
+										<td>{{ item.item_type }}</td>
+										<td class="private-text">{{ private_text(item.content_text, item.logging_mode, item.content_hash) }}</td>
+										<td>{{ item.count }}</td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
+				{% else %}
+					<div class="empty">No recurring text rows.</div>
+				{% endif %}
+			</section>
+
+			<section class="section">
+				<h2>Tool Usage</h2>
+				{% if dashboard.tool_usage %}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Tool</th>
+									<th>Calls</th>
+									<th>Avg</th>
+									<th>p95</th>
+									<th>Failures</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for tool in dashboard.tool_usage %}
+									<tr>
+										<td>{{ tool.tool_type }}</td>
+										<td>{{ tool.call_count }}</td>
+										<td>{{ "%.0f ms"|format(tool.avg_duration_ms) if tool.avg_duration_ms is not none else "n/a" }}</td>
+										<td>{{ "%.0f ms"|format(tool.p95_duration_ms) if tool.p95_duration_ms is not none else "n/a" }}</td>
+										<td>{{ tool.failed_count }} ({{ "%.0f%%"|format(tool.failure_rate * 100) }})</td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
+				{% else %}
+					<div class="empty">No tool rows.</div>
+				{% endif %}
+			</section>
+		</section>
+
+		<section class="section">
+			<h2>Top Retrieved Sources</h2>
+			{% if dashboard.top_documents %}
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Document</th>
+								<th>Filename</th>
+								<th>Chunks</th>
+								<th>Avg Score</th>
+								<th>Low Score</th>
+							</tr>
+						</thead>
+						<tbody>
+							{% for document in dashboard.top_documents %}
+								<tr>
+									<td>{{ document.document_name }}</td>
+									<td>{{ document.filename }}</td>
+									<td>{{ document.chunk_count }}</td>
+									<td>{{ "%.2f"|format(document.avg_score) if document.avg_score is not none else "n/a" }}</td>
+									<td>{{ document.low_score_count }}</td>
+								</tr>
+							{% endfor %}
+						</tbody>
+					</table>
+				</div>
+			{% else %}
+				<div class="empty">No retrieval rows.</div>
+			{% endif %}
+		</section>
+	</main>
+
+	<script>
+		const activityData = {{ dashboard.charts.activity|tojson }};
+		const qualityData = {{ dashboard.charts.quality|tojson }};
+		const toolData = {{ dashboard.charts.tool_usage|tojson }};
+		const escalationData = {{ dashboard.charts.escalations|tojson }};
+		const retrievalScoreData = {{ dashboard.charts.retrieval_scores|tojson }};
+
+		function chartOrEmpty(id, config, labels, datasets) {
+			const canvas = document.getElementById(id);
+			if (!canvas || labels.length === 0 || datasets.every((dataset) => dataset.data.length === 0)) {
+				return;
+			}
+			new Chart(canvas, config);
+		}
+
+		function commonOptions(extra = {}) {
+			return {
+				responsive: true,
+				maintainAspectRatio: false,
+				plugins: {
+					legend: { position: "bottom" }
+				},
+				scales: {
+					x: { grid: { display: false } },
+					y: { beginAtZero: true }
+				},
+				...extra
+			};
+		}
+
+		window.addEventListener("load", () => {
+			if (!window.Chart) {
+				return;
+			}
+			chartOrEmpty("activityChart", {
+				type: "line",
+				data: {
+					labels: activityData.labels,
+					datasets: [
+						{ label: "Turns", data: activityData.turns, borderColor: "#0b5cad", backgroundColor: "rgb(11 92 173 / 16%)", tension: 0.25 },
+						{ label: "Escalations", data: activityData.escalations, borderColor: "#b3261e", backgroundColor: "rgb(179 38 30 / 16%)", tension: 0.25 }
+					]
+				},
+				options: commonOptions()
+			}, activityData.labels, [{ data: activityData.turns }, { data: activityData.escalations }]);
+
+			chartOrEmpty("qualityChart", {
+				type: "line",
+				data: {
+					labels: qualityData.labels,
+					datasets: [
+						{ label: "Avg Confidence", data: qualityData.avg_confidence, borderColor: "#227b66", backgroundColor: "rgb(34 123 102 / 16%)", yAxisID: "score", tension: 0.25 },
+						{ label: "Avg Agreement", data: qualityData.avg_source_agreement, borderColor: "#6c4ab6", backgroundColor: "rgb(108 74 182 / 16%)", yAxisID: "score", tension: 0.25 },
+						{ label: "Avg Latency ms", data: qualityData.avg_duration_ms, borderColor: "#a36b00", backgroundColor: "rgb(163 107 0 / 16%)", yAxisID: "latency", tension: 0.25 }
+					]
+				},
+				options: commonOptions({
+					scales: {
+						x: { grid: { display: false } },
+						score: { beginAtZero: true, max: 100, position: "left" },
+						latency: { beginAtZero: true, position: "right", grid: { drawOnChartArea: false } }
+					}
+				})
+			}, qualityData.labels, [
+				{ data: qualityData.avg_confidence },
+				{ data: qualityData.avg_source_agreement },
+				{ data: qualityData.avg_duration_ms }
+			]);
+
+			chartOrEmpty("toolChart", {
+				type: "bar",
+				data: {
+					labels: toolData.labels,
+					datasets: [
+						{ label: "Calls", data: toolData.calls, backgroundColor: "#0b5cad" },
+						{ label: "Failures", data: toolData.failures, backgroundColor: "#b3261e" }
+					]
+				},
+				options: commonOptions()
+			}, toolData.labels, [{ data: toolData.calls }, { data: toolData.failures }]);
+
+			chartOrEmpty("scoreChart", {
+				type: "bar",
+				data: {
+					labels: retrievalScoreData.labels,
+					datasets: [
+						{ label: "Retrieved Chunks", data: retrievalScoreData.counts, backgroundColor: "#227b66" }
+					]
+				},
+				options: commonOptions()
+			}, retrievalScoreData.labels, [{ data: retrievalScoreData.counts }]);
+
+			chartOrEmpty("escalationStatusChart", {
+				type: "doughnut",
+				data: {
+					labels: escalationData.status_labels,
+					datasets: [
+						{ data: escalationData.status_counts, backgroundColor: ["#b3261e", "#a36b00", "#227b66", "#65736f"] }
+					]
+				},
+				options: commonOptions({ scales: {} })
+			}, escalationData.status_labels, [{ data: escalationData.status_counts }]);
+
+			chartOrEmpty("escalationTypeChart", {
+				type: "doughnut",
+				data: {
+					labels: escalationData.type_labels,
+					datasets: [
+						{ data: escalationData.type_counts, backgroundColor: ["#b3261e", "#0b5cad", "#6c4ab6"] }
+					]
+				},
+				options: commonOptions({ scales: {} })
+			}, escalationData.type_labels, [{ data: escalationData.type_counts }]);
+		});
+	</script>
+</body>
+</html>

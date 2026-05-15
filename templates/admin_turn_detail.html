@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>CARIS Turn Detail</title>
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<style>
+		:root {
+			color-scheme: light;
+			--bg: #f5f8f7;
+			--surface: #ffffff;
+			--surface-alt: #eef5f3;
+			--text: #17211f;
+			--muted: #65736f;
+			--border: #d7e2de;
+			--primary: #0b5cad;
+			--danger: #b3261e;
+			--warning: #a36b00;
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		* { box-sizing: border-box; }
+		body {
+			background: var(--bg);
+			color: var(--text);
+			margin: 0;
+		}
+		a { color: var(--primary); }
+		.shell {
+			margin: 0 auto;
+			max-width: 1380px;
+			padding: 28px 18px 36px;
+		}
+		.topbar {
+			align-items: center;
+			display: flex;
+			gap: 16px;
+			justify-content: space-between;
+			margin-bottom: 20px;
+		}
+		h1 {
+			font-size: 1.55rem;
+			letter-spacing: 0;
+			margin: 0;
+		}
+		.nav-actions {
+			align-items: center;
+			display: flex;
+			flex-wrap: wrap;
+			gap: 10px;
+		}
+		.nav-actions a,
+		.nav-actions button,
+		.review-form button {
+			background: #ffffff;
+			border: 1px solid var(--primary);
+			border-radius: 8px;
+			color: var(--primary);
+			cursor: pointer;
+			font: inherit;
+			font-weight: 700;
+			padding: 8px 11px;
+			text-decoration: none;
+		}
+		.nav-actions a:hover,
+		.nav-actions a:focus,
+		.nav-actions button:hover,
+		.nav-actions button:focus,
+		.review-form button:hover,
+		.review-form button:focus {
+			background: var(--primary);
+			color: #ffffff;
+		}
+		.metrics {
+			display: grid;
+			gap: 10px;
+			grid-template-columns: repeat(5, minmax(0, 1fr));
+			margin-bottom: 16px;
+		}
+		.metric,
+		.section {
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			overflow: hidden;
+		}
+		.metric {
+			min-height: 82px;
+			padding: 12px;
+		}
+		.metric-label {
+			color: var(--muted);
+			font-size: 0.78rem;
+			font-weight: 600;
+		}
+		.metric-value {
+			font-size: 1.2rem;
+			font-weight: 700;
+			line-height: 1.25;
+			margin-top: 4px;
+			overflow-wrap: anywhere;
+		}
+		.section {
+			margin-bottom: 16px;
+		}
+		.section h2 {
+			background: var(--surface-alt);
+			border-bottom: 1px solid var(--border);
+			font-size: 0.98rem;
+			margin: 0;
+			padding: 11px 13px;
+		}
+		.row-detail {
+			border-bottom: 1px solid var(--border);
+			padding: 0;
+		}
+		.row-detail:last-child {
+			border-bottom: 0;
+		}
+		summary {
+			cursor: pointer;
+			font-weight: 700;
+			padding: 11px 13px;
+		}
+		.summary-part {
+			color: var(--muted);
+			font-weight: 600;
+			margin-left: 10px;
+		}
+		.field-grid {
+			display: grid;
+			grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+			margin: 0;
+		}
+		.field-grid dt,
+		.field-grid dd {
+			border-top: 1px solid var(--border);
+			margin: 0;
+			padding: 9px 11px;
+		}
+		.field-grid dt {
+			background: #fbfdfc;
+			color: var(--muted);
+			font-size: 0.78rem;
+			font-weight: 700;
+			text-transform: uppercase;
+		}
+		.field-grid dd {
+			overflow-wrap: anywhere;
+			white-space: pre-wrap;
+		}
+		.json-block {
+			background: #f7faf9;
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			margin: 0;
+			max-height: 360px;
+			overflow: auto;
+			padding: 10px;
+			white-space: pre-wrap;
+		}
+		.empty,
+		.muted {
+			color: var(--muted);
+		}
+		.empty {
+			padding: 16px;
+		}
+		.mono {
+			font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+			font-size: 0.82rem;
+		}
+		.review-form {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 8px;
+			padding: 11px 13px;
+		}
+		.review-form input,
+		.review-form select {
+			border: 1px solid var(--border);
+			border-radius: 6px;
+			font: inherit;
+			padding: 7px 8px;
+		}
+		@media (max-width: 900px) {
+			.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+			.field-grid { grid-template-columns: 1fr; }
+			.topbar { align-items: flex-start; flex-direction: column; }
+		}
+		@media (max-width: 560px) {
+			.metrics { grid-template-columns: 1fr; }
+		}
+	</style>
+</head>
+<body>
+{% macro render_value(value) -%}
+	{%- if value is none -%}
+		<span class="muted">n/a</span>
+	{%- elif value is mapping or (value is sequence and value is not string) -%}
+		<pre class="json-block">{{ value|tojson(indent=2) }}</pre>
+	{%- else -%}
+		{{ value }}
+	{%- endif -%}
+{%- endmacro %}
+
+{% macro field_grid(row, fields) -%}
+	<dl class="field-grid">
+		{% for field in fields %}
+			<dt>{{ field }}</dt>
+			<dd>{{ render_value(row.get(field)) }}</dd>
+		{% endfor %}
+	</dl>
+{%- endmacro %}
+
+{% macro row_list(title, rows, fields, summary_fields) -%}
+	<section class="section">
+		<h2>{{ title }} ({{ rows|length }})</h2>
+		{% if rows %}
+			{% for row in rows %}
+				<details class="row-detail" {{ "open" if loop.first else "" }}>
+					<summary>
+						{{ title[:-1] if title.endswith("s") else title }} {{ loop.index }}
+						{% for field in summary_fields %}
+							<span class="summary-part">{{ field }}: {{ row.get(field) if row.get(field) is not none else "n/a" }}</span>
+						{% endfor %}
+					</summary>
+					{{ field_grid(row, fields) }}
+				</details>
+			{% endfor %}
+		{% else %}
+			<div class="empty">No rows.</div>
+		{% endif %}
+	</section>
+{%- endmacro %}
+
+	<main class="shell">
+		<header class="topbar">
+			<h1>CARIS Turn Detail</h1>
+			<nav class="nav-actions" aria-label="Primary">
+				<a href="{{ url_for('admin_dashboard') }}">Admin Dashboard</a>
+				<a href="{{ url_for('index') }}">Home</a>
+				<a href="{{ new_chat_url }}">New SimpleChat</a>
+				<form method="post" action="{{ url_for('logout') }}">
+					<button type="submit">Logout</button>
+				</form>
+			</nav>
+		</header>
+
+		<section class="metrics" aria-label="Turn summary">
+			<div class="metric">
+				<div class="metric-label">Turn</div>
+				<div class="metric-value mono">{{ detail.turn.turn_id[:16] }}</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">User</div>
+				<div class="metric-value">{{ detail.turn.username or detail.turn.user_id or "unknown" }}</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Status</div>
+				<div class="metric-value">{{ detail.turn.status }}</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Latency</div>
+				<div class="metric-value">{{ "%.0f ms"|format(detail.turn.duration_ms) if detail.turn.duration_ms is not none else "n/a" }}</div>
+			</div>
+			<div class="metric">
+				<div class="metric-label">Evidence</div>
+				<div class="metric-value">{{ detail.turn.citation_count }} citations</div>
+			</div>
+		</section>
+
+		<section class="section">
+			<h2>Turn Row</h2>
+			{{ field_grid(detail.turn, [
+				"turn_id",
+				"username",
+				"user_id",
+				"chat_id_hash",
+				"turn_idx",
+				"started_at",
+				"responded_at",
+				"status",
+				"duration_ms",
+				"tool_iterations",
+				"user_message_hash",
+				"user_message_chars",
+				"user_message_logging_mode",
+				"user_message_text",
+				"response_hash",
+				"response_chars",
+				"response_word_count",
+				"response_logging_mode",
+				"response_text",
+				"citation_count",
+				"evidence_density_per_100_words",
+				"caris_version",
+				"details"
+			]) }}
+		</section>
+
+		{% if detail.evaluation %}
+			<section class="section">
+				<h2>Evaluation Row</h2>
+				{{ field_grid(detail.evaluation, [
+					"turn_id",
+					"source_agreement_score",
+					"source_agreement_reason_hash",
+					"source_agreement_reason_logging_mode",
+					"source_agreement_reason_text",
+					"confidence_score",
+					"uncertainty_reasons",
+					"details",
+					"caris_version"
+				]) }}
+			</section>
+		{% else %}
+			<section class="section">
+				<h2>Evaluation Row</h2>
+				<div class="empty">No row.</div>
+			</section>
+		{% endif %}
+
+		{{ row_list("Claims", detail.claims, [
+			"claim_id",
+			"turn_id",
+			"claim_idx",
+			"claim_hash",
+			"claim_logging_mode",
+			"claim_text",
+			"linked_citation_count",
+			"details",
+			"caris_version"
+		], ["claim_idx", "linked_citation_count"]) }}
+
+		{{ row_list("Notes", detail.notes, [
+			"note_id",
+			"turn_id",
+			"note_type",
+			"note_idx",
+			"content_hash",
+			"content_logging_mode",
+			"content_text",
+			"caris_version"
+		], ["note_type", "note_idx"]) }}
+
+		{{ row_list("Citations", detail.citations, [
+			"turn_citation_id",
+			"turn_id",
+			"citation_idx",
+			"dc_id",
+			"doc_id",
+			"retrieval_id",
+			"score",
+			"document_name",
+			"filename",
+			"page_start",
+			"page_end",
+			"caris_version"
+		], ["citation_idx", "document_name", "page_start"]) }}
+
+		{{ row_list("Claim Citation Links", detail.claim_citations, [
+			"claim_id",
+			"claim_idx",
+			"claim_hash",
+			"turn_citation_id",
+			"citation_idx",
+			"support_role",
+			"dc_id",
+			"doc_id",
+			"retrieval_id",
+			"score",
+			"document_name",
+			"filename",
+			"page_start",
+			"page_end"
+		], ["claim_idx", "citation_idx", "support_role"]) }}
+
+		<section class="section">
+			<h2>Escalations ({{ detail.escalations|length }})</h2>
+			{% if detail.escalations %}
+				{% for escalation in detail.escalations %}
+					<details class="row-detail" {{ "open" if loop.first else "" }}>
+						<summary>
+							Escalation {{ loop.index }}
+							<span class="summary-part">type: {{ escalation.escalation_type }}</span>
+							<span class="summary-part">status: {{ escalation.review_status }}</span>
+							<span class="summary-part">confidence: {{ escalation.confidence }}</span>
+						</summary>
+						{{ field_grid(escalation, [
+							"escalation_id",
+							"turn_id",
+							"escalation_type",
+							"confidence",
+							"reason_hash",
+							"reason_logging_mode",
+							"reason_text",
+							"review_status",
+							"reviewed_at",
+							"reviewer_user_id",
+							"reviewer_username",
+							"review_notes",
+							"created_at",
+							"caris_version"
+						]) }}
+						<form class="review-form" method="post" action="{{ url_for('admin_escalation_review', escalation_id=escalation.escalation_id) }}">
+							<select name="review_status">
+								{% for status in ["new", "acknowledged", "resolved", "dismissed"] %}
+									<option value="{{ status }}" {{ "selected" if status == escalation.review_status else "" }}>{{ status }}</option>
+								{% endfor %}
+							</select>
+							<input name="review_notes" placeholder="Review note">
+							<button type="submit">Save</button>
+						</form>
+					</details>
+				{% endfor %}
+			{% else %}
+				<div class="empty">No rows.</div>
+			{% endif %}
+		</section>
+
+		{{ row_list("Tool Calls", detail.tools, [
+			"tool_call_id",
+			"turn_id",
+			"iteration",
+			"sequence_idx",
+			"batch_id",
+			"tool_type",
+			"started_at",
+			"finished_at",
+			"duration_ms",
+			"status",
+			"request_details",
+			"result_details",
+			"error_type",
+			"error_message",
+			"caris_version"
+		], ["sequence_idx", "tool_type", "status"]) }}
+
+		{{ row_list("RAG Retrievals", detail.retrievals, [
+			"retrieval_id",
+			"tool_call_id",
+			"iteration",
+			"sequence_idx",
+			"query_hash",
+			"query_chars",
+			"query_logging_mode",
+			"query_text",
+			"range_start",
+			"range_end",
+			"document_name",
+			"document_filename",
+			"returned_count",
+			"range_exhausted",
+			"candidate_embedding_count",
+			"unique_chunk_count",
+			"chunk_chars_avg",
+			"score_top",
+			"score_lowest",
+			"score_avg",
+			"score_median",
+			"score_stddev",
+			"top_source_documents",
+			"embedding_duration_ms",
+			"db_duration_ms",
+			"caris_version",
+			"details"
+		], ["sequence_idx", "returned_count", "score_top"]) }}
+
+		{{ row_list("Retrieved Chunks", detail.retrieval_chunks, [
+			"retrieval_chunk_id",
+			"retrieval_id",
+			"tool_call_id",
+			"tool_sequence_idx",
+			"rank",
+			"dc_id",
+			"doc_id",
+			"document_name",
+			"filename",
+			"page_start",
+			"page_end",
+			"chunk_idx",
+			"chunk_chars",
+			"chunk_content",
+			"score",
+			"matched_embedding_type",
+			"matched_text",
+			"caris_version"
+		], ["rank", "document_name", "score"]) }}
+	</main>
+</body>
+</html>

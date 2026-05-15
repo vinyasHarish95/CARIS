@@ -1,0 +1,480 @@
+import json
+from pathlib import Path
+
+from psycopg import sql
+
+import backend.simple_chat as simple_chat_module
+from backend.admin_dashboard import load_admin_dashboard, load_admin_turn_detail
+from backend.auth import create_user
+from backend.observability import write_chat_turn_observation
+from backend.rag import (
+	ObservabilityTableNames,
+	RagTableNames,
+	RetrievedChunk,
+	RetrievedDocument,
+	RetrievedDocumentChunk,
+	connect_rag,
+	drop_observability_schema,
+	drop_rag_schema,
+	initialize_observability_schema,
+)
+from backend.rag.pdf_assets import PdfChunkPageSource, PdfImageAsset, PdfRenderedPage
+from backend.simple_chat import SimpleChatService, SimpleChatToolDispatcher
+
+
+TEST_TABLES = RagTableNames(
+	documents="test_obs_rag_documents",
+	document_chunks="test_obs_rag_document_chunks",
+	document_chunk_embeddings="test_obs_rag_document_chunk_embeddings",
+	rag_logs="test_obs_rag_logs",
+)
+TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
+	users="test_obs_users",
+	chat_turn_observations="test_obs_chat_turn_observations",
+	chat_tool_call_observations="test_obs_chat_tool_call_observations",
+	chat_rag_retrieval_observations="test_obs_chat_rag_retrieval_observations",
+	chat_rag_retrieval_chunks="test_obs_chat_rag_retrieval_chunks",
+	chat_turn_citations="test_obs_chat_turn_citations",
+	chat_response_claims="test_obs_chat_response_claims",
+	chat_response_claim_citations="test_obs_chat_response_claim_citations",
+	chat_turn_notes="test_obs_chat_turn_notes",
+	chat_turn_evaluations="test_obs_chat_turn_evaluations",
+	chat_turn_escalations="test_obs_chat_turn_escalations",
+)
+
+DOC_ID = "b" * 64
+CHUNK_ID = "a" * 64
+
+
+def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
+	monkeypatch.setattr(
+		simple_chat_module,
+		"try_write_rag_log",
+		lambda *args, **kwargs: None,
+	)
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		_insert_test_rag_source()
+		user = create_user("patient", "secret", "user", TEST_OBSERVABILITY_TABLES)
+		responses = iter(
+			[
+				json.dumps(
+					{
+						"type": "rag_query",
+						"query": "red incision after joint replacement",
+						"range_start": 0,
+						"range_end": 1,
+					}
+				),
+				json.dumps(
+					{"type": "see_page_containing_chunk", "chunk_id": CHUNK_ID}
+				),
+				json.dumps(
+					{
+						"type": "response_to_user",
+						"content": f"Call your care team about a red incision $cite{{{CHUNK_ID}}}.",
+						"key_claims": [
+							{
+								"claim": "A red incision should be discussed with the care team.",
+								"citation_chunk_ids": [CHUNK_ID],
+							}
+						],
+						"assumptions": ["The user is asking about their own incision."],
+						"open_questions": ["Is there drainage or fever?"],
+						"source_agreement": {
+							"score": 90,
+							"reason": "The cited source directly supports contacting the care team.",
+						},
+						"confidence": {
+							"score": 72,
+							"uncertainty_reasons": [
+								{
+									"reason": "insufficient_user_context",
+									"weight": 1.0,
+									"explanation": "The user did not describe other symptoms.",
+								}
+							],
+						},
+						"escalations": [
+							{
+								"type": "medical",
+								"confidence": 80,
+								"reason": "Incision redness may need clinical review.",
+							}
+						],
+					}
+				),
+			]
+		)
+		dispatcher = SimpleChatToolDispatcher(
+			rag_query=lambda query, n_res: [_retrieved_chunk()],
+			page_renderer=lambda chunk_id: PdfRenderedPage(
+				source=_source(chunk_id),
+				image=_image("pdfpage_" + chunk_id),
+			),
+		)
+		service = SimpleChatService(
+			dispatcher=dispatcher,
+			llm_responder=lambda messages: next(responses),
+			observation_writer=lambda observation: write_chat_turn_observation(
+				observation,
+				tables=TEST_OBSERVABILITY_TABLES,
+				rag_tables=TEST_TABLES,
+			),
+		)
+
+		service.handle_user_message(
+			"obs-chat",
+			"My incision is red",
+			user_id=user.user_id,
+		)
+
+		rows = _load_observation_rows()
+
+		assert rows["turn"] == (
+			user.user_id,
+			"finished",
+			1,
+			1,
+			"sha3_256",
+			None,
+			f"Call your care team about a red incision $cite{{{CHUNK_ID}}}.",
+		)
+		assert rows["tool_call_count"] == 2
+		assert rows["retrieval"] == (
+			1,
+			1,
+			"red incision after joint replacement",
+			"plaintext",
+			None,
+			None,
+		)
+		assert rows["retrieval_chunk"] == (
+			CHUNK_ID,
+			DOC_ID,
+			"Patients should call their care team for urgent symptoms.",
+		)
+		assert rows["citation"] == (CHUNK_ID, DOC_ID, "Patient Guide")
+		assert rows["claim"] == (
+			"A red incision should be discussed with the care team.",
+			1,
+		)
+		assert rows["note_count"] == 2
+		assert rows["evaluation"][:4] == (
+			90,
+			"The cited source directly supports contacting the care team.",
+			72,
+			"plaintext",
+		)
+		assert rows["evaluation"][4][0]["explanation"]["mode"] == "plaintext"
+		assert rows["evaluation"][4][0]["explanation"]["text"] == (
+			"The user did not describe other symptoms."
+		)
+		assert rows["escalation"] == (
+			"medical",
+			80,
+			"Incision redness may need clinical review.",
+			"plaintext",
+		)
+
+		dashboard = load_admin_dashboard(TEST_OBSERVABILITY_TABLES)
+
+		assert dashboard.summary.turn_count == 1
+		assert dashboard.summary.retrieval_count == 1
+		assert dashboard.summary.new_escalation_count == 1
+		assert dashboard.summary.total_claims == 1
+		assert dashboard.summary.total_notes == 2
+		assert dashboard.escalations[0].escalation_type == "medical"
+		assert dashboard.escalations[0].reason_text == (
+			"Incision redness may need clinical review."
+		)
+		assert dashboard.top_documents[0].document_name == "Patient Guide"
+		assert dashboard.user_summaries[0].username == "patient"
+		assert dashboard.repeated_queries[0].call_count == 1
+		assert dashboard.repeated_queries[0].query_text == (
+			"red incision after joint replacement"
+		)
+		assert {row.tool_type: row.call_count for row in dashboard.tool_usage} == {
+			"rag_query": 1,
+			"see_page_containing_chunk": 1,
+		}
+		assert {row.item_type for row in dashboard.recurring_text} == {
+			"assumption",
+			"claim",
+			"open_question",
+		}
+		assert {row.item_type for row in dashboard.recent_text} == {
+			"assumption",
+			"claim",
+			"open_question",
+		}
+		assert {
+			row.content_text
+			for row in dashboard.recent_text
+		} == {
+			"A red incision should be discussed with the care team.",
+			"The user is asking about their own incision.",
+			"Is there drainage or fever?",
+		}
+		assert dashboard.recent_evaluations[0].confidence_score == 72
+		assert dashboard.recent_evaluations[0].source_agreement_reason_text == (
+			"The cited source directly supports contacting the care team."
+		)
+		assert dashboard.charts.activity["turns"] == [1]
+
+		turn_detail = load_admin_turn_detail(
+			dashboard.recent_turns[0].turn_id,
+			TEST_OBSERVABILITY_TABLES,
+		)
+
+		assert turn_detail is not None
+		assert turn_detail.turn["username"] == "patient"
+		assert len(turn_detail.tools) == 2
+		assert len(turn_detail.retrievals) == 1
+		assert len(turn_detail.retrieval_chunks) == 1
+		assert len(turn_detail.citations) == 1
+		assert len(turn_detail.claims) == 1
+		assert len(turn_detail.claim_citations) == 1
+		assert len(turn_detail.notes) == 2
+		assert turn_detail.evaluation is not None
+		assert turn_detail.evaluation["confidence_score"] == 72
+		assert len(turn_detail.escalations) == 1
+		assert turn_detail.claims[0]["claim_text"] == (
+			"A red incision should be discussed with the care team."
+		)
+		assert {note["content_text"] for note in turn_detail.notes} == {
+			"The user is asking about their own incision.",
+			"Is there drainage or fever?",
+		}
+		assert turn_detail.retrievals[0]["query_text"] == (
+			"red incision after joint replacement"
+		)
+		assert turn_detail.retrieval_chunks[0]["chunk_content"] == (
+			"Patients should call their care team for urgent symptoms."
+		)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def _insert_test_rag_source() -> None:
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						doc_id,
+						emb_mod_slug,
+						extractor_slug,
+						name,
+						filename,
+						content_hash,
+						extracted_text_hash
+					)
+					VALUES (%s, %s, %s, %s, %s, %s, %s)
+					"""
+				).format(sql.Identifier(TEST_TABLES.documents)),
+				(
+					DOC_ID,
+					"openai/text-embedding-3-large",
+					"pdfminer.six==20260107",
+					"Patient Guide",
+					"patient-guide.pdf",
+					"e" * 64,
+					"f" * 64,
+				),
+			)
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						dc_id,
+						source_doc_id,
+						chunk_idx,
+						content,
+						content_hash,
+						page_start,
+						page_end
+					)
+					VALUES (%s, %s, %s, %s, %s, %s, %s)
+					"""
+				).format(sql.Identifier(TEST_TABLES.document_chunks)),
+				(
+					CHUNK_ID,
+					DOC_ID,
+					3,
+					"Patients should call their care team for urgent symptoms.",
+					"c" * 64,
+					5,
+					5,
+				),
+			)
+
+
+def _load_observation_rows() -> dict[str, object]:
+	with connect_rag() as conn:
+		with conn.transaction():
+			turn = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						user_id,
+						status,
+						citation_count,
+						response_word_count > 0,
+						user_message_logging_mode,
+						user_message_text,
+						response_text
+					FROM {}
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_observations))
+			).fetchone()
+			tool_call_count = conn.execute(
+				sql.SQL("SELECT count(*) FROM {}").format(
+					sql.Identifier(
+						TEST_OBSERVABILITY_TABLES.chat_tool_call_observations
+					)
+				)
+			).fetchone()
+			retrieval = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						returned_count,
+						range_end,
+						query_text,
+						query_logging_mode,
+						document_name,
+						document_filename
+					FROM {}
+					"""
+				).format(
+					sql.Identifier(
+						TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_observations
+					)
+				)
+			).fetchone()
+			retrieval_chunk = conn.execute(
+				sql.SQL("SELECT dc_id, doc_id, chunk_content FROM {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_chunks)
+				)
+			).fetchone()
+			citation = conn.execute(
+				sql.SQL("SELECT dc_id, doc_id, document_name FROM {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_citations)
+				)
+			).fetchone()
+			claim = conn.execute(
+				sql.SQL(
+					"""
+					SELECT c.claim_text, count(cc.turn_citation_id)
+					FROM {} c
+					LEFT JOIN {} cc ON cc.claim_id = c.claim_id
+					GROUP BY c.claim_id, c.claim_text
+					"""
+				).format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_response_claims),
+					sql.Identifier(
+						TEST_OBSERVABILITY_TABLES.chat_response_claim_citations
+					),
+				)
+			).fetchone()
+			note_count = conn.execute(
+				sql.SQL("SELECT count(*) FROM {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_notes)
+				)
+			).fetchone()
+			evaluation = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						source_agreement_score,
+						source_agreement_reason_text,
+						confidence_score,
+						source_agreement_reason_logging_mode,
+						uncertainty_reasons
+					FROM {}
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_evaluations))
+			).fetchone()
+			escalation = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						escalation_type,
+						confidence,
+						reason_text,
+						reason_logging_mode
+					FROM {}
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_escalations))
+			).fetchone()
+	return {
+		"turn": turn,
+		"tool_call_count": tool_call_count[0],
+		"retrieval": retrieval,
+		"retrieval_chunk": retrieval_chunk,
+		"citation": citation,
+		"claim": claim,
+		"note_count": note_count[0],
+		"evaluation": evaluation,
+		"escalation": escalation,
+	}
+
+
+def _retrieved_chunk() -> RetrievedChunk:
+	return RetrievedChunk(
+		chunk=RetrievedDocumentChunk(
+			dc_id=CHUNK_ID,
+			source_doc_id=DOC_ID,
+			chunk_idx=3,
+			content="Patients should call their care team for urgent symptoms.",
+			content_hash="c" * 64,
+			page_start=5,
+			page_end=5,
+			above_dc_id=None,
+			below_dc_id=None,
+		),
+		document=RetrievedDocument(
+			doc_id=DOC_ID,
+			emb_mod_slug="openai/text-embedding-3-large",
+			extractor_slug="pdfminer.six==20260107",
+			name="Patient Guide",
+			filename="patient-guide.pdf",
+			content_hash="e" * 64,
+			extracted_text_hash="f" * 64,
+		),
+		score=0.91,
+		matched_embedding_type="qa",
+		matched_text="When should I call my care team?",
+	)
+
+
+def _source(chunk_id: str = CHUNK_ID) -> PdfChunkPageSource:
+	return PdfChunkPageSource(
+		chunk_id=chunk_id,
+		document_id=DOC_ID,
+		document_name="Patient Guide",
+		filename="patient-guide.pdf",
+		page_start=5,
+		page_end=5,
+		page_number=5,
+		chunk_content="Patients should call their care team for urgent symptoms.",
+		source_path=Path("patient-guide.pdf"),
+	)
+
+
+def _image(image_id: str) -> PdfImageAsset:
+	return PdfImageAsset(
+		image_id=image_id,
+		source=_source(),
+		image_index=0,
+		name="page.png",
+		mime_type="image/png",
+		data=b"\x89PNG\r\n\x1a\n",
+		width=10,
+		height=20,
+	)

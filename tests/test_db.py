@@ -1,15 +1,21 @@
 import pytest
+from psycopg import sql
 
 from backend.rag import (
 	InvalidTableNameError,
+	ObservabilityTableNames,
 	RagTableNames,
 	connect_rag,
 	create_rag_connection_pool,
+	drop_observability_schema,
 	drop_rag_schema,
+	initialize_observability_schema,
 	initialize_rag_schema,
+	observability_schema_exists,
 	rag_schema_exists,
 	vector_extension_exists,
 )
+from version import CARIS_VERSION
 
 
 TEST_TABLES = RagTableNames(
@@ -18,11 +24,29 @@ TEST_TABLES = RagTableNames(
 	document_chunk_embeddings="test_rag_document_chunk_embeddings",
 	rag_logs="test_rag_logs",
 )
+TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
+	users="test_users",
+	chat_turn_observations="test_chat_turn_observations",
+	chat_tool_call_observations="test_chat_tool_call_observations",
+	chat_rag_retrieval_observations="test_chat_rag_retrieval_observations",
+	chat_rag_retrieval_chunks="test_chat_rag_retrieval_chunks",
+	chat_turn_citations="test_chat_turn_citations",
+	chat_response_claims="test_chat_response_claims",
+	chat_response_claim_citations="test_chat_response_claim_citations",
+	chat_turn_notes="test_chat_turn_notes",
+	chat_turn_evaluations="test_chat_turn_evaluations",
+	chat_turn_escalations="test_chat_turn_escalations",
+)
 
 
 def test_rag_table_names_reject_invalid_identifier() -> None:
 	with pytest.raises(InvalidTableNameError):
 		RagTableNames(documents="bad-name").validate()
+
+
+def test_observability_table_names_reject_invalid_identifier() -> None:
+	with pytest.raises(InvalidTableNameError):
+		ObservabilityTableNames(users="bad-name").validate()
 
 
 def test_initialize_rag_schema_live_test_tables() -> None:
@@ -35,6 +59,146 @@ def test_initialize_rag_schema_live_test_tables() -> None:
 		assert rag_schema_exists(TEST_TABLES)
 		assert vector_extension_exists()
 	finally:
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_initialize_observability_schema_live_test_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		assert not observability_schema_exists(TEST_OBSERVABILITY_TABLES)
+
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+
+		assert rag_schema_exists(TEST_TABLES)
+		assert observability_schema_exists(TEST_OBSERVABILITY_TABLES)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_initialize_observability_schema_creates_supporting_indexes() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		expected_indexes = {
+			f"{TEST_OBSERVABILITY_TABLES.users}_username_lower_idx",
+			f"{TEST_OBSERVABILITY_TABLES.users}_role_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_user_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_user_started_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_started_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_status_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_status_started_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_tool_call_observations}_turn_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_tool_call_observations}_tool_type_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_observations}_query_hash_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_chunks}_retrieval_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_chunks}_dc_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_chunks}_document_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_chunks}_score_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_citations}_turn_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_citations}_dc_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_response_claims}_turn_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_response_claims}_claim_hash_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_notes}_turn_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_notes}_type_hash_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_evaluations}_confidence_score_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_evaluations}_source_agreement_score_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_turn_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_type_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_review_status_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_review_status_created_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_created_at_idx",
+		}
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				rows = conn.execute(
+					"""
+					SELECT indexname
+					FROM pg_indexes
+					WHERE schemaname = current_schema()
+					AND indexname = ANY(%s)
+					""",
+					(list(expected_indexes),),
+				).fetchall()
+
+		assert {row[0] for row in rows} == expected_indexes
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_observability_schema_preserves_turn_when_user_deleted() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user_id = "a" * 64
+		turn_id = "b" * 64
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (user_id, username, password_hash, role)
+						VALUES (%s, %s, %s, %s)
+						"""
+					).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.users)),
+					(user_id, "patient", "$argon2id$fake", "user"),
+				)
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (
+							turn_id,
+							user_id,
+							chat_id_hash,
+							turn_idx,
+							status,
+							user_message_hash,
+							user_message_chars,
+							user_message_logging_mode,
+							caris_version
+						)
+						VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_observations)
+					),
+					(
+						turn_id,
+						user_id,
+						"c" * 64,
+						0,
+						"started",
+						"d" * 64,
+						12,
+						"sha3_256",
+						CARIS_VERSION,
+					),
+				)
+				conn.execute(
+					sql.SQL("DELETE FROM {} WHERE user_id = %s").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.users)
+					),
+					(user_id,),
+				)
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				row = conn.execute(
+					sql.SQL("SELECT user_id FROM {} WHERE turn_id = %s").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_observations)
+					),
+					(turn_id,),
+				).fetchone()
+
+		assert row == (None,)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
 
 

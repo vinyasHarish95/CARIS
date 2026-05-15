@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>CARIS Simple</title>
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<style>
+		:root {
+			color-scheme: light;
+			--bg: #f5f8f7;
+			--surface: #ffffff;
+			--text: #17211f;
+			--muted: #65736f;
+			--border: #d7e2de;
+			--primary: #0b5cad;
+			--primary-hover: #084887;
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		* { box-sizing: border-box; }
+		body {
+			background: var(--bg);
+			color: var(--text);
+			margin: 0;
+		}
+		a { color: var(--primary); }
+		a:hover, a:focus { color: var(--primary-hover); }
+		.shell {
+			margin: 0 auto;
+			max-width: 960px;
+			padding: 32px 20px;
+		}
+		.topbar {
+			align-items: center;
+			display: flex;
+			gap: 16px;
+			justify-content: space-between;
+			margin-bottom: 28px;
+		}
+		.brand {
+			font-size: 1.55rem;
+			font-weight: 700;
+			letter-spacing: 0;
+			margin: 0;
+		}
+		.nav-actions {
+			align-items: center;
+			display: flex;
+			flex-wrap: wrap;
+			gap: 10px;
+		}
+		.button,
+		button {
+			background: var(--primary);
+			border: 1px solid var(--primary);
+			border-radius: 8px;
+			color: #ffffff;
+			cursor: pointer;
+			display: inline-flex;
+			font: inherit;
+			font-weight: 700;
+			padding: 9px 13px;
+			text-decoration: none;
+		}
+		.button-secondary,
+		.nav-actions button {
+			background: #ffffff;
+			color: var(--primary);
+		}
+		.button:hover,
+		.button:focus,
+		button:hover,
+		button:focus {
+			background: var(--primary-hover);
+			border-color: var(--primary-hover);
+			color: #ffffff;
+		}
+		.layout {
+			display: grid;
+			gap: 18px;
+			grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr);
+		}
+		.panel {
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			padding: 20px;
+		}
+		.panel h2 {
+			font-size: 1.1rem;
+			margin: 0 0 14px;
+		}
+		.panel p {
+			color: var(--muted);
+			margin: 0 0 16px;
+		}
+		.status-list {
+			display: grid;
+			gap: 10px;
+			margin: 0;
+		}
+		.status-row {
+			display: flex;
+			justify-content: space-between;
+			gap: 14px;
+		}
+		.status-row dt {
+			color: var(--muted);
+		}
+		.status-row dd {
+			font-weight: 700;
+			margin: 0;
+			text-align: right;
+		}
+		@media (max-width: 760px) {
+			.layout { grid-template-columns: 1fr; }
+			.topbar { align-items: flex-start; flex-direction: column; }
+		}
+	</style>
+</head>
+<body>
+	<main class="shell">
+		<header class="topbar">
+			<h1 class="brand">CARIS Simple</h1>
+			<nav class="nav-actions" aria-label="Primary">
+				<a class="button button-secondary" href="{{ url_for('rag_status') }}">RAG Status</a>
+				{% if user and user.role == "admin" %}
+					<a class="button button-secondary" href="{{ url_for('admin_dashboard') }}">Simple Admin</a>
+				{% endif %}
+				<form method="post" action="{{ url_for('logout') }}">
+					<button type="submit">Logout</button>
+				</form>
+			</nav>
+		</header>
+		<section class="layout">
+			<div class="panel">
+				<h2>SimpleChat</h2>
+				<p>Start a fresh CARIS SimpleChat session.</p>
+				<a class="button" href="{{ new_chat_url }}">New SimpleChat</a>
+			</div>
+			<div class="panel">
+				<h2>Runtime</h2>
+				<dl class="status-list">
+					<div class="status-row">
+						<dt>Signed in</dt>
+						<dd>{{ user.username if user else "Disabled" }}</dd>
+					</div>
+					<div class="status-row">
+						<dt>Role</dt>
+						<dd>{{ user.role if user else "none" }}</dd>
+					</div>
+					<div class="status-row">
+						<dt>RAG</dt>
+						<dd>{{ "Ready" if rag_ingestion_result else "Not initialized" }}</dd>
+					</div>
+				</dl>
+			</div>
+		</section>
+	</main>
+</body>
+</html>

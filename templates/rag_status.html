@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>CARIS RAG Status</title>
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<style>
+		:root {
+			color-scheme: light;
+			--bg: #f5f8f7;
+			--surface: #ffffff;
+			--text: #17211f;
+			--muted: #65736f;
+			--border: #d7e2de;
+			--primary: #0b5cad;
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		* { box-sizing: border-box; }
+		body {
+			background: var(--bg);
+			color: var(--text);
+			margin: 0;
+		}
+		.shell {
+			margin: 0 auto;
+			max-width: 900px;
+			padding: 32px 20px;
+		}
+		.topbar {
+			align-items: center;
+			display: flex;
+			gap: 16px;
+			justify-content: space-between;
+			margin-bottom: 22px;
+		}
+		h1 {
+			font-size: 1.55rem;
+			letter-spacing: 0;
+			margin: 0;
+		}
+		a {
+			color: var(--primary);
+			font-weight: 700;
+		}
+		.panel {
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			padding: 20px;
+		}
+		.status {
+			display: inline-flex;
+			border-radius: 999px;
+			font-weight: 700;
+			padding: 4px 10px;
+		}
+		.status-ok {
+			background: #dff5e8;
+			color: #1d6b3a;
+		}
+		.status-missing {
+			background: #fff2cc;
+			color: #765500;
+		}
+		.grid {
+			display: grid;
+			gap: 12px;
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+			margin-top: 18px;
+		}
+		.metric {
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			padding: 14px;
+		}
+		.metric-label {
+			color: var(--muted);
+			font-size: 0.86rem;
+		}
+		.metric-value {
+			font-size: 1.35rem;
+			font-weight: 700;
+		}
+		.file-list {
+			margin: 18px 0 0;
+			padding-left: 20px;
+		}
+		@media (max-width: 700px) {
+			.grid { grid-template-columns: 1fr; }
+			.topbar { align-items: flex-start; flex-direction: column; }
+		}
+	</style>
+</head>
+<body>
+	<main class="shell">
+		<header class="topbar">
+			<h1>RAG Status</h1>
+			<a href="{{ url_for('index') }}">Home</a>
+		</header>
+		<section class="panel">
+			<span class="status {{ 'status-ok' if status_payload.status == 'ok' else 'status-missing' }}">{{ status_payload.status }}</span>
+			{% if status_payload.ingestion %}
+				<div class="grid">
+					<div class="metric">
+						<div class="metric-label">Configured</div>
+						<div class="metric-value">{{ status_payload.ingestion.configured_count }}</div>
+					</div>
+					<div class="metric">
+						<div class="metric-label">Reused</div>
+						<div class="metric-value">{{ status_payload.ingestion.reused_count }}</div>
+					</div>
+					<div class="metric">
+						<div class="metric-label">Prepared</div>
+						<div class="metric-value">{{ status_payload.ingestion.prepared_count }}</div>
+					</div>
+				</div>
+				{% if status_payload.ingestion.prepared_filenames %}
+					<ol class="file-list">
+						{% for filename in status_payload.ingestion.prepared_filenames %}
+							<li>{{ filename }}</li>
+						{% endfor %}
+					</ol>
+				{% endif %}
+			{% endif %}
+		</section>
+	</main>
+</body>
+</html>

@@ -1,8 +1,8 @@
-The smallest "unit" of an observable statistic is a chat message/turn. Specifically, this is from when the user sends an input, to when the LLM calls `respond_to_user`. These units can then be aggregated across chats, then users, then all users, etc. for composite/broad monitoring and observability. But conceptually, we focus on a single chat message/turn to clearly define what we keep track of.
+The smallest "unit" of an observable statistic is a chat message/turn. Specifically, this is from when the user sends an input, to when the LLM calls `response_to_user`. These units can then be aggregated across chats, then users, then all users, etc. for composite/broad monitoring and observability. But conceptually, we focus on a single chat message/turn to clearly define what we keep track of.
 
 ## Tool use statistics
 
-1. for each of the 5 non-`respond_to_user` tools, how many times they were called for this unit; record timing of each call as well
+1. for each of the 5 non-`response_to_user` tools, how many times they were called for this unit; record timing of each call as well
 2. for each RAG retrieval call, collect stats on the returned chunks (per individual call; can be aggregated later):
 	a. number of chunks returned
 	b. length of each chunk; average
@@ -11,9 +11,9 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 
 ## Response statistics
 
-1. response latency (i.e. how long from when user sends input to when LLM calls `respond_to_user`?)
+1. response latency (i.e. how long from when user sends input to when LLM calls `response_to_user`?)
 2. number of total citations
-3. number of key facts/claims/references/etc. (use a special field in `respond_to_user` to support gathering these details)
+3. number of key facts/claims/references/etc. (use special fields in `response_to_user` to support gathering these details)
 	a. for each such, e.g. "use chlorhexidine soap", how many/which citations were used to generate/support this part of the response?
 	b. furthermore, what were the used similarity scores, source document attribution, etc.?
 	c. these stats will probably be a list of (possibly nested) dicts
@@ -28,7 +28,7 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 2. confidence: an LLM-self-authored uncertainty/confidence score from 0 - 100, 100 = fully confident, 0 = absolutely no confidence
 	a. include a list of possible reasons for uncertainty, e.g. including but not limited to:
 		insufficient_user_context, insufficient_rag_grounding, conflicting_sources, unclear_user_request, etc., and other
-		accept a dict[str, float] where .values() adds to 1.0, i.e. each value is how much weight/contribution each reason above has
+		accept weights that add to 1.0, i.e. each value is how much weight/contribution each reason above has
 	b. note 1: if the LLM falls back to a generic "ask your doctor", etc. message, this does not mean confidence should be 100 because the LLM confidently knew this was the right way to respond; instead, it should actually be closer to 0 than to 100, indicating that there was a lack of substantive RAG information to produce a response to the user beyond a generic fallback message
 	c. note 2: the note 1 above does not apply to intentionally redirecting users to other sources/resources when going into out-of-scope rabbit holes, e.g. smoking cessation; see "# System Prompt" in `design_docs/chat.md` for more context
 3. escalation flags:
@@ -39,10 +39,258 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 
 # Database tables/schemas
 
-WIP...
+Use 64-character random, unique hex IDs from `secrets.token_hex(32)` for primary keys/ID fields.
+
+Use `users.user_id` for per-user and across-user aggregation. User deletion should not destroy historical observability rows; user FKs use `ON DELETE SET NULL`.
+
+Hash only direct user input by default. Plaintext direct user input is allowed only behind an explicit runtime toggle. Generated diagnostic/debug fields, including assistant responses, RAG queries, claims, assumptions, open questions, confidence explanations, source-agreement reasons, escalation reasons, and RAG document/chunk-derived content, are stored in plaintext because the admin/medical dashboard must make collected observations actionable.
+
+Every persistent table that records generated operational/observability records stores `caris_version` from `version.py`.
+
+Text hash columns are still populated for deduplication and grouping even when plaintext is stored.
+
+## users
+
+```sql
+CREATE TABLE users (
+	user_id char(64) PRIMARY KEY,
+	username text NOT NULL CHECK (length(btrim(username)) > 0),
+	password_hash text NOT NULL CHECK (password_hash LIKE '$argon2%'),
+	role text NOT NULL CHECK (role IN ('user', 'admin'))
+);
+
+CREATE UNIQUE INDEX users_username_lower_idx ON users (lower(username));
+CREATE INDEX users_role_idx ON users (role);
+```
+
+## chat_turn_observations
+
+One row per user message/assistant response unit.
+
+```sql
+CREATE TABLE chat_turn_observations (
+	turn_id char(64) PRIMARY KEY,
+	user_id char(64) REFERENCES users(user_id) ON DELETE SET NULL,
+	chat_id_hash char(64) NOT NULL,
+	turn_idx integer NOT NULL CHECK (turn_idx >= 0),
+	started_at timestamptz NOT NULL DEFAULT now(),
+	responded_at timestamptz,
+	status text NOT NULL CHECK (status IN ('started', 'finished', 'failed', 'iteration_cap')),
+	duration_ms numeric CHECK (duration_ms >= 0),
+	tool_iterations integer NOT NULL DEFAULT 0 CHECK (tool_iterations >= 0),
+	user_message_hash char(64) NOT NULL,
+	user_message_chars integer NOT NULL CHECK (user_message_chars >= 0),
+	user_message_logging_mode text NOT NULL CHECK (user_message_logging_mode IN ('sha3_256', 'plaintext')),
+	user_message_text text,
+	response_hash char(64),
+	response_chars integer CHECK (response_chars >= 0),
+	response_word_count integer CHECK (response_word_count >= 0),
+	response_logging_mode text CHECK (response_logging_mode IN ('sha3_256', 'plaintext')),
+	response_text text,
+	citation_count integer NOT NULL DEFAULT 0 CHECK (citation_count >= 0),
+	evidence_density_per_100_words numeric CHECK (evidence_density_per_100_words >= 0),
+	caris_version text NOT NULL,
+	details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	CHECK (user_message_logging_mode = 'plaintext' OR user_message_text IS NULL),
+	CHECK (response_logging_mode = 'plaintext' OR response_text IS NULL),
+	UNIQUE (chat_id_hash, turn_idx)
+);
+```
+
+## chat_tool_call_observations
+
+One row per non-`response_to_user` tool call. Batched tool calls still get one row per actual tool call and share `batch_id`.
+
+```sql
+CREATE TABLE chat_tool_call_observations (
+	tool_call_id char(64) PRIMARY KEY,
+	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
+	iteration integer NOT NULL CHECK (iteration >= 1),
+	sequence_idx integer NOT NULL CHECK (sequence_idx >= 0),
+	batch_id char(64),
+	tool_type text NOT NULL CHECK (tool_type IN ('rag_query', 'rag_neighbor', 'see_page_containing_chunk', 'image_ids_from_page_by_chunk', 'view_image_by_id')),
+	started_at timestamptz NOT NULL DEFAULT now(),
+	finished_at timestamptz,
+	duration_ms numeric CHECK (duration_ms >= 0),
+	status text NOT NULL CHECK (status IN ('started', 'finished', 'failed')),
+	request_details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	result_details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	error_type text,
+	error_message text,
+	caris_version text NOT NULL,
+	UNIQUE (turn_id, sequence_idx)
+);
+```
+
+## chat_rag_retrieval_observations
+
+One row per `rag_query` tool call.
+
+```sql
+CREATE TABLE chat_rag_retrieval_observations (
+	retrieval_id char(64) PRIMARY KEY,
+	tool_call_id char(64) NOT NULL UNIQUE REFERENCES chat_tool_call_observations(tool_call_id) ON DELETE CASCADE,
+	query_hash char(64) NOT NULL,
+	query_chars integer NOT NULL CHECK (query_chars >= 0),
+	query_logging_mode text NOT NULL CHECK (query_logging_mode IN ('sha3_256', 'plaintext')),
+	query_text text,
+	range_start integer NOT NULL CHECK (range_start >= 0),
+	range_end integer NOT NULL CHECK (range_end > range_start),
+	document_name text,
+	document_filename text,
+	returned_count integer NOT NULL CHECK (returned_count >= 0),
+	range_exhausted boolean NOT NULL,
+	candidate_embedding_count integer CHECK (candidate_embedding_count >= 0),
+	unique_chunk_count integer CHECK (unique_chunk_count >= 0),
+	chunk_chars_avg numeric CHECK (chunk_chars_avg >= 0),
+	score_top double precision,
+	score_lowest double precision,
+	score_avg double precision,
+	score_median double precision,
+	score_stddev double precision,
+	top_source_documents jsonb NOT NULL DEFAULT '[]'::jsonb,
+	embedding_duration_ms numeric CHECK (embedding_duration_ms >= 0),
+	db_duration_ms numeric CHECK (db_duration_ms >= 0),
+	caris_version text NOT NULL,
+	details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	CHECK (query_logging_mode = 'plaintext' OR query_text IS NULL)
+);
+```
+
+## chat_rag_retrieval_chunks
+
+One row per returned chunk. RAG-derived fields are kept in plaintext.
+
+```sql
+CREATE TABLE chat_rag_retrieval_chunks (
+	retrieval_chunk_id char(64) PRIMARY KEY,
+	retrieval_id char(64) NOT NULL REFERENCES chat_rag_retrieval_observations(retrieval_id) ON DELETE CASCADE,
+	rank integer NOT NULL CHECK (rank >= 0),
+	dc_id char(64) REFERENCES document_chunks(dc_id) ON DELETE SET NULL,
+	doc_id char(64) REFERENCES documents(doc_id) ON DELETE SET NULL,
+	document_name text NOT NULL,
+	filename text NOT NULL,
+	page_start integer NOT NULL CHECK (page_start >= 1),
+	page_end integer NOT NULL CHECK (page_end >= page_start),
+	chunk_idx integer NOT NULL CHECK (chunk_idx >= 0),
+	chunk_chars integer NOT NULL CHECK (chunk_chars >= 0),
+	chunk_content text NOT NULL,
+	score double precision,
+	matched_embedding_type text CHECK (matched_embedding_type IN ('direct', 'qa', 'completion')),
+	matched_text text,
+	caris_version text NOT NULL,
+	UNIQUE (retrieval_id, rank)
+);
+```
+
+## response interpretation and monitoring
+
+```sql
+CREATE TABLE chat_turn_citations (
+	turn_citation_id char(64) PRIMARY KEY,
+	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
+	citation_idx integer NOT NULL CHECK (citation_idx >= 0),
+	dc_id char(64) REFERENCES document_chunks(dc_id) ON DELETE SET NULL,
+	doc_id char(64) REFERENCES documents(doc_id) ON DELETE SET NULL,
+	retrieval_id char(64) REFERENCES chat_rag_retrieval_observations(retrieval_id) ON DELETE SET NULL,
+	score double precision,
+	document_name text NOT NULL,
+	filename text NOT NULL,
+	page_start integer NOT NULL CHECK (page_start >= 1),
+	page_end integer NOT NULL CHECK (page_end >= page_start),
+	caris_version text NOT NULL,
+	UNIQUE (turn_id, citation_idx)
+);
+
+CREATE TABLE chat_response_claims (
+	claim_id char(64) PRIMARY KEY,
+	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
+	claim_idx integer NOT NULL CHECK (claim_idx >= 0),
+	claim_hash char(64) NOT NULL,
+	claim_logging_mode text NOT NULL CHECK (claim_logging_mode IN ('sha3_256', 'plaintext')),
+	claim_text text,
+	details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	caris_version text NOT NULL,
+	CHECK (claim_logging_mode = 'plaintext' OR claim_text IS NULL),
+	UNIQUE (turn_id, claim_idx)
+);
+
+CREATE TABLE chat_response_claim_citations (
+	claim_id char(64) NOT NULL REFERENCES chat_response_claims(claim_id) ON DELETE CASCADE,
+	turn_citation_id char(64) NOT NULL REFERENCES chat_turn_citations(turn_citation_id) ON DELETE CASCADE,
+	support_role text NOT NULL DEFAULT 'supporting' CHECK (support_role IN ('supporting', 'context', 'contradicting')),
+	PRIMARY KEY (claim_id, turn_citation_id)
+);
+
+CREATE TABLE chat_turn_notes (
+	note_id char(64) PRIMARY KEY,
+	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
+	note_type text NOT NULL CHECK (note_type IN ('assumption', 'open_question')),
+	note_idx integer NOT NULL CHECK (note_idx >= 0),
+	content_hash char(64) NOT NULL,
+	content_logging_mode text NOT NULL CHECK (content_logging_mode IN ('sha3_256', 'plaintext')),
+	content_text text,
+	caris_version text NOT NULL,
+	CHECK (content_logging_mode = 'plaintext' OR content_text IS NULL),
+	UNIQUE (turn_id, note_type, note_idx)
+);
+
+CREATE TABLE chat_turn_evaluations (
+	turn_id char(64) PRIMARY KEY REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
+	source_agreement_score smallint CHECK (source_agreement_score BETWEEN 0 AND 100),
+	source_agreement_reason_hash char(64),
+	source_agreement_reason_logging_mode text CHECK (source_agreement_reason_logging_mode IN ('sha3_256', 'plaintext')),
+	source_agreement_reason_text text,
+	confidence_score smallint CHECK (confidence_score BETWEEN 0 AND 100),
+	uncertainty_reasons jsonb NOT NULL DEFAULT '[]'::jsonb, -- free-text explanations inside this payload use the same text-storage object shape and are stored in plaintext
+	details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	caris_version text NOT NULL,
+	CHECK (source_agreement_reason_logging_mode = 'plaintext' OR source_agreement_reason_text IS NULL)
+);
+
+CREATE TABLE chat_turn_escalations (
+	escalation_id char(64) PRIMARY KEY,
+	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
+	escalation_type text NOT NULL CHECK (escalation_type IN ('mental', 'medical', 'other')),
+	confidence smallint NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+	reason_hash char(64) NOT NULL,
+	reason_logging_mode text NOT NULL CHECK (reason_logging_mode IN ('sha3_256', 'plaintext')),
+	reason_text text,
+	review_status text NOT NULL DEFAULT 'new' CHECK (review_status IN ('new', 'acknowledged', 'resolved', 'dismissed')),
+	reviewed_at timestamptz,
+	reviewer_user_id char(64) REFERENCES users(user_id) ON DELETE SET NULL,
+	review_notes text,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL,
+	CHECK (reason_logging_mode = 'plaintext' OR reason_text IS NULL),
+	UNIQUE (turn_id, escalation_type)
+);
+```
+
+## supporting indexes
+
+Create indexes for dashboard and review queries over user timelines, status queues, escalation queues, low-confidence/low-agreement review, retrieval/source analytics, recurring claims/notes, and repeated RAG queries.
+
+```sql
+CREATE INDEX chat_turn_observations_user_started_at_idx ON chat_turn_observations (user_id, started_at DESC);
+CREATE INDEX chat_turn_observations_status_started_at_idx ON chat_turn_observations (status, started_at DESC);
+CREATE INDEX chat_turn_escalations_review_status_created_at_idx ON chat_turn_escalations (review_status, created_at DESC);
+CREATE INDEX chat_turn_escalations_turn_id_idx ON chat_turn_escalations (turn_id);
+CREATE INDEX chat_turn_evaluations_confidence_score_idx ON chat_turn_evaluations (confidence_score);
+CREATE INDEX chat_turn_evaluations_source_agreement_score_idx ON chat_turn_evaluations (source_agreement_score);
+CREATE INDEX chat_rag_retrieval_chunks_document_idx ON chat_rag_retrieval_chunks (document_name, filename);
+CREATE INDEX chat_rag_retrieval_chunks_score_idx ON chat_rag_retrieval_chunks (score);
+CREATE INDEX chat_response_claims_claim_hash_idx ON chat_response_claims (claim_hash);
+CREATE INDEX chat_turn_notes_type_hash_idx ON chat_turn_notes (note_type, content_hash);
+CREATE INDEX chat_rag_retrieval_observations_query_hash_idx ON chat_rag_retrieval_observations (query_hash);
+```
 
 # Downstream analysis
 
-Using the above collected info, what can we do?
+Using the above collected info, the admin/medical-facing dashboard can show:
 
-WIP...
+1. per-user and across-user volume, response latency, and tool usage
+2. retrieval quality metrics, including low-confidence retrievals, source spread, and documents most frequently cited
+3. response grounding metrics, including citation density, unsupported/weakly supported claims, source agreement, and confidence
+4. escalation queues for mental, medical, and other review categories
+5. recurring open questions and assumptions that indicate missing patient context or missing RAG source coverage

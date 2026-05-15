@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>CARIS Login</title>
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<style>
+		:root {
+			color-scheme: light;
+			--bg: #f5f8f7;
+			--surface: #ffffff;
+			--text: #17211f;
+			--muted: #65736f;
+			--border: #d7e2de;
+			--primary: #0b5cad;
+			--primary-hover: #084887;
+			--error: #b3261e;
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		* { box-sizing: border-box; }
+		body {
+			background: var(--bg);
+			color: var(--text);
+			margin: 0;
+			min-height: 100vh;
+		}
+		.shell {
+			display: grid;
+			min-height: 100vh;
+			place-items: center;
+			padding: 24px;
+		}
+		main {
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			box-shadow: 0 16px 40px rgb(20 35 60 / 10%);
+			padding: 32px;
+			width: min(100%, 420px);
+		}
+		h1 {
+			font-size: 1.7rem;
+			letter-spacing: 0;
+			margin: 0 0 22px;
+		}
+		form {
+			display: grid;
+			gap: 16px;
+		}
+		.field {
+			display: grid;
+			gap: 6px;
+		}
+		label {
+			color: var(--muted);
+			font-size: 0.9rem;
+			font-weight: 600;
+		}
+		input {
+			border: 1px solid #b8c7c3;
+			border-radius: 8px;
+			color: var(--text);
+			font: inherit;
+			padding: 11px 12px;
+			width: 100%;
+		}
+		input:focus {
+			border-color: var(--primary);
+			box-shadow: 0 0 0 3px rgb(11 92 173 / 16%);
+			outline: none;
+		}
+		button {
+			background: var(--primary);
+			border: 1px solid var(--primary);
+			border-radius: 8px;
+			color: #ffffff;
+			cursor: pointer;
+			font: inherit;
+			font-weight: 700;
+			padding: 11px 14px;
+		}
+		button:hover,
+		button:focus {
+			background: var(--primary-hover);
+			border-color: var(--primary-hover);
+		}
+		.error {
+			background: #fff1ef;
+			border: 1px solid #ffcdc7;
+			border-radius: 8px;
+			color: var(--error);
+			margin: 0 0 16px;
+			padding: 10px 12px;
+		}
+		.alt-action {
+			color: var(--muted);
+			margin: 16px 0 0;
+		}
+		.alt-action a {
+			color: var(--primary);
+			font-weight: 700;
+		}
+	</style>
+</head>
+<body>
+	<div class="shell">
+		<main>
+			<h1>CARIS Login</h1>
+			{% if error %}
+				<p class="error">{{ error }}</p>
+			{% endif %}
+			<form method="post" action="{{ url_for('login') }}">
+				{% if next_path %}
+					<input type="hidden" name="next" value="{{ next_path }}">
+				{% endif %}
+				<div class="field">
+					<label for="username">Username</label>
+					<input id="username" name="username" autocomplete="username" required autofocus>
+				</div>
+				<div class="field">
+					<label for="password">Password</label>
+					<input id="password" name="password" type="password" autocomplete="current-password" required>
+				</div>
+				<button type="submit">Sign in</button>
+			</form>
+			<p class="alt-action">
+				Need an account?
+				<a href="{{ url_for('signup', next=next_path) if next_path else url_for('signup') }}">Sign up</a>
+			</p>
+		</main>
+	</div>
+</body>
+</html>

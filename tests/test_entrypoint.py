@@ -65,6 +65,29 @@ def test_create_app_reports_uninitialized_rag_status() -> None:
 	assert response.get_json() == {"status": "not_initialized", "ingestion": None}
 
 
+def test_create_app_renders_browser_home_when_auth_disabled() -> None:
+	app = create_app(auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.get("/")
+
+	assert response.status_code == 200
+	assert b"CARIS Simple" in response.data
+	assert b"New SimpleChat" in response.data
+	assert b"RAG Status" in response.data
+
+
+def test_rag_status_renders_html_for_browser_accept_header() -> None:
+	app = create_app(auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.get("/rag/status", headers={"Accept": "text/html"})
+
+	assert response.status_code == 200
+	assert b"RAG Status" in response.data
+	assert b"not_initialized" in response.data
+
+
 def test_create_app_sets_random_hex_secret_key() -> None:
 	first_app = create_app()
 	second_app = create_app()

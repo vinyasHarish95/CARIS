@@ -13,9 +13,6 @@ pycryptodome==3.23.0
 argon2-cffi==25.1.0
 psycopg[binary,pool]==3.3.4
 pydantic==2.13.4
-alembic==1.18.4
-ruff==0.15.12
-mypy==1.20.2
 python-dotenv==1.2.2
 pytest==9.0.3
 hypothesis==6.152.6

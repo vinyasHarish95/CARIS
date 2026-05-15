@@ -55,6 +55,10 @@
 			width: 100%;
 		}
 		.chat-header {
+			align-items: flex-start;
+			display: flex;
+			gap: 16px;
+			justify-content: space-between;
 			margin-bottom: 20px;
 		}
 		.app-title {
@@ -68,6 +72,33 @@
 			color: var(--caris-muted);
 			font-size: 0.86rem;
 			overflow-wrap: anywhere;
+		}
+		.header-actions {
+			align-items: center;
+			display: flex;
+			flex-wrap: wrap;
+			gap: 8px;
+			justify-content: flex-end;
+		}
+		.header-actions a,
+		.header-actions button {
+			background: var(--caris-surface);
+			border: 1px solid var(--caris-primary);
+			border-radius: 8px;
+			color: var(--caris-primary);
+			cursor: pointer;
+			font: inherit;
+			font-size: 0.9rem;
+			font-weight: 720;
+			padding: 7px 10px;
+			text-decoration: none;
+		}
+		.header-actions a:hover,
+		.header-actions a:focus,
+		.header-actions button:hover,
+		.header-actions button:focus {
+			background: var(--caris-primary);
+			color: #ffffff;
 		}
 		.error-alert {
 			background: #fff1ef;
@@ -246,6 +277,12 @@
 			.chat-shell {
 				padding: 22px 14px;
 			}
+			.chat-header {
+				flex-direction: column;
+			}
+			.header-actions {
+				justify-content: flex-start;
+			}
 			.message-user,
 			.message-assistant {
 				margin-left: 0;
@@ -257,8 +294,20 @@
 <body>
 	<main class="chat-shell">
 		<header class="chat-header">
-			<h1 class="app-title">CARIS SimpleChat</h1>
-			<div class="chat-id">Chat ID: {{ chat_id }}</div>
+			<div>
+				<h1 class="app-title">CARIS SimpleChat</h1>
+				<div class="chat-id">Chat ID: {{ chat_id }}</div>
+			</div>
+			<nav class="header-actions" aria-label="Primary">
+				<a href="{{ url_for('index') }}">Home</a>
+				<a href="{{ new_chat_url }}">New</a>
+				{% if user and user.role == "admin" %}
+					<a href="{{ url_for('admin_dashboard') }}">Admin</a>
+				{% endif %}
+				<form method="post" action="{{ url_for('logout') }}">
+					<button type="submit">Logout</button>
+				</form>
+			</nav>
 		</header>
 		{% if error %}
 			<div class="error-alert">{{ error }}</div>

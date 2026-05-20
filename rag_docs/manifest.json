@@ -1,7 +1,7 @@
 [
 	{
 		"name": "A Guide for Patients Having Hip or Knee Replacement",
-		"filename": "hip-knee-replacement-guide-aug-2024.pdf"
+		"filename": "sunnybrook-surgicalGuidebook-nd.pdf"
 	},
 	{
 		"name": "Current Interventions in the Management of Knee Osteoarthritis",
@@ -12,20 +12,20 @@
 		"filename": "ncbi-aboutOsteoarthritisJointReplacement-2024.pdf"
 	},
 	{
-		"name": "Hip Replacement Education Material-1",
-		"filename": "hip-replacement-education-material-sinai-surgeons.pdf"
+		"name": "Hip Replacement Education Material-Dr.Kuzyk, Dr.Wolfstadt, Dr.Safir",
+		"filename": "wch-hipReplacementEducationMaterialOthers-nd.pdf"
 	},
 	{
-		"name": "Hip Replacement Education Material-2",
-		"filename": "hip-replacement-education-material-dr-zywiel.pdf"
+		"name": "Hip Replacement Education Material-Dr.Zywiel",
+		"filename": "wch-hipReplacementEducationMaterialZywiel-nd.pdf"
 	},
 	{
 		"name": "Knee Replacement Education Material",
-		"filename": "knee-replacement-education-material.pdf"
+		"filename": "wch-kneeSurgicalGuidebook-nd.pdf"
 	},
 	{
 		"name": "Hip Strengthening Exercises",
-		"filename": "hip-strengthening-exercises.pdf"
+		"filename": "novaScotiaHealth-hipStrengtheningExercises-2022.pdf"
 	},
 	{
 		"name": "Living Your Best Life with Osteoarthritis",
@@ -33,15 +33,15 @@
 	},
 	{
 		"name": "Exercise Guide for Hip Replacement Surgery",
-		"filename": "exercise-program-hip-replacement-fraser.pdf"
+		"filename": "fraserHealth-exerciseGuide-2005.pdf"
 	},
 	{
 		"name": "Home Therapy Exercises Before Hip or Knee Replacement",
-		"filename": "exercises-before-surgery-AAHKS.pdf"
+		"filename": "AAHKS-exerciseGuideBeforeSurgery-nd.pdf"
 	},
 	{
-		"name": "Iron Pills Guide",
-		"filename": "guide-for-patients-iron-deficiency.pdf"
+		"name": "Iron Pills - A Guide for Patients with Iron Deficiency",
+		"filename": "ottawaHospital-guideIronDeficiency-2025.pdf"
 	},
 	{
 		"name": "A Successful Hip or Knee Surgery Depends on Your Quitting Smoking",
@@ -53,11 +53,11 @@
 	},
 	{
 		"name": "A Patient's Guide to Knee Replacement Surgery",
-		"filename": "guide-to-knee-replacement-surgery-kingstonhsc.pdf"
+		"filename": "khsc-kneeSurgicalGuidebook-2021.pdf"
 	},
 	{
 		"name": "Before, During and After Hip and Knee Replacement Surgery",
-		"filename": "hip-and-knee-replacement-surgery-vancouvercoastalhealth.pdf"
+		"filename": "vancouverCoastalHealth-surgicalGuidebook-nd.pdf"
 	},
 	{
 		"name": "Before, During and After Hip and Knee Replacement Surgery - Northern Health Patient's Guide",
@@ -65,7 +65,7 @@
 	},
 	{
 		"name": "How to cope with pre-surgery anxiety",
-		"filename": "how-to-cope-with-presurgery-anxiety-britishheartfoundation.pdf"
+		"filename": "britishHeartFoundation-CopingWithAnxietyWebsite-2023.pdf"
 	},
 	{
 		"name": "Preparing for surgery- Fitter Better Sooner",

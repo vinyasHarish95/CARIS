@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import socket
+import sys
 import time
 import uuid
 import zipfile
@@ -425,6 +426,70 @@ def run_remote(
             pass
 
 
+def run_streaming_remote(ssh, command, input_data=None):
+    """
+    Execute one remote command and stream stdout/stderr until it exits.
+
+    Returns the remote exit status. If interrupted locally, closes the SSH
+    channel and returns None so the caller can return to the menu.
+    """
+    transport = ssh.get_transport()
+    if transport is None or not transport.is_active():
+        raise RuntimeError("SSH transport is not active.")
+
+    channel = transport.open_session(timeout=OPEN_SESSION_TIMEOUT_SECONDS)
+
+    try:
+        channel.set_combine_stderr(False)
+        channel.exec_command(command)
+
+        if input_data is not None:
+            if isinstance(input_data, str):
+                input_data = input_data.encode("utf-8")
+            if input_data:
+                channel.sendall(input_data)
+            channel.shutdown_write()
+
+        def drain_ready():
+            made_progress = False
+
+            while channel.recv_ready():
+                text = channel.recv(65536).decode("utf-8", errors="replace")
+                if text:
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+                made_progress = True
+
+            while channel.recv_stderr_ready():
+                text = channel.recv_stderr(65536).decode("utf-8", errors="replace")
+                if text:
+                    sys.stderr.write(text)
+                    sys.stderr.flush()
+                made_progress = True
+
+            return made_progress
+
+        while True:
+            made_progress = drain_ready()
+
+            if channel.exit_status_ready():
+                drain_ready()
+                return channel.recv_exit_status()
+
+            if not made_progress:
+                time.sleep(0.05)
+
+    except KeyboardInterrupt:
+        print("\nStopping live log tail...")
+        channel.close()
+        return None
+    finally:
+        try:
+            channel.close()
+        except Exception:
+            pass
+
+
 def root_shell_command(cmd):
     script = "set -Eeuo pipefail\n" + cmd
     return f"bash -lc {q(script)}"
@@ -818,6 +883,26 @@ def view_logs(ssh):
 
     if err:
         print(f"Error output: {err}")
+
+
+def live_tail_logs(ssh):
+    print("Live tailing server.log. Press Ctrl+C to stop and return to the menu.\n")
+
+    cmd = """
+cd ~
+if [ ! -f server.log ]; then
+    echo "server.log does not exist." >&2
+    exit 1
+fi
+
+tail -n 50 -F server.log
+"""
+
+    command, input_data = _flaskapp_command_for_context(cmd)
+    status = run_streaming_remote(ssh, command, input_data=input_data)
+
+    if status not in (0, None):
+        print(f"\nLive log tail exited with status {status}.")
 
 
 def system_stats(ssh):
@@ -1416,9 +1501,10 @@ def main():
             print("9. Clean Directory")
             print("10. Upload, Validate & Promote Zip")
             print("11. Full Deploy (Validate, Stage, Stop, Promote, Dependencies, Start)")
-            print("12. Exit")
+            print("12. Live Tail Logs")
+            print("13. Exit")
 
-            choice = input("Select an option (1-12): ").strip()
+            choice = input("Select an option (1-13): ").strip()
 
             if choice == "1":
                 check_status(ssh)
@@ -1454,6 +1540,9 @@ def main():
                 full_deploy(ssh)
                 pause_for_menu()
             elif choice == "12":
+                live_tail_logs(ssh)
+                pause_for_menu()
+            elif choice == "13":
                 print("Exiting...")
                 break
             else:

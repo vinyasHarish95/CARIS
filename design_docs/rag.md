@@ -273,14 +273,30 @@ from pdfminer.high_level import extract_pages
 from pdfminer.layout import LAParams, LTTextContainer
 
 
-laparams = LAParams()
+laparams = LAParams(all_texts=True)
+
+
+def iter_text_containers(layout_object):
+	if isinstance(layout_object, LTTextContainer):
+		yield layout_object
+		return
+
+	if not hasattr(layout_object, "__iter__"):
+		return
+
+	try:
+		children = iter(layout_object)
+	except TypeError:
+		return
+
+	for child in children:
+		yield from iter_text_containers(child)
 
 for page_idx, page_layout in enumerate(extract_pages(source_path, laparams=laparams)):
 	page_number = page_idx + 1
 	text_parts = [
 		element.get_text()
-		for element in page_layout
-		if isinstance(element, LTTextContainer)
+		for element in iter_text_containers(page_layout)
 	]
 	raw_text = "\n".join(part.strip() for part in text_parts if part.strip())
 	text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
@@ -294,6 +310,7 @@ Implementation constraints:
 - Drop pages whose normalized extracted text is empty after `.strip()`; preserve physical page numbering for retained pages.
 - Preserve physical page number on every chunk.
 - Do not merge chunks across pages. Page-local chunks make citations exact.
+- Recursively collect text containers, including text under `LTFigure`, because OCR-created text layers may not appear as top-level page text containers.
 
 ### Chunking
 

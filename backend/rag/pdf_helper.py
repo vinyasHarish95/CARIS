@@ -49,6 +49,23 @@ def normalize_extracted_text(raw_text: str) -> str:
 	return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+def _iter_text_containers(layout_object):
+	if isinstance(layout_object, LTTextContainer):
+		yield layout_object
+		return
+
+	if not hasattr(layout_object, "__iter__"):
+		return
+
+	try:
+		children = iter(layout_object)
+	except TypeError:
+		return
+
+	for child in children:
+		yield from _iter_text_containers(child)
+
+
 def extract_pdf_text(source_path: str | Path) -> PdfText:
 	path = Path(source_path)
 	if path.suffix.lower() != ".pdf":
@@ -58,11 +75,12 @@ def extract_pdf_text(source_path: str | Path) -> PdfText:
 
 	logger.info("Extracting RAG PDF text: %s", path)
 	pages: list[PdfPageText] = []
-	for page_idx, page_layout in enumerate(extract_pages(str(path), laparams=LAParams())):
+	for page_idx, page_layout in enumerate(
+		extract_pages(str(path), laparams=LAParams(all_texts=True))
+	):
 		text_parts = [
 			element.get_text()
-			for element in page_layout
-			if isinstance(element, LTTextContainer)
+			for element in _iter_text_containers(page_layout)
 		]
 		raw_text = "\n".join(part.strip() for part in text_parts if part.strip())
 		text = normalize_extracted_text(raw_text)

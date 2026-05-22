@@ -86,6 +86,25 @@ duplicate JSON objects, but rejects distinct multiple objects or non-object
 JSON. This is defensive compatibility, not permission to prompt for malformed
 output.
 
+## Usage And Cost Accounting
+
+`backend.llm.generate_structured_llm_response` returns `LLMStructuredResponse`
+with an optional `LLMUsage` object whenever the Responses API reports usage.
+Callers that persist observability data should carry that usage through to the
+turn record instead of recomputing it later.
+
+Usage records include input tokens, cached input tokens when reported, output
+tokens, total tokens, token-detail payloads, model name, and a local estimated
+USD cost. Pricing constants live in `values.py`; update them when model pricing
+changes. The OpenAI organization costs endpoint can be used for provider-side
+accounting, but CARIS still keeps local per-turn estimates so the admin
+dashboard can attribute cost by user, model, and turn without calling an
+external endpoint.
+
+Images are accounted for through the same token usage fields when they are sent
+to a generative model. CARIS also tracks response image count in observability
+details so the dashboard can separate image-heavy turns from text-only turns.
+
 ---
 
 ## Sources

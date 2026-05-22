@@ -90,6 +90,7 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_started_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_status_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_status_started_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_llm_cost_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_tool_call_observations}_turn_id_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_tool_call_observations}_tool_type_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_observations}_query_hash_idx",
@@ -109,6 +110,7 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_type_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_review_status_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_review_status_created_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_type_status_created_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_created_at_idx",
 		}
 

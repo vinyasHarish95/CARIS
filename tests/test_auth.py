@@ -1,4 +1,6 @@
 import json
+import re
+import time
 
 from psycopg import sql
 
@@ -37,6 +39,22 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 )
 
 
+def _wait_for_job(client, poll_url: str):
+	for _ in range(100):
+		response = client.get(poll_url)
+		if response.status_code == 200:
+			return response
+		assert response.status_code == 202
+		time.sleep(0.01)
+	raise AssertionError(f"job did not finish: {poll_url}")
+
+
+def _extract_csrf_token(html: bytes) -> str:
+	match = re.search(rb'name="csrf_token" value="([^"]+)"', html)
+	assert match is not None
+	return match.group(1).decode("utf-8")
+
+
 def test_create_and_authenticate_user_live_tables() -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)
@@ -53,7 +71,7 @@ def test_create_and_authenticate_user_live_tables() -> None:
 		assert user.username == "patient"
 		assert user.role == "user"
 		assert authenticate_user(
-			"PATIENT",
+			"patient",
 			"correct horse battery staple",
 			TEST_OBSERVABILITY_TABLES,
 		) == user
@@ -84,7 +102,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
 		user = create_user(
 			"admin",
-			"secret",
+			"correct horse battery staple",
 			"admin",
 			TEST_OBSERVABILITY_TABLES,
 		)
@@ -116,11 +134,18 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 			unauthenticated = client.get("/simple_chat/test-chat")
 			login_response = client.post(
 				"/login",
-				json={"username": "admin", "password": "secret"},
+				json={
+					"username": "admin",
+					"password": "correct horse battery staple",
+				},
 			)
 			chat_response = client.post(
 				"/simple_chat/test-chat",
 				json={"message": "Hi"},
+			)
+			chat_job_response = _wait_for_job(
+				client,
+				chat_response.get_json()["poll_url"],
 			)
 			admin_response = client.get("/admin")
 			with connect_rag() as conn:
@@ -138,7 +163,11 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert unauthenticated.headers["Location"].startswith("/login?next=")
 		assert login_response.status_code == 200
 		assert login_response.get_json()["user_id"] == user.user_id
-		assert chat_response.status_code == 200
+		assert chat_response.status_code == 202
+		assert chat_job_response.get_json()["messages"] == [
+			{"role": "user", "content": "Hi"},
+			{"role": "assistant", "content": "Hello from CARIS."},
+		]
 		assert admin_response.status_code == 200
 		assert b"CARIS Simple Admin" in admin_response.data
 		assert b"New SimpleChat" in admin_response.data
@@ -159,7 +188,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		drop_rag_schema(TEST_TABLES)
 
 
-def test_login_and_signup_pages_render_native_form_controls() -> None:
+def test_login_and_signup_pages_render_material_web_form_controls() -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)
 	try:
@@ -175,13 +204,13 @@ def test_login_and_signup_pages_render_native_form_controls() -> None:
 			signup_response = client.get("/signup")
 
 		assert login_response.status_code == 200
-		assert b'<input id="username" name="username"' in login_response.data
-		assert b'<input id="password" name="password" type="password"' in login_response.data
-		assert b"<button type=\"submit\">Sign in</button>" in login_response.data
-		assert b"md-outlined-text-field" not in login_response.data
+		assert b"md-outlined-text-field" in login_response.data
+		assert b"md-filled-button" in login_response.data
+		assert b"<button type=\"submit\">Sign in</button>" not in login_response.data
 		assert signup_response.status_code == 200
-		assert b'<input id="confirm_password" name="confirm_password"' in signup_response.data
-		assert b"<button type=\"submit\">Create account</button>" in signup_response.data
+		assert b"md-outlined-text-field" in signup_response.data
+		assert b"3-64 lowercase letters, numbers, and underscores" in signup_response.data
+		assert b"<button type=\"submit\">Create account</button>" not in signup_response.data
 
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
@@ -200,23 +229,30 @@ def test_signup_creates_user_role_and_logs_in() -> None:
 		)
 
 		with app.test_client() as client:
+			signup_page = client.get("/signup")
+			csrf_token = _extract_csrf_token(signup_page.data)
 			signup_response = client.post(
 				"/signup",
 				data={
-					"username": "new-patient",
-					"password": "secret",
-					"confirm_password": "secret",
+					"username": "new_patient",
+					"password": "correct horse battery staple",
+					"confirm_password": "correct horse battery staple",
+					"csrf_token": csrf_token,
 				},
 			)
 			home_response = client.get("/")
 
-		user = authenticate_user("new-patient", "secret", TEST_OBSERVABILITY_TABLES)
+		user = authenticate_user(
+			"new_patient",
+			"correct horse battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		)
 		assert signup_response.status_code == 303
 		assert signup_response.headers["Location"] == "/"
 		assert user is not None
 		assert user.role == "user"
 		assert home_response.status_code == 200
-		assert b"new-patient" in home_response.data
+		assert b"New SimpleChat" in home_response.data
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

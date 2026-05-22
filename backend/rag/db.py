@@ -206,6 +206,8 @@ def initialize_observability_schema(
 	with connect_rag() as conn:
 		with conn.transaction():
 			conn.execute(_create_users_table_sql(tables))
+			for migration_sql in _migrate_users_table_sql(tables):
+				conn.execute(migration_sql)
 			conn.execute(_create_chat_turn_observations_table_sql(tables))
 			conn.execute(_create_chat_tool_call_observations_table_sql(tables))
 			conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
@@ -218,6 +220,8 @@ def initialize_observability_schema(
 			conn.execute(_create_chat_turn_notes_table_sql(tables))
 			conn.execute(_create_chat_turn_evaluations_table_sql(tables))
 			conn.execute(_create_chat_turn_escalations_table_sql(tables))
+			for migration_sql in _migrate_chat_turn_escalations_sql(tables):
+				conn.execute(migration_sql)
 			for index_sql in _create_observability_index_sql(tables):
 				conn.execute(index_sql)
 	logger.info("Initialized observability schema")
@@ -637,12 +641,52 @@ def _create_users_table_sql(tables: ObservabilityTableNames) -> sql.Composed:
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
 			user_id char(64) PRIMARY KEY,
-			username text NOT NULL CHECK (length(btrim(username)) > 0),
+			username text NOT NULL CHECK (
+				length(username) BETWEEN 3 AND 64
+				AND username = lower(username)
+				AND username ~ '^[a-z0-9_]+$'
+				AND username !~ '^_|_$|__'
+			),
 			password_hash text NOT NULL CHECK (password_hash LIKE '$argon2%'),
 			role text NOT NULL CHECK (role IN ('user', 'admin'))
 		)
 		"""
 	).format(sql.Identifier(tables.users))
+
+
+def _migrate_users_table_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	constraint_name = f"{tables.users}_username_policy_check"
+	return (
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conname = {}
+				) THEN
+					EXECUTE format(
+						'ALTER TABLE %I ADD CONSTRAINT %I CHECK (
+							length(username) BETWEEN 3 AND 64
+							AND username = lower(username)
+							AND username ~ ''^[a-z0-9_]+$''
+							AND username !~ ''^_|_$|__''
+						) NOT VALID',
+						{},
+						{}
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			sql.Literal(constraint_name),
+			sql.Literal(tables.users),
+			sql.Literal(constraint_name),
+		),
+	)
 
 
 def _create_chat_turn_observations_table_sql(
@@ -972,7 +1016,7 @@ def _create_chat_turn_escalations_table_sql(
 			),
 			reason_text text,
 			review_status text NOT NULL DEFAULT 'new' CHECK (
-				review_status IN ('new', 'acknowledged', 'resolved', 'dismissed')
+				review_status IN ('new', 'read')
 			),
 			reviewed_at timestamptz,
 			reviewer_user_id char(64) REFERENCES {}(user_id) ON DELETE SET NULL,
@@ -987,6 +1031,54 @@ def _create_chat_turn_escalations_table_sql(
 		sql.Identifier(tables.chat_turn_escalations),
 		sql.Identifier(tables.chat_turn_observations),
 		sql.Identifier(tables.users),
+	)
+
+
+def _migrate_chat_turn_escalations_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	constraint_name = f"{tables.chat_turn_escalations}_review_status_check"
+	return (
+		sql.SQL(
+			"""
+			DO $$
+			DECLARE constraint_record record;
+			BEGIN
+				FOR constraint_record IN
+					SELECT conname
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND contype = 'c'
+					AND pg_get_constraintdef(oid) LIKE '%review_status%'
+				LOOP
+					EXECUTE format(
+						'ALTER TABLE %I DROP CONSTRAINT %I',
+						{},
+						constraint_record.conname
+					);
+				END LOOP;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.chat_turn_escalations),
+			sql.Literal(tables.chat_turn_escalations),
+		),
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET review_status = 'read'
+			WHERE review_status IN ('acknowledged', 'resolved', 'dismissed')
+			"""
+		).format(sql.Identifier(tables.chat_turn_escalations)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD CONSTRAINT {} CHECK (review_status IN ('new', 'read'))
+			"""
+		).format(
+			sql.Identifier(tables.chat_turn_escalations),
+			sql.Identifier(constraint_name),
+		),
 	)
 
 
@@ -1204,6 +1296,16 @@ def _create_observability_index_sql(
 			sql.Identifier(f"{tables.chat_turn_observations}_status_started_at_idx"),
 			sql.Identifier(tables.chat_turn_observations),
 		),
+		sql.SQL(
+			"""
+			CREATE INDEX IF NOT EXISTS {} ON {}
+			(((NULLIF(details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric))
+			WHERE details ? 'llm_usage'
+			"""
+		).format(
+			sql.Identifier(f"{tables.chat_turn_observations}_llm_cost_idx"),
+			sql.Identifier(tables.chat_turn_observations),
+		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (turn_id)").format(
 			sql.Identifier(f"{tables.chat_tool_call_observations}_turn_id_idx"),
 			sql.Identifier(tables.chat_tool_call_observations),
@@ -1282,6 +1384,10 @@ def _create_observability_index_sql(
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
 			sql.Identifier(f"{tables.chat_turn_escalations}_created_at_idx"),
+			sql.Identifier(tables.chat_turn_escalations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (escalation_type, review_status, created_at DESC)").format(
+			sql.Identifier(f"{tables.chat_turn_escalations}_type_status_created_at_idx"),
 			sql.Identifier(tables.chat_turn_escalations),
 		),
 	)

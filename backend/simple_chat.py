@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import base64
 import json
 import logging
+from queue import Queue
 import re
 import secrets
 import threading
@@ -223,7 +224,7 @@ Use this tool proactively when a user asks about image content. If the conversat
 	"content": "<plaintext or Markdown>",
 	"key_claims": [
 		{
-			"claim": "<one important fact, recommendation, reference, or safety judgment from the response>",
+			"claim": "<one important fact, recommendation, reference, safety judgment, etc. from the response>",
 			"citation_chunk_ids": ["<chunk_id>", "..."]
 		}
 	],
@@ -253,7 +254,15 @@ Use this tool proactively when a user asks about image content. If the conversat
 }
 ```
 
-The observability fields are required for every `response_to_user`. Use empty lists when there are no key claims, assumptions, open questions, or escalations. `source_agreement.score` and `confidence.score` are 0-100. `confidence.uncertainty_reasons[*].weight` values should add to 1.0 when there is any uncertainty. Escalation `type` must be `mental`, `medical`, or `other`.
+Every `response_to_user` must include all of the response-monitoring fields shown above. These fields are not visible to the patient; they power the admin/medical dashboard and make the response auditable.
+
+- `key_claims`: list the important factual claims, recommendations, references, safety judgments, etc. that materially shaped the user-facing response. Link each claim to every chunk ID that supports it. Use an empty list only when the response contains no substantive claim beyond conversational glue.
+- `assumptions`: list assumptions that materially shaped the response, including assumptions about patient/source/institution context, timeline, symptoms, role of the asker, etc. Use an empty list when there are none.
+- `open_questions`: list missing facts whose answers could materially change the response, such as institution, surgeon, medication, symptom severity, timing, caregiver availability, etc. Use an empty list when none matter.
+- `source_agreement.score`: 0-20 means sources are absent, unread, or contradictory; 21-40 means weak or sparse support; 41-60 means mixed, incomplete, or source-specific support; 61-80 means mostly consistent support with minor gaps; 81-100 means directly consistent support from inspected sources. Generic fallback responses caused by missing RAG evidence should be low, not high.
+- `confidence.score`: 0-20 means CARIS lacks enough grounding or context for a substantive answer; 21-40 means low confidence with major gaps; 41-60 means moderate confidence with important uncertainty; 61-80 means good confidence with limited gaps; 81-100 means strong confidence from inspected, directly relevant sources and adequate user context. A generic "ask your medical team" fallback due to missing evidence should usually be closer to 0 than 100.
+- `confidence.uncertainty_reasons`: choose from `insufficient_user_context`, `insufficient_rag_grounding`, `conflicting_sources`, `unclear_user_request`, `out_of_scope`, `tool_failure`, or `other`. Include concise explanations, and make weights add to 1.0 when there is any uncertainty.
+- `escalations`: add `mental`, `medical`, or `other` flags only when the turn should be surfaced to admins/medical staff. Escalation confidence uses the same 0-100 style: 0-20 weak signal, 21-40 possible issue, 41-60 plausible issue needing review, 61-80 likely issue, 81-100 urgent/clear issue. The reason must explain what made the turn review-worthy.
 
 You must cite your sources; to do that, you can cite like so:
 
@@ -548,6 +557,17 @@ class BatchDispatchRecord:
 	duration_ms: float
 
 
+@dataclass
+class SimpleChatJob:
+	job_id: str
+	chat_id: str
+	message: str
+	user_id: str | None
+	status: str = "queued"
+	error: str | None = None
+	messages: list[dict[str, str]] = field(default_factory=list)
+
+
 class SimpleChatStore:
 	"""Thread-safe in-memory store for prototype SimpleChat sessions."""
 
@@ -569,6 +589,93 @@ class SimpleChatStore:
 		with self._lock:
 			self._chats[chat_id] = SimpleChat(chat_id=chat_id)
 		return chat_id
+
+
+class SimpleChatJobQueue:
+	"""Single-worker background queue for long-running SimpleChat turns."""
+
+	def __init__(self, service: "SimpleChatService") -> None:
+		self._service = service
+		self._lock = threading.Lock()
+		self._queue: Queue[str] = Queue()
+		self._jobs: dict[str, SimpleChatJob] = {}
+		self._worker: threading.Thread | None = None
+
+	def enqueue(self, chat_id: str, message: str, user_id: str | None) -> SimpleChatJob:
+		if not isinstance(message, str) or not message.strip():
+			raise SimpleChatInputError("message must be a non-empty string")
+		_validate_chat_id(chat_id)
+		job = SimpleChatJob(
+			job_id=new_rag_id(),
+			chat_id=chat_id,
+			message=message.strip(),
+			user_id=user_id,
+		)
+		with self._lock:
+			self._jobs[job.job_id] = job
+			self._ensure_worker_locked()
+		self._queue.put(job.job_id)
+		return self.snapshot(job.job_id) or job
+
+	def snapshot(self, job_id: str) -> SimpleChatJob | None:
+		with self._lock:
+			job = self._jobs.get(job_id)
+			if job is None:
+				return None
+			return SimpleChatJob(
+				job_id=job.job_id,
+				chat_id=job.chat_id,
+				message=job.message,
+				user_id=job.user_id,
+				status=job.status,
+				error=job.error,
+				messages=list(job.messages),
+			)
+
+	def _ensure_worker_locked(self) -> None:
+		if self._worker is not None and self._worker.is_alive():
+			return
+		self._worker = threading.Thread(
+			target=self._run_worker,
+			name="simple-chat-worker",
+			daemon=True,
+		)
+		self._worker.start()
+
+	def _run_worker(self) -> None:
+		while True:
+			job_id = self._queue.get()
+			try:
+				self._run_job(job_id)
+			finally:
+				self._queue.task_done()
+
+	def _run_job(self, job_id: str) -> None:
+		with self._lock:
+			job = self._jobs.get(job_id)
+			if job is None:
+				return
+			job.status = "running"
+		try:
+			self._service.handle_user_message(
+				job.chat_id,
+				job.message,
+				user_id=job.user_id,
+			)
+			messages = self._service.snapshot_visible_messages(job.chat_id)
+		except Exception as exc:
+			logger.exception("SimpleChat background job failed: job_id=%s", job_id)
+			with self._lock:
+				job = self._jobs.get(job_id)
+				if job is not None:
+					job.status = "failed"
+					job.error = str(exc)
+			return
+		with self._lock:
+			job = self._jobs.get(job_id)
+			if job is not None:
+				job.status = "finished"
+				job.messages = messages
 
 
 class SimpleChatToolDispatcher:
@@ -870,6 +977,11 @@ class SimpleChatService:
 	def get_or_create_chat(self, chat_id: str) -> SimpleChat:
 		return self.store.get_or_create(chat_id)
 
+	def snapshot_visible_messages(self, chat_id: str) -> list[dict[str, str]]:
+		chat = self.store.get_or_create(chat_id)
+		with chat.lock:
+			return [dict(message) for message in chat.visible_messages]
+
 	def handle_user_message(
 		self,
 		chat_id: str,
@@ -926,6 +1038,7 @@ class SimpleChatService:
 			chat.visible_messages.append({"role": "user", "content": clean_message})
 
 			last_iteration = 0
+			llm_usage_records: list[dict[str, Any]] = []
 			try:
 				for iteration in range(1, MAX_SIMPLE_CHAT_TOOL_ITERATIONS + 1):
 					last_iteration = iteration
@@ -937,10 +1050,18 @@ class SimpleChatService:
 					)
 					llm_started_at = time.perf_counter()
 					responder_result = self.llm_responder(tuple(chat.messages))
-					raw_response, response_items = _coerce_llm_responder_result(
+					raw_response, response_items, llm_usage = _coerce_llm_responder_result(
 						responder_result
 					)
 					llm_duration_ms = _elapsed_ms(llm_started_at)
+					if llm_usage is not None:
+						llm_usage_records.append(
+							{
+								"iteration": iteration,
+								"duration_ms": round(llm_duration_ms, 2),
+								**llm_usage,
+							}
+						)
 					logger.info(
 						"Finished SimpleChat LLM call: chat_hash=%s iteration=%s duration_ms=%.1f output_chars=%s items=%s",
 						chat_hash,
@@ -1160,6 +1281,7 @@ class SimpleChatService:
 									response_text=dispatch_result.visible_response,
 									tool_iterations=iteration,
 									duration_ms=duration_ms,
+									llm_usage_records=llm_usage_records,
 								),
 							)
 						return SimpleChatTurnResult(
@@ -1179,6 +1301,7 @@ class SimpleChatService:
 							exception=exc,
 							tool_iterations=last_iteration,
 							duration_ms=duration_ms,
+							llm_usage_records=llm_usage_records,
 						),
 					)
 				raise
@@ -1211,6 +1334,7 @@ class SimpleChatService:
 						fallback_response=fallback,
 						tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
 						duration_ms=duration_ms,
+						llm_usage_records=llm_usage_records,
 					),
 				)
 			return SimpleChatTurnResult(
@@ -1256,6 +1380,8 @@ def generate_simple_chat_llm_response(
 
 
 def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
+	job_queue = SimpleChatJobQueue(service)
+
 	@app.route("/simple_chat/<chat_id>", methods=["GET", "POST"])
 	@login_required
 	def simple_chat(chat_id: str):
@@ -1268,32 +1394,82 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		if request.method == "POST":
 			message = _request_message()
 			try:
-				service.handle_user_message(chat_id, message, user_id=current_user_id())
+				job = job_queue.enqueue(chat_id, message, user_id=current_user_id())
 			except SimpleChatError as exc:
 				error = str(exc)
 			if request.is_json:
-				status = 400 if error else 200
+				status = 400 if error else 202
 				return (
 					jsonify(
 						{
 							"chat_id": chat_id,
 							"error": error,
-							"messages": chat.visible_messages,
+							"job_id": None if error else job.job_id,
+							"job_status": None if error else job.status,
+							"poll_url": None
+							if error
+							else url_for(
+								"simple_chat_job_status",
+								chat_id=chat_id,
+								job_id=job.job_id,
+							),
 						}
 					),
 					status,
 				)
 			if error is None:
-				return redirect(url_for("simple_chat", chat_id=chat_id), code=303)
+				return redirect(
+					url_for("simple_chat", chat_id=chat_id, job=job.job_id),
+					code=303,
+				)
+
+		active_job_id = request.args.get("job")
+		active_job = job_queue.snapshot(active_job_id) if active_job_id else None
+		if (
+			active_job is not None
+			and active_job.chat_id == chat_id
+			and active_job.status not in {"finished", "failed"}
+		):
+			messages = active_job.messages
+		else:
+			messages = service.snapshot_visible_messages(chat_id)
 
 		return render_template(
 			"simple_chat.html",
 			chat_id=chat_id,
-			messages=chat.visible_messages,
+			messages=messages,
 			error=error,
+			active_job_id=active_job_id,
 			render_payload=service.render_visible_payload,
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
+		)
+
+	@app.get("/simple_chat/<chat_id>/jobs/<job_id>")
+	@login_required
+	def simple_chat_job_status(chat_id: str, job_id: str):
+		job = job_queue.snapshot(job_id)
+		if job is None or job.chat_id != chat_id:
+			abort(404)
+		rendered_messages = [
+			{
+				"role": message.get("role", ""),
+				"payload": service.render_visible_payload(message.get("content", "")),
+			}
+			for message in job.messages
+		]
+		return (
+			jsonify(
+				{
+					"chat_id": chat_id,
+					"job_id": job.job_id,
+					"status": job.status,
+					"error": job.error,
+					"messages": job.messages,
+					"rendered_messages": rendered_messages,
+				}
+			),
+			200 if job.status in {"finished", "failed"} else 202,
 		)
 
 	@app.get("/simple_chat/assets/images/<image_id>")
@@ -1487,7 +1663,7 @@ def _prune_prior_turn_reasoning_items(messages: list[dict[str, Any]]) -> int:
 
 def _coerce_llm_responder_result(
 	result: str | LLMStructuredResponse,
-) -> tuple[str, list[dict[str, Any]]]:
+) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None]:
 	"""Normalize an `llm_responder` return value into (text, replay_items).
 
 	Production uses `generate_simple_chat_llm_response` which returns the full
@@ -1498,9 +1674,10 @@ def _coerce_llm_responder_result(
 	assistant-message item so the loop's bookkeeping is uniform.
 	"""
 	if isinstance(result, LLMStructuredResponse):
-		return result.output_text, items_for_next_input(result)
+		usage = result.usage.as_details() if result.usage is not None else None
+		return result.output_text, items_for_next_input(result), usage
 	if isinstance(result, str):
-		return result, [{"role": "assistant", "content": result}]
+		return result, [{"role": "assistant", "content": result}], None
 	raise SimpleChatModelError(
 		"llm_responder must return str or LLMStructuredResponse"
 	)

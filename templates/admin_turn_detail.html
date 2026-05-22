@@ -1,10 +1,15 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>CARIS Turn Detail</title>
 	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<script type="module">
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
+	</script>
+	<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.2/dist/purify.min.js" defer></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/16.3.0/lib/marked.umd.min.js" defer></script>
 	<style>
 		:root {
 			color-scheme: light;
@@ -17,6 +22,15 @@
 			--primary: #0b5cad;
 			--danger: #b3261e;
 			--warning: #a36b00;
+			--md-ref-typeface-brand: "Inter";
+			--md-ref-typeface-plain: "Inter";
+			--md-sys-color-primary: var(--primary);
+			--md-sys-color-on-primary: #ffffff;
+			--md-sys-color-surface: var(--surface);
+			--md-sys-color-on-surface: var(--text);
+			--md-sys-color-on-surface-variant: var(--muted);
+			--md-sys-color-outline: #6f7f7a;
+			--md-sys-color-outline-variant: var(--border);
 			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 		}
 		* { box-sizing: border-box; }
@@ -49,27 +63,23 @@
 			flex-wrap: wrap;
 			gap: 10px;
 		}
-		.nav-actions a,
-		.nav-actions button,
-		.review-form button {
-			background: #ffffff;
-			border: 1px solid var(--primary);
-			border-radius: 8px;
-			color: var(--primary);
-			cursor: pointer;
-			font: inherit;
-			font-weight: 700;
-			padding: 8px 11px;
-			text-decoration: none;
+		md-filled-button,
+		md-outlined-button {
+			--md-filled-button-container-shape: 8px;
+			--md-filled-button-label-text-font: "Inter";
+			--md-filled-button-label-text-weight: 700;
+			--md-outlined-button-container-shape: 8px;
+			--md-outlined-button-label-text-font: "Inter";
+			--md-outlined-button-label-text-weight: 700;
 		}
-		.nav-actions a:hover,
-		.nav-actions a:focus,
-		.nav-actions button:hover,
-		.nav-actions button:focus,
-		.review-form button:hover,
-		.review-form button:focus {
-			background: var(--primary);
-			color: #ffffff;
+		md-outlined-select,
+		md-outlined-text-field {
+			--md-outlined-field-container-shape: 8px;
+			--md-outlined-text-field-container-shape: 8px;
+			--md-outlined-text-field-input-text-font: "Inter";
+			--md-outlined-text-field-label-text-font: "Inter";
+			--md-outlined-select-text-field-container-shape: 8px;
+			--md-outlined-select-text-field-label-text-font: "Inter";
 		}
 		.metrics {
 			display: grid;
@@ -176,13 +186,8 @@
 			gap: 8px;
 			padding: 11px 13px;
 		}
-		.review-form input,
-		.review-form select {
-			border: 1px solid var(--border);
-			border-radius: 6px;
-			font: inherit;
-			padding: 7px 8px;
-		}
+		.markdown-text > :first-child { margin-top: 0; }
+		.markdown-text > :last-child { margin-bottom: 0; }
 		@media (max-width: 900px) {
 			.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 			.field-grid { grid-template-columns: 1fr; }
@@ -194,11 +199,15 @@
 	</style>
 </head>
 <body>
-{% macro render_value(value) -%}
+{% macro render_value(field, value) -%}
 	{%- if value is none -%}
 		<span class="muted">n/a</span>
+	{%- elif field == "duration_ms" or field.endswith("_duration_ms") -%}
+		{{ "%.1f s"|format(value / 1000) }}
 	{%- elif value is mapping or (value is sequence and value is not string) -%}
 		<pre class="json-block">{{ value|tojson(indent=2) }}</pre>
+	{%- elif value is string and (field.endswith("_text") or field in ["response_text", "chunk_content", "matched_text", "review_notes", "error_message"]) -%}
+		<div class="markdown-text" data-markdown>{{ value }}</div>
 	{%- else -%}
 		{{ value }}
 	{%- endif -%}
@@ -207,8 +216,8 @@
 {% macro field_grid(row, fields) -%}
 	<dl class="field-grid">
 		{% for field in fields %}
-			<dt>{{ field }}</dt>
-			<dd>{{ render_value(row.get(field)) }}</dd>
+			<dt>{{ field|replace("duration_ms", "duration_s") }}</dt>
+			<dd>{{ render_value(field, row.get(field)) }}</dd>
 		{% endfor %}
 	</dl>
 {%- endmacro %}
@@ -238,11 +247,12 @@
 		<header class="topbar">
 			<h1>CARIS Turn Detail</h1>
 			<nav class="nav-actions" aria-label="Primary">
-				<a href="{{ url_for('admin_dashboard') }}">Admin Dashboard</a>
-				<a href="{{ url_for('index') }}">Home</a>
-				<a href="{{ new_chat_url }}">New SimpleChat</a>
+				<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin Dashboard</md-outlined-button>
+				<md-outlined-button href="{{ url_for('index') }}">Home</md-outlined-button>
+				<md-outlined-button href="{{ new_chat_url }}">New SimpleChat</md-outlined-button>
 				<form method="post" action="{{ url_for('logout') }}">
-					<button type="submit">Logout</button>
+					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+					<md-outlined-button type="submit">Logout</md-outlined-button>
 				</form>
 			</nav>
 		</header>
@@ -262,7 +272,7 @@
 			</div>
 			<div class="metric">
 				<div class="metric-label">Latency</div>
-				<div class="metric-value">{{ "%.0f ms"|format(detail.turn.duration_ms) if detail.turn.duration_ms is not none else "n/a" }}</div>
+				<div class="metric-value">{{ "%.1f s"|format(detail.turn.duration_ms / 1000) if detail.turn.duration_ms is not none else "n/a" }}</div>
 			</div>
 			<div class="metric">
 				<div class="metric-label">Evidence</div>
@@ -404,13 +414,16 @@
 							"caris_version"
 						]) }}
 						<form class="review-form" method="post" action="{{ url_for('admin_escalation_review', escalation_id=escalation.escalation_id) }}">
-							<select name="review_status">
-								{% for status in ["new", "acknowledged", "resolved", "dismissed"] %}
-									<option value="{{ status }}" {{ "selected" if status == escalation.review_status else "" }}>{{ status }}</option>
+							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+							<md-outlined-select name="review_status" label="Status" value="{{ escalation.review_status }}">
+								{% for status in ["new", "read"] %}
+									<md-select-option value="{{ status }}" {{ "selected" if status == escalation.review_status else "" }}>
+										<div slot="headline">{{ status }}</div>
+									</md-select-option>
 								{% endfor %}
-							</select>
-							<input name="review_notes" placeholder="Review note">
-							<button type="submit">Save</button>
+							</md-outlined-select>
+							<md-outlined-text-field name="review_notes" label="Review note"></md-outlined-text-field>
+							<md-filled-button type="submit">Save</md-filled-button>
 						</form>
 					</details>
 				{% endfor %}
@@ -488,5 +501,19 @@
 			"caris_version"
 		], ["rank", "document_name", "score"]) }}
 	</main>
+	<script>
+		window.addEventListener("load", () => {
+			const markedApi = window.marked?.parse
+				? window.marked
+				: (window.marked?.marked ?? window.marked);
+			if (!markedApi || !window.DOMPurify) {
+				return;
+			}
+			markedApi.setOptions({ gfm: true, breaks: false });
+			for (const element of document.querySelectorAll("[data-markdown]")) {
+				element.innerHTML = DOMPurify.sanitize(markedApi.parse(element.textContent || ""));
+			}
+		});
+	</script>
 </body>
 </html>

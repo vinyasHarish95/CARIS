@@ -6,8 +6,7 @@
 	<title>CARIS SimpleChat</title>
 	<link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet">
 	<script type="module">
-		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/button/filled-button.js/+esm";
-		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/textfield/outlined-text-field.js/+esm";
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
 	<style>
 		:root {
@@ -80,25 +79,10 @@
 			gap: 8px;
 			justify-content: flex-end;
 		}
-		.header-actions a,
-		.header-actions button {
-			background: var(--caris-surface);
-			border: 1px solid var(--caris-primary);
-			border-radius: 8px;
-			color: var(--caris-primary);
-			cursor: pointer;
-			font: inherit;
-			font-size: 0.9rem;
-			font-weight: 720;
-			padding: 7px 10px;
-			text-decoration: none;
-		}
-		.header-actions a:hover,
-		.header-actions a:focus,
-		.header-actions button:hover,
-		.header-actions button:focus {
-			background: var(--caris-primary);
-			color: #ffffff;
+		md-outlined-button {
+			--md-outlined-button-container-shape: 8px;
+			--md-outlined-button-label-text-font: "Inter";
+			--md-outlined-button-label-text-weight: 720;
 		}
 		.error-alert {
 			background: #fff1ef;
@@ -299,20 +283,21 @@
 				<div class="chat-id">Chat ID: {{ chat_id }}</div>
 			</div>
 			<nav class="header-actions" aria-label="Primary">
-				<a href="{{ url_for('index') }}">Home</a>
-				<a href="{{ new_chat_url }}">New</a>
+				<md-outlined-button href="{{ url_for('index') }}">Home</md-outlined-button>
+				<md-outlined-button href="{{ new_chat_url }}">New</md-outlined-button>
 				{% if user and user.role == "admin" %}
-					<a href="{{ url_for('admin_dashboard') }}">Admin</a>
+					<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin</md-outlined-button>
 				{% endif %}
 				<form method="post" action="{{ url_for('logout') }}">
-					<button type="submit">Logout</button>
+					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+					<md-outlined-button type="submit">Logout</md-outlined-button>
 				</form>
 			</nav>
 		</header>
 		{% if error %}
 			<div class="error-alert">{{ error }}</div>
 		{% endif %}
-		<section class="message-list">
+		<section class="message-list" data-chat-id="{{ chat_id }}" data-active-job-id="{{ active_job_id or '' }}">
 			{% for message in messages %}
 				<article class="message message-{{ message.role }}">
 					<div class="message-role">{{ message.role }}</div>
@@ -323,6 +308,7 @@
 			{% endfor %}
 		</section>
 		<form method="post" class="composer" aria-label="Message CARIS">
+			<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 			<md-outlined-text-field
 				id="message"
 				class="composer-field"
@@ -394,15 +380,117 @@
 			return `<hr class="references-divider"><section class="references"><div class="references-title">References</div><ol class="references-list">${items}</ol></section>`;
 		}
 
-		for (const element of document.querySelectorAll(".message-body[data-message-payload]")) {
-			const payload = JSON.parse(element.dataset.messagePayload);
-			element.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
+		function renderMessageElement(role, payload) {
+			const article = document.createElement("article");
+			article.className = `message message-${role}`;
+			const roleElement = document.createElement("div");
+			roleElement.className = "message-role";
+			roleElement.textContent = role;
+			const body = document.createElement("div");
+			body.className = "message-body";
+			body.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
+			article.append(roleElement, body);
+			return article;
 		}
-		document.querySelector(".composer")?.addEventListener("submit", (event) => {
-			const submitButton = event.currentTarget.querySelector("md-filled-button[type='submit']");
+
+		function hydrateServerMessages() {
+			for (const element of document.querySelectorAll(".message-body[data-message-payload]")) {
+				const payload = JSON.parse(element.dataset.messagePayload);
+				element.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
+			}
+		}
+
+		function replaceRenderedMessages(renderedMessages) {
+			const list = document.querySelector(".message-list");
+			if (!list) {
+				return;
+			}
+			list.innerHTML = "";
+			if (!renderedMessages.length) {
+				const empty = document.createElement("div");
+				empty.className = "empty-state";
+				empty.textContent = "No messages yet.";
+				list.appendChild(empty);
+				return;
+			}
+			for (const message of renderedMessages) {
+				list.appendChild(renderMessageElement(message.role, message.payload));
+			}
+		}
+
+		async function pollJob(pollUrl, submitButton) {
+			let lastPayload = null;
+			while (true) {
+				const response = await fetch(pollUrl, { headers: { "Accept": "application/json" } });
+				const payload = await response.json();
+				lastPayload = payload;
+				if (payload.status === "finished" || payload.status === "failed") {
+					if (payload.rendered_messages) {
+						replaceRenderedMessages(payload.rendered_messages);
+					}
+					if (payload.status === "failed" && payload.error) {
+						throw new Error(payload.error);
+					}
+					return payload;
+				}
+				await new Promise((resolve) => setTimeout(resolve, 1000));
+			}
+			return lastPayload;
+		}
+
+		hydrateServerMessages();
+
+		const activeJobId = document.querySelector(".message-list")?.dataset.activeJobId;
+		if (activeJobId) {
+			pollJob(`${location.pathname}/jobs/${activeJobId}`, document.querySelector("md-filled-button[type='submit']")).catch((error) => {
+				console.error(error);
+			});
+		}
+
+		document.querySelector(".composer")?.addEventListener("submit", async (event) => {
+			event.preventDefault();
+			const form = event.currentTarget;
+			const field = form.querySelector("md-outlined-text-field[name='message']");
+			const submitButton = form.querySelector("md-filled-button[type='submit']");
+			const message = field?.value ?? "";
+			if (!String(message).trim()) {
+				return;
+			}
 			if (submitButton) {
 				submitButton.disabled = true;
 				submitButton.textContent = "Sending";
+			}
+			try {
+				const response = await fetch(location.pathname, {
+					method: "POST",
+					headers: {
+						"Accept": "application/json",
+						"Content-Type": "application/json",
+						"X-CSRF-Token": form.querySelector("input[name='csrf_token']")?.value ?? ""
+					},
+					body: JSON.stringify({ message })
+				});
+				const payload = await response.json();
+				if (!response.ok) {
+					throw new Error(payload.error || "Message failed.");
+				}
+				await pollJob(payload.poll_url, submitButton);
+				if (field) {
+					field.value = "";
+				}
+			} catch (error) {
+				const list = document.querySelector(".message-list");
+				if (list) {
+					const alert = document.createElement("div");
+					alert.className = "error-alert";
+					alert.textContent = error.message;
+					list.prepend(alert);
+				}
+			} finally {
+				if (submitButton) {
+					submitButton.disabled = false;
+					submitButton.textContent = "Send";
+				}
 			}
 		});
 	</script>

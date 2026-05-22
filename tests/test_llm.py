@@ -15,8 +15,12 @@ from backend.llm import (
 )
 
 
-def _fake_response(*, output_text=None, output=None):
-	return SimpleNamespace(output_text=output_text, output=list(output or ()))
+def _fake_response(*, output_text=None, output=None, usage=None):
+	return SimpleNamespace(
+		output_text=output_text,
+		output=list(output or ()),
+		usage=usage,
+	)
 
 
 def _fake_message(*, role="assistant", phase=None, text=""):
@@ -88,6 +92,40 @@ def test_generate_structured_llm_response_falls_back_to_output_text(monkeypatch)
 	)
 
 	assert result.output_text == '{"type":"y"}'
+
+
+def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
+	monkeypatch,
+) -> None:
+	response = _fake_response(
+		output_text='{"type":"z"}',
+		usage={
+			"input_tokens": 100,
+			"output_tokens": 20,
+			"total_tokens": 120,
+			"input_tokens_details": {"cached_tokens": 10},
+			"output_tokens_details": {"reasoning_tokens": 5},
+		},
+	)
+	_install_fake_client(monkeypatch, response)
+
+	result = generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert result.usage is not None
+	assert result.usage.model == "gpt-5.4-2026-03-05"
+	assert result.usage.input_tokens == 100
+	assert result.usage.cached_input_tokens == 10
+	assert result.usage.output_tokens == 20
+	assert result.usage.total_tokens == 120
+	assert result.usage.output_token_details == {"reasoning_tokens": 5}
+	assert result.usage.estimated_cost_usd == pytest.approx(0.0005275)
 
 
 def test_generate_structured_llm_response_raises_when_no_output(monkeypatch) -> None:

@@ -1,6 +1,6 @@
 [project]
 name = "caris"
-version = "0.1.0"
+version = "0.8.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -12,6 +12,7 @@ dependencies = [
     "hypothesis==6.152.6",
     "numpy==2.4.4",
     "openai==2.36.0",
+    "paramiko>=5.0.0",
     "pdfminer-six==20260107",
     "pgvector==0.4.2",
     "pillow==12.2.0",

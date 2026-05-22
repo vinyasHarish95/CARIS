@@ -20,6 +20,11 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 4. evidence density: number of citations per 100 words
 5. assumptions: a list of assumptions that were used in generating this response, if any
 6. open questions: any questions whose answer could materially change the response, if any
+7. token and cost accounting for every generative LLM call in the turn:
+	a. input tokens, cached input tokens when reported, output tokens, and total tokens
+	b. model name used by each call
+	c. local estimated cost in USD using `values.py` pricing constants
+	d. response image count, because image inputs/outputs are accounted for as tokens by the model provider when they are part of a generative call
 
 ## Internal monitoring
 
@@ -54,7 +59,12 @@ Text hash columns are still populated for deduplication and grouping even when p
 ```sql
 CREATE TABLE users (
 	user_id char(64) PRIMARY KEY,
-	username text NOT NULL CHECK (length(btrim(username)) > 0),
+	username text NOT NULL CHECK (
+		length(username) BETWEEN 3 AND 64
+		AND username = lower(username)
+		AND username ~ '^[a-z0-9_]+$'
+		AND username !~ '^_|_$|__'
+	),
 	password_hash text NOT NULL CHECK (password_hash LIKE '$argon2%'),
 	role text NOT NULL CHECK (role IN ('user', 'admin'))
 );
@@ -95,6 +105,37 @@ CREATE TABLE chat_turn_observations (
 	CHECK (response_logging_mode = 'plaintext' OR response_text IS NULL),
 	UNIQUE (chat_id_hash, turn_idx)
 );
+```
+
+`chat_turn_observations.details` stores structured, non-user-secret operational
+data that does not justify separate first-class columns yet. The current
+dashboard-consumed payload includes:
+
+```json
+{
+	"llm_usage": {
+		"calls": [
+			{
+				"model": "gpt-5.4-2026-03-05",
+				"input_tokens": 0,
+				"cached_input_tokens": 0,
+				"output_tokens": 0,
+				"total_tokens": 0,
+				"estimated_cost_usd": 0.0,
+				"pricing_source": "values.py"
+			}
+		],
+		"total": {
+			"call_count": 0,
+			"input_tokens": 0,
+			"cached_input_tokens": 0,
+			"output_tokens": 0,
+			"total_tokens": 0,
+			"estimated_cost_usd": 0.0
+		}
+	},
+	"image_count": 0
+}
 ```
 
 ## chat_tool_call_observations
@@ -256,7 +297,7 @@ CREATE TABLE chat_turn_escalations (
 	reason_hash char(64) NOT NULL,
 	reason_logging_mode text NOT NULL CHECK (reason_logging_mode IN ('sha3_256', 'plaintext')),
 	reason_text text,
-	review_status text NOT NULL DEFAULT 'new' CHECK (review_status IN ('new', 'acknowledged', 'resolved', 'dismissed')),
+	review_status text NOT NULL DEFAULT 'new' CHECK (review_status IN ('new', 'read')),
 	reviewed_at timestamptz,
 	reviewer_user_id char(64) REFERENCES users(user_id) ON DELETE SET NULL,
 	review_notes text,
@@ -274,7 +315,9 @@ Create indexes for dashboard and review queries over user timelines, status queu
 ```sql
 CREATE INDEX chat_turn_observations_user_started_at_idx ON chat_turn_observations (user_id, started_at DESC);
 CREATE INDEX chat_turn_observations_status_started_at_idx ON chat_turn_observations (status, started_at DESC);
+CREATE INDEX chat_turn_observations_llm_cost_idx ON chat_turn_observations ((((NULLIF(details #>> '{llm_usage,total,estimated_cost_usd}', ''))::numeric))) WHERE details ? 'llm_usage';
 CREATE INDEX chat_turn_escalations_review_status_created_at_idx ON chat_turn_escalations (review_status, created_at DESC);
+CREATE INDEX chat_turn_escalations_type_status_created_at_idx ON chat_turn_escalations (escalation_type, review_status, created_at DESC);
 CREATE INDEX chat_turn_escalations_turn_id_idx ON chat_turn_escalations (turn_id);
 CREATE INDEX chat_turn_evaluations_confidence_score_idx ON chat_turn_evaluations (confidence_score);
 CREATE INDEX chat_turn_evaluations_source_agreement_score_idx ON chat_turn_evaluations (source_agreement_score);
@@ -294,3 +337,4 @@ Using the above collected info, the admin/medical-facing dashboard can show:
 3. response grounding metrics, including citation density, unsupported/weakly supported claims, source agreement, and confidence
 4. escalation queues for mental, medical, and other review categories
 5. recurring open questions and assumptions that indicate missing patient context or missing RAG source coverage
+6. model, token, image, and estimated-cost accounting by day, turn, and model

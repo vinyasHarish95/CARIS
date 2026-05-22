@@ -14,13 +14,15 @@ from backend.rag import (
 	ObservabilityTableNames,
 	connect_rag,
 )
+from config import (
+	ADMIN_LOW_AGREEMENT_THRESHOLD,
+	ADMIN_LOW_CONFIDENCE_THRESHOLD,
+	ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD,
+)
 
 
-ReviewStatus = Literal["new", "acknowledged", "resolved", "dismissed"]
-_VALID_REVIEW_STATUSES: set[str] = {"new", "acknowledged", "resolved", "dismissed"}
-LOW_CONFIDENCE_THRESHOLD = 50
-LOW_AGREEMENT_THRESHOLD = 60
-LOW_RETRIEVAL_SCORE_THRESHOLD = 0.70
+ReviewStatus = Literal["new", "read"]
+_VALID_REVIEW_STATUSES: set[str] = {"new", "read"}
 
 
 @dataclass(frozen=True)
@@ -37,13 +39,20 @@ class AdminSummary:
 	avg_source_agreement_score: float | None
 	avg_evidence_density: float | None
 	total_tool_calls: int
+	total_llm_calls: int
+	total_input_tokens: int
+	total_output_tokens: int
+	total_tokens: int
+	total_estimated_cost_usd: float | None
+	avg_estimated_cost_usd: float | None
+	total_response_image_count: int
 	total_citations: int
 	total_claims: int
 	total_notes: int
 	retrieval_count: int
 	empty_retrieval_count: int
 	low_retrieval_score_count: int
-	new_escalation_count: int
+	unread_escalation_count: int
 	total_escalation_count: int
 	low_confidence_turn_count: int
 	low_agreement_turn_count: int
@@ -107,6 +116,32 @@ class ActivityDayRow:
 	avg_duration_ms: float | None
 	avg_confidence_score: float | None
 	avg_source_agreement_score: float | None
+	total_estimated_cost_usd: float | None
+	total_tokens: int
+
+
+@dataclass(frozen=True)
+class ModelUsageRow:
+	model: str
+	call_count: int
+	input_tokens: int
+	cached_input_tokens: int
+	output_tokens: int
+	total_tokens: int
+	estimated_cost_usd: float | None
+
+
+@dataclass(frozen=True)
+class CostlyTurnRow:
+	turn_id: str
+	started_at: datetime
+	username: str | None
+	user_id: str | None
+	duration_ms: float | None
+	models: list[str]
+	total_tokens: int
+	estimated_cost_usd: float | None
+	image_count: int
 
 
 @dataclass(frozen=True)
@@ -199,6 +234,7 @@ class AdminCharts:
 	tool_usage: dict[str, Any]
 	escalations: dict[str, Any]
 	retrieval_scores: dict[str, Any]
+	model_usage: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -218,6 +254,8 @@ class AdminDashboard:
 	recent_text: tuple[RecentTextRow, ...]
 	recent_evaluations: tuple[RecentEvaluationRow, ...]
 	user_summaries: tuple[UserSummaryRow, ...]
+	model_usage: tuple[ModelUsageRow, ...]
+	costly_turns: tuple[CostlyTurnRow, ...]
 	charts: AdminCharts
 
 
@@ -264,6 +302,8 @@ def load_admin_dashboard(
 			recent_text = _load_recent_text(conn, tables)
 			recent_evaluations = _load_recent_evaluations(conn, tables)
 			user_summaries = _load_user_summaries(conn, tables)
+			model_usage = _load_model_usage(conn, tables)
+			costly_turns = _load_costly_turns(conn, tables)
 	charts = _build_charts(
 		activity_days,
 		tool_usage,
@@ -271,6 +311,7 @@ def load_admin_dashboard(
 		confidence_buckets,
 		source_agreement_buckets,
 		retrieval_score_buckets,
+		model_usage,
 	)
 	return AdminDashboard(
 		summary=summary,
@@ -288,6 +329,8 @@ def load_admin_dashboard(
 		recent_text=recent_text,
 		recent_evaluations=recent_evaluations,
 		user_summaries=user_summaries,
+		model_usage=model_usage,
+		costly_turns=costly_turns,
 		charts=charts,
 	)
 
@@ -380,6 +423,46 @@ def _load_summary(conn, tables: ObservabilityTableNames) -> AdminSummary:
 					WHERE evidence_density_per_100_words IS NOT NULL
 				) AS avg_evidence_density,
 				(SELECT count(*) FROM {}) AS total_tool_calls,
+				(
+					SELECT coalesce(sum(
+						(NULLIF(details #>> '{{llm_usage,total,call_count}}', ''))::numeric
+					), 0)
+					FROM {}
+				) AS total_llm_calls,
+				(
+					SELECT coalesce(sum(
+						(NULLIF(details #>> '{{llm_usage,total,input_tokens}}', ''))::numeric
+					), 0)
+					FROM {}
+				) AS total_input_tokens,
+				(
+					SELECT coalesce(sum(
+						(NULLIF(details #>> '{{llm_usage,total,output_tokens}}', ''))::numeric
+					), 0)
+					FROM {}
+				) AS total_output_tokens,
+				(
+					SELECT coalesce(sum(
+						(NULLIF(details #>> '{{llm_usage,total,total_tokens}}', ''))::numeric
+					), 0)
+					FROM {}
+				) AS total_tokens,
+				(
+					SELECT sum(
+						(NULLIF(details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
+					)
+					FROM {}
+				) AS total_estimated_cost_usd,
+				(
+					SELECT avg(
+						(NULLIF(details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
+					)
+					FROM {}
+				) AS avg_estimated_cost_usd,
+				(
+					SELECT coalesce(sum((NULLIF(details ->> 'image_count', ''))::numeric), 0)
+					FROM {}
+				) AS total_response_image_count,
 				(SELECT coalesce(sum(citation_count), 0) FROM {}) AS total_citations,
 				(SELECT count(*) FROM {}) AS total_claims,
 				(SELECT count(*) FROM {}) AS total_notes,
@@ -390,7 +473,7 @@ def _load_summary(conn, tables: ObservabilityTableNames) -> AdminSummary:
 					FROM {}
 					WHERE score_top IS NOT NULL AND score_top < {}
 				) AS low_retrieval_score_count,
-				(SELECT count(*) FROM {} WHERE review_status = 'new') AS new_escalation_count,
+				(SELECT count(*) FROM {} WHERE review_status = 'new') AS unread_escalation_count,
 				(SELECT count(*) FROM {}) AS total_escalation_count,
 				(
 					SELECT count(*)
@@ -418,18 +501,25 @@ def _load_summary(conn, tables: ObservabilityTableNames) -> AdminSummary:
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.chat_tool_call_observations),
 			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.chat_response_claims),
 			sql.Identifier(tables.chat_turn_notes),
 			sql.Identifier(tables.chat_rag_retrieval_observations),
 			sql.Identifier(tables.chat_rag_retrieval_observations),
 			sql.Identifier(tables.chat_rag_retrieval_observations),
-			sql.Literal(LOW_RETRIEVAL_SCORE_THRESHOLD),
+			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
 			sql.Identifier(tables.chat_turn_escalations),
 			sql.Identifier(tables.chat_turn_escalations),
 			sql.Identifier(tables.chat_turn_evaluations),
-			sql.Literal(LOW_CONFIDENCE_THRESHOLD),
+			sql.Literal(ADMIN_LOW_CONFIDENCE_THRESHOLD),
 			sql.Identifier(tables.chat_turn_evaluations),
-			sql.Literal(LOW_AGREEMENT_THRESHOLD),
+			sql.Literal(ADMIN_LOW_AGREEMENT_THRESHOLD),
 		)
 	).fetchone()
 	return AdminSummary(
@@ -445,16 +535,23 @@ def _load_summary(conn, tables: ObservabilityTableNames) -> AdminSummary:
 		avg_source_agreement_score=_float_or_none(row[9]),
 		avg_evidence_density=_float_or_none(row[10]),
 		total_tool_calls=int(row[11]),
-		total_citations=int(row[12]),
-		total_claims=int(row[13]),
-		total_notes=int(row[14]),
-		retrieval_count=int(row[15]),
-		empty_retrieval_count=int(row[16]),
-		low_retrieval_score_count=int(row[17]),
-		new_escalation_count=int(row[18]),
-		total_escalation_count=int(row[19]),
-		low_confidence_turn_count=int(row[20]),
-		low_agreement_turn_count=int(row[21]),
+		total_llm_calls=int(row[12]),
+		total_input_tokens=int(row[13]),
+		total_output_tokens=int(row[14]),
+		total_tokens=int(row[15]),
+		total_estimated_cost_usd=_float_or_none(row[16]),
+		avg_estimated_cost_usd=_float_or_none(row[17]),
+		total_response_image_count=int(row[18]),
+		total_citations=int(row[19]),
+		total_claims=int(row[20]),
+		total_notes=int(row[21]),
+		retrieval_count=int(row[22]),
+		empty_retrieval_count=int(row[23]),
+		low_retrieval_score_count=int(row[24]),
+		unread_escalation_count=int(row[25]),
+		total_escalation_count=int(row[26]),
+		low_confidence_turn_count=int(row[27]),
+		low_agreement_turn_count=int(row[28]),
 	)
 
 
@@ -581,8 +678,6 @@ def _load_escalations(
 			ORDER BY
 				CASE es.review_status
 					WHEN 'new' THEN 0
-					WHEN 'acknowledged' THEN 1
-					WHEN 'resolved' THEN 2
 					ELSE 3
 				END,
 				es.confidence DESC,
@@ -633,7 +728,7 @@ def _load_top_documents(
 			LIMIT 15
 			"""
 		).format(
-			sql.Literal(LOW_RETRIEVAL_SCORE_THRESHOLD),
+			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
 			sql.Identifier(tables.chat_rag_retrieval_chunks),
 		)
 	).fetchall()
@@ -662,7 +757,13 @@ def _load_activity_days(
 				count(es.escalation_id) AS escalation_count,
 				avg(t.duration_ms) AS avg_duration_ms,
 				avg(e.confidence_score) AS avg_confidence_score,
-				avg(e.source_agreement_score) AS avg_source_agreement_score
+				avg(e.source_agreement_score) AS avg_source_agreement_score,
+				sum(
+					(NULLIF(t.details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
+				) AS total_estimated_cost_usd,
+				coalesce(sum(
+					(NULLIF(t.details #>> '{{llm_usage,total,total_tokens}}', ''))::numeric
+				), 0) AS total_tokens
 			FROM {} t
 			LEFT JOIN {} e ON e.turn_id = t.turn_id
 			LEFT JOIN {} es ON es.turn_id = t.turn_id
@@ -684,6 +785,8 @@ def _load_activity_days(
 			avg_duration_ms=_float_or_none(row[3]),
 			avg_confidence_score=_float_or_none(row[4]),
 			avg_source_agreement_score=_float_or_none(row[5]),
+			total_estimated_cost_usd=_float_or_none(row[6]),
+			total_tokens=int(row[7]),
 		)
 		for row in rows
 	)
@@ -803,7 +906,7 @@ def _load_retrieval_issues(
 			sql.Identifier(tables.chat_tool_call_observations),
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.users),
-			sql.Literal(LOW_RETRIEVAL_SCORE_THRESHOLD),
+			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
 		)
 	).fetchall()
 	return tuple(
@@ -849,7 +952,7 @@ def _load_repeated_queries(
 			LIMIT 20
 			"""
 		).format(
-			sql.Literal(LOW_RETRIEVAL_SCORE_THRESHOLD),
+			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
 			sql.Identifier(tables.chat_rag_retrieval_observations),
 		)
 	).fetchall()
@@ -1098,6 +1201,110 @@ def _load_user_summaries(
 			avg_confidence_score=_float_or_none(row[3]),
 			escalation_count=int(row[4]),
 			last_turn_at=row[5],
+		)
+		for row in rows
+	)
+
+
+def _load_model_usage(
+	conn,
+	tables: ObservabilityTableNames,
+) -> tuple[ModelUsageRow, ...]:
+	rows = conn.execute(
+		sql.SQL(
+			"""
+			SELECT
+				coalesce(call ->> 'model', 'unknown') AS model,
+				count(*) AS call_count,
+				coalesce(sum((NULLIF(call ->> 'input_tokens', ''))::numeric), 0)
+					AS input_tokens,
+				coalesce(sum((NULLIF(call ->> 'cached_input_tokens', ''))::numeric), 0)
+					AS cached_input_tokens,
+				coalesce(sum((NULLIF(call ->> 'output_tokens', ''))::numeric), 0)
+					AS output_tokens,
+				coalesce(sum((NULLIF(call ->> 'total_tokens', ''))::numeric), 0)
+					AS total_tokens,
+				sum((NULLIF(call ->> 'estimated_cost_usd', ''))::numeric)
+					AS estimated_cost_usd
+			FROM {},
+				LATERAL jsonb_array_elements(
+					coalesce(details -> 'llm_usage' -> 'calls', '[]'::jsonb)
+				) AS call
+			GROUP BY model
+			ORDER BY coalesce(sum((NULLIF(call ->> 'estimated_cost_usd', ''))::numeric), 0) DESC,
+				call_count DESC,
+				model ASC
+			"""
+		).format(sql.Identifier(tables.chat_turn_observations))
+	).fetchall()
+	return tuple(
+		ModelUsageRow(
+			model=row[0],
+			call_count=int(row[1]),
+			input_tokens=int(row[2]),
+			cached_input_tokens=int(row[3]),
+			output_tokens=int(row[4]),
+			total_tokens=int(row[5]),
+			estimated_cost_usd=_float_or_none(row[6]),
+		)
+		for row in rows
+	)
+
+
+def _load_costly_turns(
+	conn,
+	tables: ObservabilityTableNames,
+) -> tuple[CostlyTurnRow, ...]:
+	rows = conn.execute(
+		sql.SQL(
+			"""
+			SELECT
+				t.turn_id,
+				t.started_at,
+				u.username,
+				t.user_id,
+				t.duration_ms,
+				coalesce(
+					ARRAY(
+						SELECT DISTINCT call ->> 'model'
+						FROM jsonb_array_elements(
+							coalesce(t.details -> 'llm_usage' -> 'calls', '[]'::jsonb)
+						) AS call
+						WHERE call ->> 'model' IS NOT NULL
+						ORDER BY call ->> 'model'
+					),
+					ARRAY[]::text[]
+				) AS models,
+				coalesce(
+					(NULLIF(t.details #>> '{{llm_usage,total,total_tokens}}', ''))::numeric,
+					0
+				) AS total_tokens,
+				(NULLIF(t.details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
+					AS estimated_cost_usd,
+				coalesce((NULLIF(t.details ->> 'image_count', ''))::numeric, 0)
+					AS image_count
+			FROM {} t
+			LEFT JOIN {} u ON u.user_id = t.user_id
+			WHERE t.details ? 'llm_usage'
+			ORDER BY estimated_cost_usd DESC NULLS LAST, t.started_at DESC
+			LIMIT 25
+			"""
+		).format(
+			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.users),
+		)
+	).fetchall()
+	return tuple(
+		CostlyTurnRow(
+			turn_id=row[0],
+			started_at=row[1],
+			username=row[2],
+			user_id=row[3],
+			duration_ms=_float_or_none(row[4]),
+			models=list(row[5] or []),
+			total_tokens=int(row[6]),
+			estimated_cost_usd=_float_or_none(row[7]),
+			image_count=int(row[8]),
 		)
 		for row in rows
 	)
@@ -1488,6 +1695,7 @@ def _build_charts(
 	confidence_buckets: tuple[ScoreBucketRow, ...],
 	source_agreement_buckets: tuple[ScoreBucketRow, ...],
 	retrieval_score_buckets: tuple[ScoreBucketRow, ...],
+	model_usage: tuple[ModelUsageRow, ...],
 ) -> AdminCharts:
 	activity_labels = [row.day.isoformat() for row in activity_days]
 	escalation_status_counts: dict[str, int] = {}
@@ -1507,8 +1715,8 @@ def _build_charts(
 		},
 		quality={
 			"labels": activity_labels,
-			"avg_duration_ms": [
-				_round_or_none(row.avg_duration_ms) for row in activity_days
+			"avg_duration_s": [
+				_round_or_none(_seconds(row.avg_duration_ms)) for row in activity_days
 			],
 			"avg_confidence": [
 				_round_or_none(row.avg_confidence_score) for row in activity_days
@@ -1525,12 +1733,16 @@ def _build_charts(
 				"labels": [row.bucket for row in source_agreement_buckets],
 				"counts": [row.count for row in source_agreement_buckets],
 			},
+			"estimated_cost_usd": [
+				_round_or_none(row.total_estimated_cost_usd) for row in activity_days
+			],
+			"total_tokens": [row.total_tokens for row in activity_days],
 		},
 		tool_usage={
 			"labels": [row.tool_type for row in tool_usage],
 			"calls": [row.call_count for row in tool_usage],
-			"avg_duration_ms": [
-				_round_or_none(row.avg_duration_ms) for row in tool_usage
+			"avg_duration_s": [
+				_round_or_none(_seconds(row.avg_duration_ms)) for row in tool_usage
 			],
 			"failures": [row.failed_count for row in tool_usage],
 		},
@@ -1543,6 +1755,13 @@ def _build_charts(
 		retrieval_scores={
 			"labels": [row.bucket for row in retrieval_score_buckets],
 			"counts": [row.count for row in retrieval_score_buckets],
+		},
+		model_usage={
+			"labels": [row.model for row in model_usage],
+			"estimated_cost_usd": [
+				_round_or_none(row.estimated_cost_usd) for row in model_usage
+			],
+			"total_tokens": [row.total_tokens for row in model_usage],
 		},
 	)
 
@@ -1557,6 +1776,10 @@ def _float_or_none(value: Any) -> float | None:
 
 def _round_or_none(value: float | None) -> float | None:
 	return round(value, 2) if value is not None else None
+
+
+def _seconds(duration_ms: float | None) -> float | None:
+	return duration_ms / 1000 if duration_ms is not None else None
 
 
 def _json_list(value: Any) -> list[dict[str, Any]]:

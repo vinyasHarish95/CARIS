@@ -1,12 +1,13 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>CARIS Sign Up</title>
-	<link rel="preconnect" href="https://fonts.googleapis.com">
-	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<script type="module">
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
+	</script>
 	<style>
 		:root {
 			color-scheme: light;
@@ -18,6 +19,15 @@
 			--primary: #0b5cad;
 			--primary-hover: #084887;
 			--error: #b3261e;
+			--md-ref-typeface-brand: "Inter";
+			--md-ref-typeface-plain: "Inter";
+			--md-sys-color-primary: var(--primary);
+			--md-sys-color-on-primary: #ffffff;
+			--md-sys-color-surface: var(--surface);
+			--md-sys-color-on-surface: var(--text);
+			--md-sys-color-on-surface-variant: var(--muted);
+			--md-sys-color-outline: #6f7f7a;
+			--md-sys-color-outline-variant: var(--border);
 			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 		}
 		* { box-sizing: border-box; }
@@ -50,42 +60,16 @@
 			display: grid;
 			gap: 16px;
 		}
-		.field {
-			display: grid;
-			gap: 6px;
-		}
-		label {
-			color: var(--muted);
-			font-size: 0.9rem;
-			font-weight: 600;
-		}
-		input {
-			border: 1px solid #b8c7c3;
-			border-radius: 8px;
-			color: var(--text);
-			font: inherit;
-			padding: 11px 12px;
+		md-outlined-text-field {
 			width: 100%;
+			--md-outlined-text-field-container-shape: 8px;
+			--md-outlined-text-field-input-text-font: "Inter";
+			--md-outlined-text-field-label-text-font: "Inter";
 		}
-		input:focus {
-			border-color: var(--primary);
-			box-shadow: 0 0 0 3px rgb(11 92 173 / 16%);
-			outline: none;
-		}
-		button {
-			background: var(--primary);
-			border: 1px solid var(--primary);
-			border-radius: 8px;
-			color: #ffffff;
-			cursor: pointer;
-			font: inherit;
-			font-weight: 700;
-			padding: 11px 14px;
-		}
-		button:hover,
-		button:focus {
-			background: var(--primary-hover);
-			border-color: var(--primary-hover);
+		md-filled-button {
+			--md-filled-button-container-shape: 8px;
+			--md-filled-button-label-text-font: "Inter";
+			--md-filled-button-label-text-weight: 700;
 		}
 		.error {
 			background: #fff1ef;
@@ -116,19 +100,11 @@
 				{% if next_path %}
 					<input type="hidden" name="next" value="{{ next_path }}">
 				{% endif %}
-				<div class="field">
-					<label for="username">Username</label>
-					<input id="username" name="username" autocomplete="username" required autofocus>
-				</div>
-				<div class="field">
-					<label for="password">Password</label>
-					<input id="password" name="password" type="password" autocomplete="new-password" required>
-				</div>
-				<div class="field">
-					<label for="confirm_password">Confirm password</label>
-					<input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
-				</div>
-				<button type="submit">Create account</button>
+				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+				<md-outlined-text-field id="username" name="username" label="Username" autocomplete="username" supporting-text="3-64 lowercase letters, numbers, and underscores; no leading, trailing, or repeated underscores" required autofocus></md-outlined-text-field>
+				<md-outlined-text-field id="password" name="password" label="Password" type="password" autocomplete="new-password" supporting-text="12-256 characters; do not include username" required></md-outlined-text-field>
+				<md-outlined-text-field id="confirm_password" name="confirm_password" label="Confirm password" type="password" autocomplete="new-password" required></md-outlined-text-field>
+				<md-filled-button type="submit">Create account</md-filled-button>
 			</form>
 			<p class="alt-action">
 				Already have an account?

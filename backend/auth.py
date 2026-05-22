@@ -5,12 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
+import re
+import secrets
+import threading
 from typing import Any, Literal, TypeVar, cast
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError, VerificationError
 from flask import (
 	Flask,
+	abort,
 	current_app,
 	g,
 	jsonify,
@@ -41,7 +45,12 @@ UserRole = Literal["user", "admin"]
 F = TypeVar("F", bound=Callable[..., Any])
 
 _PASSWORD_HASHER = PasswordHasher()
+_PASSWORD_HASHER_LOCK = threading.Lock()
 _VALID_ROLES: set[str] = {"user", "admin"}
+_USERNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|_(?!_)){1,62}[a-z0-9]$")
+_CSRF_SESSION_KEY = "csrf_token"
+_CSRF_FIELD_NAME = "csrf_token"
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 class AuthError(Exception):
@@ -78,9 +87,9 @@ def create_user(
 ) -> User:
 	tables.validate()
 	clean_username = _validate_username(username)
-	_validate_password(password)
+	_validate_password(password, clean_username)
 	clean_role = _validate_role(role)
-	password_hash = _PASSWORD_HASHER.hash(password)
+	password_hash = _hash_password(password)
 	user_id = new_rag_id()
 
 	with connect_rag() as conn:
@@ -103,19 +112,20 @@ def authenticate_user(
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 ) -> User | None:
 	tables.validate()
-	clean_username = _validate_username(username)
+	try:
+		clean_username = _validate_username(username)
+	except AuthInputError:
+		return None
 	if not isinstance(password, str) or not password:
 		return None
 	stored_user = _load_stored_user_by_username(clean_username, tables)
 	if stored_user is None:
 		return None
-	try:
-		if not _PASSWORD_HASHER.verify(stored_user.password_hash, password):
-			return None
-	except (InvalidHashError, VerificationError, VerifyMismatchError):
+	valid_password, needs_rehash = _verify_password(stored_user.password_hash, password)
+	if not valid_password:
 		return None
-	if _PASSWORD_HASHER.check_needs_rehash(stored_user.password_hash):
-		_update_password_hash(stored_user.user_id, _PASSWORD_HASHER.hash(password), tables)
+	if needs_rehash:
+		_update_password_hash(stored_user.user_id, _hash_password(password), tables)
 	return stored_user.public()
 
 
@@ -159,7 +169,7 @@ def login_required(func: F) -> F:
 	def wrapper(*args, **kwargs):
 		if not current_app.config.get("CARIS_AUTH_ENABLED", True):
 			return func(*args, **kwargs)
-		user = _load_session_user()
+		user = current_user() or _load_session_user()
 		if user is None:
 			return _unauthenticated_response()
 		g.current_user = user
@@ -173,7 +183,7 @@ def admin_required(func: F) -> F:
 	def wrapper(*args, **kwargs):
 		if not current_app.config.get("CARIS_AUTH_ENABLED", True):
 			return func(*args, **kwargs)
-		user = _load_session_user()
+		user = current_user() or _load_session_user()
 		if user is None:
 			return _unauthenticated_response()
 		g.current_user = user
@@ -190,6 +200,23 @@ def register_auth_routes(
 	app: Flask,
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 ) -> None:
+	app.jinja_env.globals["csrf_token"] = csrf_token
+
+	@app.before_request
+	def load_user_refresh_session_and_check_csrf():
+		if current_app.config.get("CARIS_AUTH_ENABLED", True):
+			user = _load_session_user()
+			if user is not None:
+				g.current_user = user
+				session.permanent = True
+				session.modified = True
+		if (
+			current_app.config.get("CARIS_AUTH_ENABLED", True)
+			and request.method in _UNSAFE_METHODS
+			and not request.is_json
+		):
+			_validate_csrf_request()
+
 	@app.route("/login", methods=["GET", "POST"])
 	def login():
 		error: str | None = None
@@ -204,6 +231,7 @@ def register_auth_routes(
 				error = "Invalid username or password."
 			else:
 				session.clear()
+				session.permanent = True
 				session["user_id"] = user.user_id
 				session["role"] = user.role
 				if request.is_json:
@@ -232,6 +260,7 @@ def register_auth_routes(
 					error = str(exc)
 				else:
 					session.clear()
+					session.permanent = True
 					session["user_id"] = user.user_id
 					session["role"] = user.role
 					if request.is_json:
@@ -311,6 +340,29 @@ def _load_session_user() -> User | None:
 	if user is None:
 		session.clear()
 	return user
+
+
+def csrf_token() -> str:
+	token = session.get(_CSRF_SESSION_KEY)
+	if not isinstance(token, str) or not token:
+		token = secrets.token_urlsafe(32)
+		session[_CSRF_SESSION_KEY] = token
+	return token
+
+
+def _validate_csrf_request() -> None:
+	expected = session.get(_CSRF_SESSION_KEY)
+	submitted = request.form.get(_CSRF_FIELD_NAME) or request.headers.get(
+		"X-CSRF-Token"
+	)
+	if not (
+		isinstance(expected, str)
+		and isinstance(submitted, str)
+		and secrets.compare_digest(expected, submitted)
+	):
+		if request.is_json:
+			return
+		return abort(400, description="Invalid CSRF token")
 
 
 def _current_observability_tables() -> ObservabilityTableNames:
@@ -397,14 +449,41 @@ def _update_password_hash(
 
 
 def _validate_username(username: str) -> str:
-	if not isinstance(username, str) or not username.strip():
-		raise AuthInputError("username must be a non-empty string")
-	return username.strip()
+	if not isinstance(username, str):
+		raise AuthInputError("username must be a string")
+	clean_username = username.strip()
+	if not _USERNAME_RE.fullmatch(clean_username):
+		raise AuthInputError(
+			"username must be 3-64 lowercase letters, numbers, or underscores; "
+			"underscores cannot be leading, trailing, or consecutive"
+		)
+	return clean_username
 
 
-def _validate_password(password: str) -> None:
-	if not isinstance(password, str) or not password:
-		raise AuthInputError("password must be a non-empty string")
+def _validate_password(password: str, username: str) -> None:
+	if not isinstance(password, str):
+		raise AuthInputError("password must be a string")
+	if len(password) < 12 or len(password) > 256:
+		raise AuthInputError("password must be 12-256 characters")
+	if not password.strip():
+		raise AuthInputError("password must not be all whitespace")
+	if username.casefold() in password.casefold():
+		raise AuthInputError("password must not contain the username")
+
+
+def _hash_password(password: str) -> str:
+	with _PASSWORD_HASHER_LOCK:
+		return _PASSWORD_HASHER.hash(password)
+
+
+def _verify_password(password_hash: str, password: str) -> tuple[bool, bool]:
+	with _PASSWORD_HASHER_LOCK:
+		try:
+			valid = bool(_PASSWORD_HASHER.verify(password_hash, password))
+			needs_rehash = _PASSWORD_HASHER.check_needs_rehash(password_hash)
+		except (InvalidHashError, VerificationError, VerifyMismatchError):
+			return False, False
+	return valid, needs_rehash
 
 
 def _validate_role(role: str) -> UserRole:

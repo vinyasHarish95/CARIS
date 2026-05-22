@@ -316,6 +316,7 @@ class TurnObservationBuilder:
 		response_text: str,
 		tool_iterations: int,
 		duration_ms: float,
+		llm_usage_records: Sequence[Mapping[str, Any]] = (),
 	) -> ChatTurnObservation:
 		responded_at = datetime.now(timezone.utc)
 		response = _text_storage(response_text)
@@ -336,7 +337,11 @@ class TurnObservationBuilder:
 			response_word_count=word_count,
 			citation_count=citation_count,
 			evidence_density_per_100_words=_evidence_density(citation_count, word_count),
-			details=_turn_details(response_tool_request, response_text),
+			details=_turn_details(
+				response_tool_request,
+				response_text,
+				llm_usage_records,
+			),
 			tool_calls=list(self.tool_calls),
 			citations=self._build_citations(response_text),
 			claims=self._build_claims(response_tool_request),
@@ -351,6 +356,7 @@ class TurnObservationBuilder:
 		fallback_response: str,
 		tool_iterations: int,
 		duration_ms: float,
+		llm_usage_records: Sequence[Mapping[str, Any]] = (),
 	) -> ChatTurnObservation:
 		response = _text_storage(fallback_response)
 		word_count = _word_count(fallback_response)
@@ -369,7 +375,10 @@ class TurnObservationBuilder:
 			response_word_count=word_count,
 			citation_count=0,
 			evidence_density_per_100_words=0.0,
-			details={"reason": "max_tool_iterations"},
+			details={
+				"reason": "max_tool_iterations",
+				**_llm_usage_details(llm_usage_records),
+			},
 			tool_calls=list(self.tool_calls),
 		)
 
@@ -379,6 +388,7 @@ class TurnObservationBuilder:
 		exception: Exception,
 		tool_iterations: int,
 		duration_ms: float,
+		llm_usage_records: Sequence[Mapping[str, Any]] = (),
 	) -> ChatTurnObservation:
 		return ChatTurnObservation(
 			turn_id=self.turn_id,
@@ -398,6 +408,7 @@ class TurnObservationBuilder:
 			details={
 				"exception_type": type(exception).__name__,
 				"exception_message": _text_storage(str(exception)).as_details(),
+				**_llm_usage_details(llm_usage_records),
 			},
 			tool_calls=list(self.tool_calls),
 		)
@@ -1383,6 +1394,7 @@ def _evidence_density(citation_count: int, word_count: int) -> float | None:
 def _turn_details(
 	response_tool_request: Mapping[str, Any],
 	response_text: str,
+	llm_usage_records: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
 	return {
 		"image_count": len(_IMAGE_RE.findall(response_text)),
@@ -1390,7 +1402,49 @@ def _turn_details(
 		"assumption_count": _list_count(response_tool_request.get("assumptions")),
 		"open_question_count": _list_count(response_tool_request.get("open_questions")),
 		"escalation_count": _list_count(response_tool_request.get("escalations")),
+		**_llm_usage_details(llm_usage_records),
 	}
+
+
+def _llm_usage_details(
+	llm_usage_records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+	calls = [_json_safe(dict(record)) for record in llm_usage_records]
+	if not calls:
+		return {}
+	total: dict[str, Any] = {
+		"call_count": len(calls),
+		"input_tokens": _sum_optional_numbers(calls, "input_tokens"),
+		"cached_input_tokens": _sum_optional_numbers(calls, "cached_input_tokens"),
+		"output_tokens": _sum_optional_numbers(calls, "output_tokens"),
+		"total_tokens": _sum_optional_numbers(calls, "total_tokens"),
+		"estimated_cost_usd": _sum_optional_numbers(calls, "estimated_cost_usd"),
+	}
+	return {
+		"llm_usage": {
+			"calls": calls,
+			"total": total,
+		}
+	}
+
+
+def _sum_optional_numbers(
+	rows: Sequence[Mapping[str, Any]],
+	key: str,
+) -> int | float | None:
+	values: list[int | float] = []
+	for row in rows:
+		value = row.get(key)
+		if isinstance(value, bool):
+			continue
+		if isinstance(value, int | float):
+			values.append(value)
+	if not values:
+		return None
+	total = sum(values)
+	if all(isinstance(value, int) for value in values):
+		return int(total)
+	return round(float(total), 8)
 
 
 def _uncertainty_reasons(confidence: Mapping[str, Any]) -> list[dict[str, Any]]:

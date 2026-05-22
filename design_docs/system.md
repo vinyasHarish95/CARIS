@@ -4,7 +4,9 @@
 
 ## Frontend
 
-For the initial prototype, the frontend will be simple HTML with Bootstrap styling.
+For the initial prototype, the frontend is server-rendered HTML.
+
+Use Material Web 3 components consistently across CARIS pages.
 
 If this becomes a limitation, we may consider moving to Next.js or similar in the future.
 

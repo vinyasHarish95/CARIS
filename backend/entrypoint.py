@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import timedelta
 import logging
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from flask import Flask, jsonify, render_template, request, url_for
 from psycopg import sql
 from waitress import serve
 
-from backend.auth import current_user, login_required, register_auth_routes
+from backend.auth import current_user, register_auth_routes
 from backend.observability import write_chat_turn_observation
 from backend.rag import (
 	DEFAULT_RAG_DOCS_DIR,
@@ -40,12 +41,17 @@ from backend.simple_chat import (
 	SimpleChatToolDispatcher,
 	register_simple_chat_routes,
 )
-from config import EMBEDDING_MODEL_SLUG
+from config import (
+	EMBEDDING_MODEL_SLUG,
+	MAX_REQUEST_BODY_BYTES,
+	MAX_REQUEST_HEADER_BYTES,
+	SESSION_REFRESH_DAYS,
+)
 
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
-DEFAULT_WAITRESS_THREADS = 8
+DEFAULT_WAITRESS_THREADS = 1
 DEFAULT_LOG_LEVEL = "INFO"
 MAX_CONSOLE_LOG_CHARS = 200
 
@@ -164,7 +170,7 @@ def load_server_settings() -> ServerSettings:
 	return ServerSettings(
 		host=os.environ.get("CARIS_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST,
 		port=_read_int_env("CARIS_PORT", DEFAULT_PORT),
-		threads=_read_int_env("CARIS_WAITRESS_THREADS", DEFAULT_WAITRESS_THREADS),
+		threads=DEFAULT_WAITRESS_THREADS,
 	)
 
 
@@ -180,6 +186,13 @@ def create_app(
 		template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
 	)
 	app.secret_key = secrets.token_hex(32)
+	app.config.update(
+		MAX_CONTENT_LENGTH=MAX_REQUEST_BODY_BYTES,
+		PERMANENT_SESSION_LIFETIME=timedelta(days=SESSION_REFRESH_DAYS),
+		SESSION_COOKIE_HTTPONLY=True,
+		SESSION_COOKIE_SAMESITE="Lax",
+		SESSION_REFRESH_EACH_REQUEST=True,
+	)
 	app.config["RAG_INGESTION_RESULT"] = rag_ingestion_result
 	app.config["CARIS_AUTH_ENABLED"] = auth_enabled
 	app.config["CARIS_OBSERVABILITY_TABLES"] = observability_tables
@@ -198,6 +211,10 @@ def create_app(
 		response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
 		response.headers["Pragma"] = "no-cache"
 		response.headers["Expires"] = "0"
+		response.headers["X-Frame-Options"] = "DENY"
+		response.headers["X-Content-Type-Options"] = "nosniff"
+		response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+		response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 		return response
 
 	@app.get("/healthz")
@@ -205,11 +222,11 @@ def create_app(
 		return jsonify({"status": "ok"})
 
 	@app.get("/")
-	@login_required
 	def index():
 		return render_template(
 			"index.html",
 			user=current_user(),
+			auth_enabled=app.config["CARIS_AUTH_ENABLED"],
 			rag_ingestion_result=app.config["RAG_INGESTION_RESULT"],
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)
@@ -334,7 +351,14 @@ def main() -> int:
 			settings.port,
 			settings.threads,
 		)
-		serve(app, host=settings.host, port=settings.port, threads=settings.threads)
+		serve(
+			app,
+			host=settings.host,
+			port=settings.port,
+			threads=settings.threads,
+			max_request_body_size=MAX_REQUEST_BODY_BYTES,
+			max_request_header_size=MAX_REQUEST_HEADER_BYTES,
+		)
 	except Exception:
 		logger.exception("CARIS backend failed")
 		raise

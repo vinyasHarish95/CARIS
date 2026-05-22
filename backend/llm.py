@@ -35,6 +35,7 @@ from typing import Any, Literal
 
 from backend.openai_client import get_openai_client
 from config import RAG_INGESTION_LLM_MODEL, USER_FACING_LLM_MODEL
+from values import OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS
 
 
 # Policy defaults. Treat these as load-bearing - changes go through
@@ -81,6 +82,33 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 
 
 @dataclass(frozen=True)
+class LLMUsage:
+	"""Token usage and local cost estimate for one generative LLM call."""
+
+	model: str
+	input_tokens: int | None = None
+	cached_input_tokens: int | None = None
+	output_tokens: int | None = None
+	total_tokens: int | None = None
+	estimated_cost_usd: float | None = None
+	input_token_details: dict[str, Any] = field(default_factory=dict)
+	output_token_details: dict[str, Any] = field(default_factory=dict)
+
+	def as_details(self) -> dict[str, Any]:
+		return {
+			"model": self.model,
+			"input_tokens": self.input_tokens,
+			"cached_input_tokens": self.cached_input_tokens,
+			"output_tokens": self.output_tokens,
+			"total_tokens": self.total_tokens,
+			"estimated_cost_usd": self.estimated_cost_usd,
+			"input_token_details": self.input_token_details,
+			"output_token_details": self.output_token_details,
+			"pricing_source": "values.py",
+		}
+
+
+@dataclass(frozen=True)
 class LLMStructuredResponse:
 	"""Result of a structured-output Responses API call.
 
@@ -94,6 +122,7 @@ class LLMStructuredResponse:
 
 	output_text: str
 	output_items: list[dict[str, Any]] = field(default_factory=list)
+	usage: LLMUsage | None = None
 
 
 class LLMResponseError(Exception):
@@ -273,7 +302,12 @@ def generate_structured_llm_response(
 	if not isinstance(output_text, str) or not output_text.strip():
 		raise LLMResponseError("LLM response did not contain output text")
 	output_items = _dump_output_items(response)
-	return LLMStructuredResponse(output_text=output_text, output_items=output_items)
+	usage = _extract_usage(response, tier_config.model)
+	return LLMStructuredResponse(
+		output_text=output_text,
+		output_items=output_items,
+		usage=usage,
+	)
 
 
 def _select_output_text(response: Any) -> str | None:
@@ -383,6 +417,128 @@ def _dump_output_items(response: Any) -> list[dict[str, Any]]:
 		elif isinstance(item, Mapping):
 			dumped.append(dict(item))
 	return dumped
+
+
+def _extract_usage(response: Any, model: str) -> LLMUsage | None:
+	usage_obj = getattr(response, "usage", None)
+	if usage_obj is None:
+		return None
+	usage = _dump_mapping_like(usage_obj)
+	if not usage:
+		return None
+	input_details = _details_dict(
+		usage.get("input_tokens_details")
+		or usage.get("input_token_details")
+		or usage.get("prompt_tokens_details")
+	)
+	output_details = _details_dict(
+		usage.get("output_tokens_details")
+		or usage.get("output_token_details")
+		or usage.get("completion_tokens_details")
+	)
+	input_tokens = _optional_int(
+		usage.get("input_tokens") or usage.get("prompt_tokens")
+	)
+	output_tokens = _optional_int(
+		usage.get("output_tokens") or usage.get("completion_tokens")
+	)
+	total_tokens = _optional_int(usage.get("total_tokens"))
+	if total_tokens is None and input_tokens is not None and output_tokens is not None:
+		total_tokens = input_tokens + output_tokens
+	cached_input_tokens = _optional_int(
+		input_details.get("cached_tokens")
+		or input_details.get("cached_input_tokens")
+		or input_details.get("cache_read_input_tokens")
+	)
+	estimated_cost_usd = _estimate_usage_cost_usd(
+		model=model,
+		input_tokens=input_tokens,
+		cached_input_tokens=cached_input_tokens,
+		output_tokens=output_tokens,
+	)
+	return LLMUsage(
+		model=model,
+		input_tokens=input_tokens,
+		cached_input_tokens=cached_input_tokens,
+		output_tokens=output_tokens,
+		total_tokens=total_tokens,
+		estimated_cost_usd=estimated_cost_usd,
+		input_token_details=input_details,
+		output_token_details=output_details,
+	)
+
+
+def _dump_mapping_like(value: Any) -> dict[str, Any]:
+	if isinstance(value, Mapping):
+		return dict(value)
+	dump = getattr(value, "model_dump", None)
+	if callable(dump):
+		return dump(exclude_none=True)  # type: ignore[no-any-return]
+	result: dict[str, Any] = {}
+	for key in (
+		"input_tokens",
+		"output_tokens",
+		"total_tokens",
+		"prompt_tokens",
+		"completion_tokens",
+		"input_tokens_details",
+		"output_tokens_details",
+		"prompt_tokens_details",
+		"completion_tokens_details",
+	):
+		if hasattr(value, key):
+			result[key] = getattr(value, key)
+	return result
+
+
+def _details_dict(value: Any) -> dict[str, Any]:
+	details = _dump_mapping_like(value)
+	return details if isinstance(details, dict) else {}
+
+
+def _estimate_usage_cost_usd(
+	*,
+	model: str,
+	input_tokens: int | None,
+	cached_input_tokens: int | None,
+	output_tokens: int | None,
+) -> float | None:
+	pricing = _pricing_for_model(model)
+	if pricing is None:
+		return None
+	estimated = 0.0
+	if input_tokens is not None:
+		cached = max(0, cached_input_tokens or 0)
+		regular_input = max(0, input_tokens - cached)
+		estimated += regular_input * pricing["input"] / 1_000_000
+		estimated += cached * pricing.get("cached_input", pricing["input"]) / 1_000_000
+	if output_tokens is not None:
+		estimated += output_tokens * pricing["output"] / 1_000_000
+	return round(estimated, 8)
+
+
+def _pricing_for_model(model: str) -> dict[str, float] | None:
+	if model in OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS:
+		return OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS[model]
+	for prefix, pricing in OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS.items():
+		if model.startswith(prefix + "-"):
+			return pricing
+	return None
+
+
+def _optional_int(value: Any) -> int | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int):
+		return value
+	if isinstance(value, float):
+		return int(value)
+	if isinstance(value, str) and value.strip():
+		try:
+			return int(value)
+		except ValueError:
+			return None
+	return None
 
 
 def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]]:

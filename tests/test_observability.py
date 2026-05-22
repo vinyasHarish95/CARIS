@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
 
+import pytest
 from psycopg import sql
 
 import backend.simple_chat as simple_chat_module
 from backend.admin_dashboard import load_admin_dashboard, load_admin_turn_detail
 from backend.auth import create_user
+from backend.llm import LLMStructuredResponse, LLMUsage
 from backend.observability import write_chat_turn_observation
 from backend.rag import (
 	ObservabilityTableNames,
@@ -57,7 +59,12 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 	try:
 		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
 		_insert_test_rag_source()
-		user = create_user("patient", "secret", "user", TEST_OBSERVABILITY_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
 		responses = iter(
 			[
 				json.dumps(
@@ -117,7 +124,17 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		)
 		service = SimpleChatService(
 			dispatcher=dispatcher,
-			llm_responder=lambda messages: next(responses),
+			llm_responder=lambda messages: LLMStructuredResponse(
+				output_text=next(responses),
+				usage=LLMUsage(
+					model="gpt-5.4-2026-03-05",
+					input_tokens=100,
+					cached_input_tokens=10,
+					output_tokens=25,
+					total_tokens=125,
+					estimated_cost_usd=0.001,
+				),
+			),
 			observation_writer=lambda observation: write_chat_turn_observation(
 				observation,
 				tables=TEST_OBSERVABILITY_TABLES,
@@ -183,9 +200,18 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 
 		assert dashboard.summary.turn_count == 1
 		assert dashboard.summary.retrieval_count == 1
-		assert dashboard.summary.new_escalation_count == 1
+		assert dashboard.summary.unread_escalation_count == 1
 		assert dashboard.summary.total_claims == 1
 		assert dashboard.summary.total_notes == 2
+		assert dashboard.summary.total_llm_calls == 3
+		assert dashboard.summary.total_input_tokens == 300
+		assert dashboard.summary.total_output_tokens == 75
+		assert dashboard.summary.total_tokens == 375
+		assert dashboard.summary.total_estimated_cost_usd == pytest.approx(0.003)
+		assert dashboard.model_usage[0].model == "gpt-5.4-2026-03-05"
+		assert dashboard.model_usage[0].call_count == 3
+		assert dashboard.costly_turns[0].total_tokens == 375
+		assert dashboard.charts.model_usage["labels"] == ["gpt-5.4-2026-03-05"]
 		assert dashboard.escalations[0].escalation_type == "medical"
 		assert dashboard.escalations[0].reason_text == (
 			"Incision redness may need clinical review."

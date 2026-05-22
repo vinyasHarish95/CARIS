@@ -3,6 +3,7 @@ from io import BytesIO
 import json
 import logging
 import shutil
+import time
 import uuid
 
 import pytest
@@ -33,6 +34,16 @@ def workspace_tmp_dir():
 			Path(".test_tmp").rmdir()
 		except OSError:
 			pass
+
+
+def _wait_for_job(client, poll_url: str):
+	for _ in range(100):
+		response = client.get(poll_url)
+		if response.status_code == 200:
+			return response
+		assert response.status_code == 202
+		time.sleep(0.01)
+	raise AssertionError(f"job did not finish: {poll_url}")
 
 
 def _chunk(dc_id: str = "a" * 64) -> RetrievedDocumentChunk:
@@ -222,9 +233,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "output exactly one JSON object only" in SYSTEM_PROMPT
 	assert "Never combine a tool call with `response_to_user`" in SYSTEM_PROMPT
 	assert "An operational invariant" in SYSTEM_PROMPT
-	assert "observability fields are required" in SYSTEM_PROMPT
+	assert "response-monitoring fields shown above" in SYSTEM_PROMPT
 	assert "source_agreement.score" in SYSTEM_PROMPT
-	assert "Escalation `type` must be `mental`, `medical`, or `other`" in SYSTEM_PROMPT
+	assert "Escalation confidence uses the same 0-100 style" in SYSTEM_PROMPT
 
 
 def test_generate_simple_chat_llm_response_requests_strict_json_schema(
@@ -736,9 +747,10 @@ def test_simple_chat_route_uses_injected_service_without_network() -> None:
 
 	with app.test_client() as client:
 		response = client.post("/simple_chat/test-chat", json={"message": "Hi"})
+		job_response = _wait_for_job(client, response.get_json()["poll_url"])
 
-	assert response.status_code == 200
-	payload = response.get_json()
+	assert response.status_code == 202
+	payload = job_response.get_json()
 	assert payload["messages"] == [
 		{"role": "user", "content": "Hi"},
 		{"role": "assistant", "content": "Hello from CARIS."},
@@ -755,10 +767,13 @@ def test_simple_chat_form_post_uses_post_redirect_get() -> None:
 
 	with app.test_client() as client:
 		response = client.post("/simple_chat/test-chat", data={"message": "Hi"})
-		followed_response = client.get(response.headers["Location"])
+		location = response.headers["Location"]
+		poll_url = "/simple_chat/test-chat/jobs/" + location.rsplit("job=", 1)[1]
+		_wait_for_job(client, poll_url)
+		followed_response = client.get(location)
 
 	assert response.status_code == 303
-	assert response.headers["Location"] == "/simple_chat/test-chat"
+	assert response.headers["Location"].startswith("/simple_chat/test-chat?job=")
 	assert followed_response.status_code == 200
 	assert b"Hello from CARIS." in followed_response.data
 
@@ -832,8 +847,7 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"CARIS SimpleChat" in response.data
 	assert b"dompurify@3.4.2" in response.data
 	assert b"marked/16.3.0" in response.data
-	assert b"@material/web@2.4.1/button/filled-button.js/+esm" in response.data
-	assert b"@material/web@2.4.1/textfield/outlined-text-field.js/+esm" in response.data
+	assert b"@material/web@2.4.1/all.js/+esm" in response.data
 	assert b"md-outlined-text-field" in response.data
 	assert b"Inter" in response.data
 	assert b"function renderReferences" in response.data
@@ -871,7 +885,7 @@ def test_simple_cite_routes_render_viewer_and_pdf(
 	assert viewer_response.status_code == 200
 	assert b"pdfjs-dist" in viewer_response.data
 	assert b"pdfjs-dist@5.7.284/+esm" in viewer_response.data
-	assert b"@material/web@2.4.1/button/outlined-button.js/+esm" in viewer_response.data
+	assert b"@material/web@2.4.1/all.js/+esm" in viewer_response.data
 	assert b"md-outlined-button" in viewer_response.data
 	assert b"Inter" in viewer_response.data
 	assert b"Patient Guide" in viewer_response.data

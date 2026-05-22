@@ -4,6 +4,7 @@ import string
 import pytest
 
 import backend.entrypoint as entrypoint
+from config import MAX_REQUEST_BODY_BYTES, MAX_REQUEST_HEADER_BYTES
 from backend.entrypoint import (
 	EntrypointConfigError,
 	RagIngestionResult,
@@ -53,6 +54,15 @@ def test_create_app_sets_no_cache_headers() -> None:
 	assert response.headers["Cache-Control"] == "no-store, no-cache, must-revalidate"
 	assert response.headers["Pragma"] == "no-cache"
 	assert response.headers["Expires"] == "0"
+	assert response.headers["X-Frame-Options"] == "DENY"
+	assert response.headers["X-Content-Type-Options"] == "nosniff"
+	assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+	assert response.headers["Permissions-Policy"] == (
+		"camera=(), microphone=(), geolocation=()"
+	)
+	assert app.config["MAX_CONTENT_LENGTH"] == MAX_REQUEST_BODY_BYTES
+	assert app.config["SESSION_COOKIE_HTTPONLY"] is True
+	assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
 
 
 def test_create_app_reports_uninitialized_rag_status() -> None:
@@ -98,16 +108,24 @@ def test_create_app_sets_random_hex_secret_key() -> None:
 	assert first_app.secret_key != second_app.secret_key
 
 
-def test_load_server_settings_reads_optional_env(monkeypatch) -> None:
+def test_load_server_settings_reads_host_port_env_but_keeps_one_thread(monkeypatch) -> None:
 	monkeypatch.setenv("CARIS_HOST", "0.0.0.0")
 	monkeypatch.setenv("CARIS_PORT", "8080")
-	monkeypatch.setenv("CARIS_WAITRESS_THREADS", "12")
 
 	settings = load_server_settings()
 
 	assert settings.host == "0.0.0.0"
 	assert settings.port == 8080
-	assert settings.threads == 12
+	assert settings.threads == 1
+
+
+def test_load_server_settings_defaults_to_single_waitress_thread(monkeypatch) -> None:
+	monkeypatch.delenv("CARIS_HOST", raising=False)
+	monkeypatch.delenv("CARIS_PORT", raising=False)
+
+	settings = load_server_settings()
+
+	assert settings.threads == 1
 
 
 def test_load_server_settings_rejects_invalid_port(monkeypatch) -> None:
@@ -157,7 +175,9 @@ def test_main_runs_rag_sanity_check_before_waitress(monkeypatch) -> None:
 	monkeypatch.setattr(
 		entrypoint,
 		"serve",
-		lambda app, host, port, threads: events.append(("serve", host, port, threads)),
+		lambda app, host, port, threads, **kwargs: events.append(
+			("serve", host, port, threads, kwargs)
+		),
 	)
 
 	assert main() == 0
@@ -167,5 +187,14 @@ def test_main_runs_rag_sanity_check_before_waitress(monkeypatch) -> None:
 		"sanity_check",
 		"settings",
 		("create_app", ingestion_result),
-		("serve", "127.0.0.1", 5000, 8),
+		(
+			"serve",
+			"127.0.0.1",
+			5000,
+			8,
+			{
+				"max_request_body_size": MAX_REQUEST_BODY_BYTES,
+				"max_request_header_size": MAX_REQUEST_HEADER_BYTES,
+			},
+		),
 	]

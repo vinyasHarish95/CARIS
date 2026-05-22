@@ -1,0 +1,157 @@
+# Deployment
+
+CARIS is a typical Flask + Postgres (psycopg3) app.
+
+You could deploy it on a PaaS, or manually configure a VM.
+
+For the latter, here are some instructions.
+
+---
+
+## VM Specs
+
+Azure VM.
+
+- Canada Central
+- Debian 12 x64
+- Standard B2als v2 (2 vcpus, 4 GiB memory)
+- 30 GiB Premium SSD LRS; 120 IOPS
+
+---
+
+## OS Setup
+
+Basic updates:
+```
+sudo apt update
+sudo apt upgrade -y
+sudo apt autoremove -y
+```
+
+Install Snapcraft (needed for certbot later):
+```
+sudo apt install snapd -y
+sudo snap install hello-world
+sudo snap refresh
+```
+
+Install nginx:
+```
+sudo apt install nginx -y
+```
+
+Set up nginx:
+```
+sudo nano /etc/nginx/sites-available/caris
+```
+
+Add:
+```
+server {
+	listen 80;
+	server_name caris.canadacentral.cloudapp.azure.com;
+
+	location / {
+		proxy_pass http://127.0.0.1:5000;
+		proxy_set_header Host $host;
+	}
+}
+```
+
+```
+sudo ln -s /etc/nginx/sites-available/caris /etc/nginx/sites-enabled/
+sudo nginx -t
+sudo systemctl restart nginx
+```
+
+Install certbot:
+```
+sudo apt remove certbot -y
+sudo snap install --classic certbot
+sudo ln -s /snap/bin/certbot /usr/local/bin/certbot
+sudo certbot --nginx -d caris.canadacentral.cloudapp.azure.com
+```
+
+Install ufw:
+```
+sudo apt install ufw -y
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw limit ssh
+sudo ufw allow "Nginx HTTP"
+sudo ufw allow "Nginx HTTPS"
+sudo ufw enable
+```
+
+Test certbot auto-renew:
+```
+sudo certbot renew --dry-run
+```
+
+Create a swapfile:
+```
+sudo fallocate -l 1G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+sudo nano /etc/fstab
+```
+
+Add:
+```
+/swapfile none swap defaults 0 0
+```
+
+---
+
+## Postgres Setup
+
+```
+sudo apt install postgresql postgresql-contrib -y
+```
+
+---
+
+## User Setup
+
+```
+sudo adduser flaskapp
+sudo -u postgres createuser flaskapp
+sudo -u postgres createdb -O flaskapp flaskdb
+sudo systemctl reload postgresql
+sudo su - flaskapp
+cd ~
+echo "POSTGRES_URL=postgresql://flaskapp@/flaskdb" > .env
+```
+
+---
+
+## pgvector
+
+(specific for Debian 12, you may not the first few lines)
+```
+sudo apt install -y postgresql-common ca-certificates
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
+sudo apt update
+apt-cache policy postgresql-15-pgvector
+sudo apt install -y postgresql-15-pgvector
+sudo apt upgrade -y
+sudo apt autoremove -y
+```
+
+Enable `pgvector`:
+```
+sudo -u postgres psql -d flaskdb -c "CREATE EXTENSION IF NOT EXISTS vector;"
+sudo -u postgres psql -d flaskdb -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';"
+```
+
+---
+
+## References
+
+- https://snapcraft.io/docs/tutorials/install-the-daemon/debian/
+- https://www.digitalocean.com/community/tutorials/how-to-install-nginx-on-debian-11
+- https://certbot.eff.org/instructions?ws=nginx&os=snap
+- https://www.digitalocean.com/community/tutorials/how-to-set-up-a-firewall-with-ufw-on-ubuntu
+- https://linuxize.com/post/create-a-linux-swap-file/
+- https://www.digitalocean.com/community/tutorials/how-to-install-postgresql-on-ubuntu-22-04-quickstart

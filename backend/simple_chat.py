@@ -1404,14 +1404,14 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 						{
 							"chat_id": chat_id,
 							"error": error,
-							"job_id": None if error else job.job_id,
-							"job_status": None if error else job.status,
+							"job_id": None if error else job.job_id, # type: ignore
+							"job_status": None if error else job.status, # type: ignore
 							"poll_url": None
 							if error
 							else url_for(
 								"simple_chat_job_status",
 								chat_id=chat_id,
-								job_id=job.job_id,
+								job_id=job.job_id, # type: ignore
 							),
 						}
 					),
@@ -1419,7 +1419,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 				)
 			if error is None:
 				return redirect(
-					url_for("simple_chat", chat_id=chat_id, job=job.job_id),
+					url_for("simple_chat", chat_id=chat_id, job=job.job_id), # type: ignore
 					code=303,
 				)
 

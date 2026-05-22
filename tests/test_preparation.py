@@ -59,6 +59,64 @@ def test_prepare_rag_document_builds_ingest_ready_document() -> None:
 	}
 
 
+def test_prepare_rag_document_retries_flaky_augmented_embedding() -> None:
+	entry = load_manifest()[0]
+	generator_calls = 0
+	embedder_calls = 0
+	retry_events: list[tuple[int, int, str]] = []
+
+	def counting_augmentation_generator(content: str) -> ChunkAugmentations:
+		nonlocal generator_calls
+		generator_calls += 1
+		return _augmentation_generator(content)
+
+	def flaky_augmentation_embedder(texts):
+		nonlocal embedder_calls
+		embedder_calls += 1
+		if embedder_calls < 3:
+			raise RuntimeError("flaky augmented embed")
+		return _augmentation_embedder(texts)
+
+	def retry_observer(_chunk, attempt: int, attempts: int, exc: Exception) -> None:
+		retry_events.append((attempt, attempts, type(exc).__name__))
+
+	prepared = prepare_rag_document(
+		entry,
+		direct_embedder=_direct_embedder,
+		augmentation_generator=counting_augmentation_generator,
+		augmentation_embedder=flaky_augmentation_embedder,
+		augmented_chunk_retry_observer=retry_observer,
+	)
+
+	assert prepared.augmented_embeddings
+	assert embedder_calls >= 3
+	assert generator_calls >= 3
+	assert retry_events == [
+		(1, 3, "RuntimeError"),
+		(2, 3, "RuntimeError"),
+	]
+
+
+def test_prepare_rag_document_aborts_after_augmented_chunk_retries() -> None:
+	entry = load_manifest()[0]
+	generator_calls = 0
+
+	def failing_augmentation_generator(_content: str) -> ChunkAugmentations:
+		nonlocal generator_calls
+		generator_calls += 1
+		raise RuntimeError("flaky augmentation")
+
+	with pytest.raises(RuntimeError, match="flaky augmentation"):
+		prepare_rag_document(
+			entry,
+			direct_embedder=_direct_embedder,
+			augmentation_generator=failing_augmentation_generator,
+			augmentation_embedder=_augmentation_embedder,
+		)
+
+	assert generator_calls == 3
+
+
 def test_validate_prepared_rag_document_rejects_missing_direct_embedding() -> None:
 	entry = load_manifest()[0]
 	prepared = prepare_rag_document(

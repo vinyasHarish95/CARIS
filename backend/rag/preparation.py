@@ -11,6 +11,7 @@ from backend.rag.augmentation import (
 	build_augmented_embedding_drafts,
 	generate_chunk_augmentations,
 )
+from backend.rag.chunking import DocumentChunkDraft
 from backend.rag.documents import DocumentDraft, prepare_document_from_manifest_entry
 from backend.rag.embeddings import (
 	DocumentChunkEmbeddingDraft,
@@ -23,6 +24,11 @@ from constants import N_EMBD
 
 
 AugmentationGenerator = Callable[[str], ChunkAugmentations]
+AugmentedChunkRetryObserver = Callable[
+	[DocumentChunkDraft, int, int, Exception],
+	None,
+]
+AUGMENTED_CHUNK_PREPARATION_ATTEMPTS: int = 3
 logger = logging.getLogger(__name__)
 
 
@@ -46,7 +52,17 @@ def prepare_rag_document(
 	direct_embedder: Embedder = embed_texts,
 	augmentation_generator: AugmentationGenerator = generate_chunk_augmentations,
 	augmentation_embedder: Embedder = embed_texts,
+	augmented_chunk_preparation_attempts: int = AUGMENTED_CHUNK_PREPARATION_ATTEMPTS,
+	augmented_chunk_retry_observer: AugmentedChunkRetryObserver | None = None,
 ) -> PreparedRagDocument:
+	if (
+		not isinstance(augmented_chunk_preparation_attempts, int)
+		or augmented_chunk_preparation_attempts < 1
+	):
+		raise ValueError(
+			"augmented_chunk_preparation_attempts must be a positive integer"
+		)
+
 	logger.info("Preparing full RAG document: name=%s filename=%s", entry.name, entry.filename)
 	document = prepare_document_from_manifest_entry(entry)
 	direct_embeddings = build_direct_embedding_drafts(
@@ -57,12 +73,13 @@ def prepare_rag_document(
 	augmented_embeddings: list[DocumentChunkEmbeddingDraft] = []
 	augmented_chunk_ids: set[str] = set()
 	for chunk in document.chunks:
-		augmentations = augmentation_generator(chunk.content)
 		augmented_embeddings.extend(
-			build_augmented_embedding_drafts(
+			_build_augmented_chunk_embedding_drafts_with_retries(
 				chunk,
-				augmentations,
-				embedder=augmentation_embedder,
+				augmentation_generator=augmentation_generator,
+				augmentation_embedder=augmentation_embedder,
+				attempts=augmented_chunk_preparation_attempts,
+				retry_observer=augmented_chunk_retry_observer,
 			)
 		)
 		augmented_chunk_ids.add(chunk.dc_id)
@@ -85,6 +102,68 @@ def prepare_rag_document(
 
 def prepare_rag_documents() -> tuple[PreparedRagDocument, ...]:
 	return tuple(prepare_rag_document(entry) for entry in load_manifest())
+
+
+def _build_augmented_chunk_embedding_drafts_with_retries(
+	chunk: DocumentChunkDraft,
+	*,
+	augmentation_generator: AugmentationGenerator,
+	augmentation_embedder: Embedder,
+	attempts: int,
+	retry_observer: AugmentedChunkRetryObserver | None,
+) -> tuple[DocumentChunkEmbeddingDraft, ...]:
+	for attempt in range(1, attempts + 1):
+		try:
+			augmentations = augmentation_generator(chunk.content)
+			return build_augmented_embedding_drafts(
+				chunk,
+				augmentations,
+				embedder=augmentation_embedder,
+			)
+		except Exception as exc:
+			_notify_augmented_chunk_retry_observer(
+				retry_observer,
+				chunk,
+				attempt,
+				attempts,
+				exc,
+			)
+			if attempt >= attempts:
+				logger.exception(
+					"Failed augmented RAG chunk preparation after retries: dc_id=%s chunk_idx=%s attempts=%s",
+					chunk.dc_id,
+					chunk.chunk_idx,
+					attempts,
+				)
+				raise
+			logger.warning(
+				"Retrying augmented RAG chunk preparation after failure: dc_id=%s chunk_idx=%s attempt=%s attempts=%s",
+				chunk.dc_id,
+				chunk.chunk_idx,
+				attempt,
+				attempts,
+				exc_info=True,
+			)
+	raise AssertionError("unreachable augmented chunk retry state")
+
+
+def _notify_augmented_chunk_retry_observer(
+	retry_observer: AugmentedChunkRetryObserver | None,
+	chunk: DocumentChunkDraft,
+	attempt: int,
+	attempts: int,
+	exc: Exception,
+) -> None:
+	if retry_observer is None:
+		return
+	try:
+		retry_observer(chunk, attempt, attempts, exc)
+	except Exception:
+		logger.exception(
+			"Failed augmented RAG chunk retry observer: dc_id=%s chunk_idx=%s",
+			chunk.dc_id,
+			chunk.chunk_idx,
+		)
 
 
 def validate_prepared_rag_document(

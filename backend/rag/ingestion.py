@@ -10,7 +10,7 @@ import traceback
 
 from psycopg import sql
 
-from backend.rag.chunking import new_rag_id
+from backend.rag.chunking import DocumentChunkDraft, new_rag_id
 from backend.rag.db import (
 	DEFAULT_RAG_TABLES,
 	RagTableNames,
@@ -132,7 +132,7 @@ def ingest_rag_documents(
 			run_id=run_id,
 		)
 		prepared_documents = tuple(
-			_prepare_changed_source(source, preparer)
+			_prepare_changed_source(source, preparer, tables=tables, run_id=run_id)
 			for source in sources_to_prepare
 		)
 
@@ -269,13 +269,26 @@ def _source_is_current(
 def _prepare_changed_source(
 	source: _ConfiguredSource,
 	preparer: RagDocumentPreparer,
+	*,
+	tables: RagTableNames,
+	run_id: str,
 ) -> PreparedRagDocument:
 	logger.info(
 		"Preparing changed RAG source: name=%s filename=%s",
 		source.entry.name,
 		source.entry.filename,
 	)
-	prepared_document = preparer(source.entry)
+	if preparer is prepare_rag_document:
+		prepared_document = prepare_rag_document(
+			source.entry,
+			augmented_chunk_retry_observer=_make_augmented_chunk_retry_observer(
+				source,
+				tables,
+				run_id,
+			),
+		)
+	else:
+		prepared_document = preparer(source.entry)
 	if prepared_document.document.name != source.entry.name:
 		raise IngestionError("Prepared document name does not match manifest entry")
 	if prepared_document.document.filename != source.entry.filename:
@@ -290,3 +303,42 @@ def _prepare_changed_source(
 		raise IngestionError("Prepared document embedding model slug is not current")
 	logger.info("Prepared changed RAG source: filename=%s", source.entry.filename)
 	return prepared_document
+
+
+def _make_augmented_chunk_retry_observer(
+	source: _ConfiguredSource,
+	tables: RagTableNames,
+	run_id: str,
+) -> Callable[[DocumentChunkDraft, int, int, Exception], None]:
+	def observer(
+		chunk: DocumentChunkDraft,
+		attempt: int,
+		attempts: int,
+		exc: Exception,
+	) -> None:
+		is_final_attempt = attempt >= attempts
+		try_write_rag_log(
+			"ERROR" if is_final_attempt else "WARNING",
+			(
+				"ingestion.augmented_chunk_preparation.failed"
+				if is_final_attempt
+				else "ingestion.augmented_chunk_preparation.retrying"
+			),
+			{
+				"name": source.entry.name,
+				"filename": source.entry.filename,
+				"dc_id": chunk.dc_id,
+				"chunk_idx": chunk.chunk_idx,
+				"chunk_chars": len(chunk.content),
+				"content_hash": chunk.content_hash,
+				"attempt": attempt,
+				"max_attempts": attempts,
+				"exception_type": type(exc).__name__,
+				"exception_message": str(exc),
+			},
+			tables=tables,
+			source=__name__,
+			run_id=run_id,
+		)
+
+	return observer

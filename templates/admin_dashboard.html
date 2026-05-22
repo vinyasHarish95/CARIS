@@ -315,9 +315,9 @@
 				<div class="metric-sub">{{ dashboard.summary.retrieval_count }} retrievals</div>
 			</div>
 			<div class="metric">
-				<div class="metric-label">Retrieval Issues</div>
+				<div class="metric-label">Retrieval Quality Signals</div>
 				<div class="metric-value">{{ dashboard.summary.empty_retrieval_count + dashboard.summary.low_retrieval_score_count }}</div>
-				<div class="metric-sub">{{ dashboard.summary.empty_retrieval_count }} empty, {{ dashboard.summary.low_retrieval_score_count }} low</div>
+				<div class="metric-sub">{{ dashboard.summary.empty_retrieval_count }} empty, {{ dashboard.summary.low_retrieval_score_count }} low score</div>
 			</div>
 			<div class="metric">
 				<div class="metric-label">Citations</div>
@@ -580,7 +580,7 @@
 
 		<section class="section-grid">
 			<section class="section">
-				<h2>Retrieval Issues</h2>
+				<h2>Retrieval Quality Signals</h2>
 				{% if dashboard.retrieval_issues %}
 					<div class="table-wrap">
 						<table>
@@ -621,7 +621,7 @@
 						</table>
 					</div>
 				{% else %}
-					<div class="empty">No retrieval issue rows.</div>
+				<div class="empty">No retrieval quality signal rows.</div>
 				{% endif %}
 			</section>
 
@@ -636,7 +636,7 @@
 									<th>Calls</th>
 									<th>Avg Returned</th>
 									<th>Avg Top</th>
-									<th>Issues</th>
+									<th>Signals</th>
 								</tr>
 							</thead>
 							<tbody>
@@ -646,7 +646,7 @@
 										<td>{{ query.call_count }}</td>
 										<td>{{ "%.1f"|format(query.avg_returned_count) if query.avg_returned_count is not none else "n/a" }}</td>
 										<td>{{ "%.2f"|format(query.avg_top_score) if query.avg_top_score is not none else "n/a" }}</td>
-										<td>{{ query.empty_count }} empty, {{ query.low_score_count }} low</td>
+										<td>{{ query.empty_count }} empty, {{ query.low_score_count }} low score</td>
 									</tr>
 								{% endfor %}
 							</tbody>

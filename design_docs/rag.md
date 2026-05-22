@@ -323,7 +323,7 @@ Initial policy:
 - Generate up to 32 questions per chunk.
 - Generate up to 32 completion statements per chunk.
 - Can be less if there genuinely is not enough info in the chunk, or if the chunk is non-substantive.
-- Augmented generation and embedding are required. If the LLM call, output validation, or embedding call fails, abort the startup ingestion run and leave existing database contents unchanged.
+- Augmented generation and embedding are required. Each chunk's augmented generation plus augmented embedding preparation gets 3 total attempts. If the LLM call, output validation, or embedding call still fails after all attempts, abort the startup ingestion run and leave existing database contents unchanged.
 - Returning zero QA/completion strings is allowed only when the chunk is genuinely non-substantive; this should be an explicit generation result, not a swallowed failure.
 
 Integrity invariants:

@@ -11,7 +11,7 @@ reasoning or verbosity.
 Tiers
 =====
 
-`"rag_ingestion"`: offline RAG augmentation. Pinned to a small nano model
+`"rag_ingestion"`: offline RAG augmentation. Pinned to a mini model
 with reasoning effort `none`. The work is structured generation from a
 fixed chunk, so there is no benefit to chain-of-thought.
 

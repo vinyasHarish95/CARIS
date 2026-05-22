@@ -17,14 +17,14 @@ OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS: dict[str, dict[str, float]] = {
 		"cached_input": 0.25,
 		"output": 15.00,
 	},
-	"gpt-5.4-nano": {
-		"input": 0.20,
-		"cached_input": 0.02,
-		"output": 1.25,
+	"gpt-5.4-mini": {
+		"input": 0.75,
+		"cached_input": 0.075,
+		"output": 4.50,
 	},
-	"gpt-5.4-nano-2026-03-17": {
-		"input": 0.20,
-		"cached_input": 0.02,
-		"output": 1.25,
+	"gpt-5.4-mini-2026-03-17": {
+		"input": 0.75,
+		"cached_input": 0.075,
+		"output": 4.50,
 	},
 }

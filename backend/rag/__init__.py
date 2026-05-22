@@ -104,7 +104,9 @@ from backend.rag.pdf_assets import (
 	render_page_containing_chunk,
 )
 from backend.rag.preparation import (
+	AUGMENTED_CHUNK_PREPARATION_ATTEMPTS,
 	AugmentationGenerator,
+	AugmentedChunkRetryObserver,
 	PreparationError,
 	PreparedRagDocument,
 	prepare_rag_document,
@@ -127,6 +129,8 @@ __all__ = [
 	"AugmentationError",
 	"AugmentationGenerator",
 	"AugmentationValidationError",
+	"AugmentedChunkRetryObserver",
+	"AUGMENTED_CHUNK_PREPARATION_ATTEMPTS",
 	"ChunkAugmentations",
 	"ChunkPageSourceMissingError",
 	"ChunkingError",

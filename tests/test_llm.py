@@ -382,7 +382,7 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 	assert calls[0]["temperature"] == 0.0
 
 
-def test_generate_structured_llm_response_rag_ingestion_uses_nano_and_effort_none(
+def test_generate_structured_llm_response_rag_ingestion_uses_mini_and_effort_none(
 	monkeypatch,
 ) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
@@ -397,5 +397,5 @@ def test_generate_structured_llm_response_rag_ingestion_uses_nano_and_effort_non
 		max_output_tokens=64,
 	)
 
-	assert calls[0]["model"] == "gpt-5.4-nano-2026-03-17"
+	assert calls[0]["model"] == "gpt-5.4-mini-2026-03-17"
 	assert calls[0]["reasoning"] == {"effort": "none"}

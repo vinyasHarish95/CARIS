@@ -17,6 +17,39 @@ from backend.entrypoint import (
 	load_server_settings,
 	main,
 )
+from backend.rag import (
+	ObservabilityTableNames,
+	RagTableNames,
+	drop_observability_schema,
+	drop_rag_schema,
+	initialize_observability_schema,
+)
+
+
+TEST_TABLES = RagTableNames(
+	documents="test_entrypoint_rag_documents",
+	document_chunks="test_entrypoint_rag_document_chunks",
+	document_chunk_embeddings="test_entrypoint_rag_document_chunk_embeddings",
+	rag_logs="test_entrypoint_rag_logs",
+)
+TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
+	users="test_entrypoint_users",
+	user_profiles="test_entrypoint_user_profiles",
+	fast_track_users="test_entrypoint_fast_track_users",
+	user_data_consents="test_entrypoint_user_data_consents",
+	simple_chats="test_entrypoint_simple_chats",
+	simple_chat_visible_messages="test_entrypoint_simple_chat_visible_messages",
+	chat_turn_observations="test_entrypoint_chat_turn_observations",
+	chat_tool_call_observations="test_entrypoint_chat_tool_call_observations",
+	chat_rag_retrieval_observations="test_entrypoint_chat_rag_retrieval_observations",
+	chat_rag_retrieval_chunks="test_entrypoint_chat_rag_retrieval_chunks",
+	chat_turn_citations="test_entrypoint_chat_turn_citations",
+	chat_response_claims="test_entrypoint_chat_response_claims",
+	chat_response_claim_citations="test_entrypoint_chat_response_claim_citations",
+	chat_turn_notes="test_entrypoint_chat_turn_notes",
+	chat_turn_evaluations="test_entrypoint_chat_turn_evaluations",
+	chat_turn_escalations="test_entrypoint_chat_turn_escalations",
+)
 
 
 def test_create_app_exposes_health_and_rag_status() -> None:
@@ -82,21 +115,32 @@ def test_create_app_reports_uninitialized_rag_status() -> None:
 
 
 def test_create_app_renders_browser_home_when_auth_disabled() -> None:
-	app = create_app(auth_enabled=False)
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		app = create_app(
+			auth_enabled=False,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
 
-	with app.test_client() as client:
-		response = client.get("/")
-		home_response = client.get("/home")
+		with app.test_client() as client:
+			response = client.get("/")
+			home_response = client.get("/home")
 
-	assert response.status_code == 303
-	assert response.headers["Location"] == "/home"
-	assert home_response.status_code == 200
-	assert b"New chat" in home_response.data
-	assert b"RAG Status" not in home_response.data
-	assert b"caris-logout-confirm-dialog" in home_response.data
-	assert b"Log out of CARIS?" in home_response.data
-	assert b"data-caris-logout-confirm" in home_response.data
-	assert b"sweetalert" not in home_response.data.lower()
+		assert response.status_code == 303
+		assert response.headers["Location"] == "/home"
+		assert home_response.status_code == 200
+		assert b"New chat" in home_response.data
+		assert b"RAG Status" not in home_response.data
+		assert b"caris-logout-confirm-dialog" in home_response.data
+		assert b"Log out of CARIS?" in home_response.data
+		assert b"data-caris-logout-confirm" in home_response.data
+		assert b"sweetalert" not in home_response.data.lower()
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
 
 
 def test_rag_status_renders_html_for_browser_accept_header() -> None:

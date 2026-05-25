@@ -47,6 +47,7 @@ from backend.rag import (
 	try_write_rag_log,
 )
 from backend.simple_chat import (
+	PostgresSimpleChatStore,
 	SimpleChatService,
 	SimpleChatToolDispatcher,
 	register_simple_chat_routes,
@@ -274,6 +275,7 @@ def create_app(
 	app.config["CARIS_OBSERVABILITY_TABLES"] = observability_tables
 	app.config["RAG_TABLES"] = rag_tables
 	app.config["SIMPLE_CHAT_SERVICE"] = simple_chat_service or SimpleChatService(
+		store=PostgresSimpleChatStore(tables=observability_tables),
 		dispatcher=SimpleChatToolDispatcher(tables=rag_tables),
 		observation_writer=lambda observation: write_chat_turn_observation(
 			observation,

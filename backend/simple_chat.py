@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import base64
 import json
 import logging
@@ -26,6 +27,8 @@ from flask import (
 	send_file,
 	url_for,
 )
+from psycopg import sql
+from psycopg.types.json import Jsonb
 
 from backend.llm import (
 	LLMOutputParseError,
@@ -44,11 +47,14 @@ from backend.observability import (
 	TurnObservationBuilder,
 )
 from backend.rag import (
+	DEFAULT_OBSERVABILITY_TABLES,
 	DEFAULT_RAG_DOCS_DIR,
 	DEFAULT_RAG_TABLES,
+	ObservabilityTableNames,
 	RagTableNames,
 	RetrievedChunk,
 	RetrievedDocumentChunk,
+	connect_rag,
 	extract_images_from_page_by_chunk,
 	find_similar_chunks,
 	get_pdf_image_by_id,
@@ -63,6 +69,7 @@ from backend.rag import (
 )
 from backend.rag.pdf_assets import PdfImageAsset, PdfRenderedPage
 from constants import MAX_RAG_RESULTS
+from version import CARIS_VERSION
 
 
 def _format_rag_document_catalog(rag_docs_dir=DEFAULT_RAG_DOCS_DIR) -> str:
@@ -618,6 +625,9 @@ class SimpleChatStore:
 			self._chats[chat_id] = SimpleChat(chat_id=chat_id)
 		return chat_id
 
+	def save(self, chat: SimpleChat) -> None:
+		pass
+
 	def list_for_user(self, user_id: str | None) -> list[SimpleChatListItem]:
 		with self._lock:
 			chats = [
@@ -639,6 +649,353 @@ class SimpleChatStore:
 				)
 		items.sort(key=lambda chat: chat.created_at, reverse=True)
 		return items
+
+
+class PostgresSimpleChatStore(SimpleChatStore):
+	"""Postgres-backed SimpleChat store used by production routes."""
+
+	def __init__(
+		self,
+		tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+	) -> None:
+		self.tables = tables
+		self.tables.validate()
+		self._lock_guard = threading.Lock()
+		self._chat_locks: dict[str, threading.Lock] = {}
+
+	def get_or_create(self, chat_id: str, user_id: str | None = None) -> SimpleChat:
+		_validate_chat_id(chat_id)
+		clean_user_id = _clean_user_id(user_id)
+		with connect_rag() as conn:
+			with conn.transaction():
+				row = conn.execute(
+					sql.SQL(
+						"""
+						SELECT chat_id, user_id, created_at, updated_at, model_messages
+						FROM {}
+						WHERE chat_id = %s
+						"""
+					).format(sql.Identifier(self.tables.simple_chats)),
+					(chat_id,),
+				).fetchone()
+				if row is None:
+					conn.execute(
+						sql.SQL(
+							"""
+							INSERT INTO {} (
+								chat_id,
+								user_id,
+								caris_version
+							)
+							VALUES (%s, %s, %s)
+							"""
+						).format(sql.Identifier(self.tables.simple_chats)),
+						(chat_id, clean_user_id, CARIS_VERSION),
+					)
+					row = conn.execute(
+						sql.SQL(
+							"""
+							SELECT chat_id, user_id, created_at, updated_at, model_messages
+							FROM {}
+							WHERE chat_id = %s
+							"""
+						).format(sql.Identifier(self.tables.simple_chats)),
+						(chat_id,),
+					).fetchone()
+				elif row[1] is None and clean_user_id is not None:
+					conn.execute(
+						sql.SQL(
+							"""
+							UPDATE {}
+							SET user_id = %s,
+								updated_at = now(),
+								caris_version = %s
+							WHERE chat_id = %s
+							"""
+						).format(sql.Identifier(self.tables.simple_chats)),
+						(clean_user_id, CARIS_VERSION, chat_id),
+					)
+					row = (
+						row[0],
+						clean_user_id,
+						row[2],
+						datetime.now(timezone.utc),
+						row[4],
+					)
+				elif (
+					row[1] is not None
+					and clean_user_id is not None
+					and row[1] != clean_user_id
+				):
+					raise SimpleChatInputError("chat not found")
+
+				visible_rows = conn.execute(
+					sql.SQL(
+						"""
+						SELECT role, content
+						FROM {}
+						WHERE chat_id = %s
+						ORDER BY message_idx
+						"""
+					).format(sql.Identifier(self.tables.simple_chat_visible_messages)),
+					(chat_id,),
+				).fetchall()
+
+		if row is None:
+			raise SimpleChatInputError("chat not found")
+		return SimpleChat(
+			chat_id=row[0],
+			user_id=row[1],
+			created_at=_datetime_to_epoch(row[2]),
+			updated_at=_datetime_to_epoch(row[3]),
+			messages=_json_message_list(row[4]),
+			visible_messages=[
+				{"role": visible_row[0], "content": visible_row[1]}
+				for visible_row in visible_rows
+			],
+			lock=self._lock_for(chat_id),
+		)
+
+	def new_chat_id(self) -> str:
+		chat_id = secrets.token_hex(32)
+		self.get_or_create(chat_id)
+		return chat_id
+
+	def save(self, chat: SimpleChat) -> None:
+		_validate_chat_id(chat.chat_id)
+		clean_user_id = _clean_user_id(chat.user_id)
+		created_at = _epoch_to_datetime(chat.created_at)
+		updated_at = _epoch_to_datetime(chat.updated_at)
+		model_messages = _persistable_model_messages(chat.messages)
+		visible_messages = _persistable_visible_messages(chat.visible_messages)
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (
+							chat_id,
+							user_id,
+							created_at,
+							updated_at,
+							model_messages,
+							caris_version
+						)
+						VALUES (%s, %s, %s, %s, %s, %s)
+						ON CONFLICT (chat_id) DO UPDATE
+						SET user_id = COALESCE({}.user_id, EXCLUDED.user_id),
+							created_at = LEAST({}.created_at, EXCLUDED.created_at),
+							updated_at = EXCLUDED.updated_at,
+							model_messages = EXCLUDED.model_messages,
+							caris_version = EXCLUDED.caris_version
+						"""
+					).format(
+						sql.Identifier(self.tables.simple_chats),
+						sql.Identifier(self.tables.simple_chats),
+						sql.Identifier(self.tables.simple_chats),
+					),
+					(
+						chat.chat_id,
+						clean_user_id,
+						created_at,
+						updated_at,
+						Jsonb(model_messages),
+						CARIS_VERSION,
+					),
+				)
+				conn.execute(
+					sql.SQL("DELETE FROM {} WHERE chat_id = %s").format(
+						sql.Identifier(self.tables.simple_chat_visible_messages)
+					),
+					(chat.chat_id,),
+				)
+				for message_idx, message in enumerate(visible_messages):
+					conn.execute(
+						sql.SQL(
+							"""
+							INSERT INTO {} (
+								chat_id,
+								message_idx,
+								role,
+								content,
+								caris_version
+							)
+							VALUES (%s, %s, %s, %s, %s)
+							"""
+						).format(
+							sql.Identifier(self.tables.simple_chat_visible_messages)
+						),
+						(
+							chat.chat_id,
+							message_idx,
+							message["role"],
+							message["content"],
+							CARIS_VERSION,
+						),
+					)
+
+	def list_for_user(self, user_id: str | None) -> list[SimpleChatListItem]:
+		clean_user_id = _clean_user_id(user_id)
+		if clean_user_id is None:
+			where_sql = sql.SQL("sc.user_id IS NULL")
+			params: tuple[Any, ...] = ()
+		else:
+			where_sql = sql.SQL("sc.user_id = %s")
+			params = (clean_user_id,)
+		with connect_rag() as conn:
+			with conn.transaction():
+				rows = conn.execute(
+					sql.SQL(
+						"""
+						SELECT
+							sc.chat_id,
+							sc.created_at,
+							sc.updated_at,
+							count(vm.message_idx) AS message_count
+						FROM {} sc
+						LEFT JOIN {} vm ON vm.chat_id = sc.chat_id
+						WHERE {}
+						GROUP BY sc.chat_id, sc.created_at, sc.updated_at
+						ORDER BY sc.created_at DESC, sc.chat_id DESC
+						"""
+					).format(
+						sql.Identifier(self.tables.simple_chats),
+						sql.Identifier(self.tables.simple_chat_visible_messages),
+						where_sql,
+					),
+					params,
+				).fetchall()
+		return [
+			SimpleChatListItem(
+				chat_id=row[0],
+				short_chat_id=row[0][:12],
+				created_at=_datetime_to_epoch(row[1]),
+				updated_at=_datetime_to_epoch(row[2]),
+				message_count=int(row[3]),
+			)
+			for row in rows
+		]
+
+	def _lock_for(self, chat_id: str) -> threading.Lock:
+		with self._lock_guard:
+			lock = self._chat_locks.get(chat_id)
+			if lock is None:
+				lock = threading.Lock()
+				self._chat_locks[chat_id] = lock
+			return lock
+
+
+def _clean_user_id(user_id: str | None) -> str | None:
+	if isinstance(user_id, str) and re.fullmatch(r"[0-9a-f]{64}", user_id):
+		return user_id
+	return None
+
+
+def _datetime_to_epoch(value: Any) -> float:
+	if isinstance(value, datetime):
+		return value.timestamp()
+	if isinstance(value, (int, float)):
+		return float(value)
+	return time.time()
+
+
+def _epoch_to_datetime(value: Any) -> datetime:
+	try:
+		epoch_seconds = float(value)
+	except (TypeError, ValueError):
+		epoch_seconds = time.time()
+	return datetime.fromtimestamp(epoch_seconds, timezone.utc)
+
+
+def _json_message_list(value: Any) -> list[dict[str, Any]]:
+	if not isinstance(value, list):
+		return []
+	messages: list[dict[str, Any]] = []
+	for item in value:
+		if isinstance(item, Mapping):
+			messages.append(dict(item))
+	return messages
+
+
+def _persistable_model_messages(
+	messages: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+	persistable: list[dict[str, Any]] = []
+	for message in messages:
+		if not isinstance(message, Mapping):
+			continue
+		persistable.append(_persistable_model_message(message))
+	return persistable
+
+
+def _persistable_model_message(message: Mapping[str, Any]) -> dict[str, Any]:
+	copy = dict(message)
+	content = copy.get("content")
+	if isinstance(content, list):
+		copy["content"] = _persistable_content_parts(content)
+	return json.loads(json.dumps(copy, default=str))
+
+
+def _persistable_content_parts(parts: Sequence[Any]) -> list[dict[str, Any]]:
+	persistable_parts: list[dict[str, Any]] = []
+	for part in parts:
+		if not isinstance(part, Mapping):
+			continue
+		if part.get("type") == "input_image":
+			continue
+		clean_part = dict(part)
+		if clean_part.get("type") == "input_text":
+			clean_part = _annotate_persisted_tool_image_part(clean_part)
+		persistable_parts.append(json.loads(json.dumps(clean_part, default=str)))
+	return persistable_parts
+
+
+def _annotate_persisted_tool_image_part(part: dict[str, Any]) -> dict[str, Any]:
+	text = part.get("text")
+	if not isinstance(text, str):
+		return part
+	payload = _parse_json_maybe(text)
+	if not isinstance(payload, dict):
+		return part
+	if payload.get("type") not in {
+		"see_page_containing_chunk_result",
+		"view_image_by_id_result",
+	}:
+		return part
+	payload["persisted_image_replay"] = (
+		"Image bytes are not stored in persisted chat state; call the relevant "
+		"image/page tool again if visual inspection is needed after a restart."
+	)
+	part["text"] = _json_text(payload)
+	return part
+
+
+def _persistable_visible_messages(
+	messages: Sequence[dict[str, str]],
+) -> list[dict[str, str]]:
+	persistable: list[dict[str, str]] = []
+	for message in messages:
+		if not isinstance(message, Mapping):
+			continue
+		role = message.get("role")
+		content = message.get("content")
+		if role not in {"user", "assistant"} or not isinstance(content, str):
+			continue
+		persistable.append({"role": role, "content": content})
+	return persistable
+
+
+def _snapshot_chat_for_save(chat: SimpleChat) -> SimpleChat:
+	return SimpleChat(
+		chat_id=chat.chat_id,
+		user_id=chat.user_id,
+		created_at=chat.created_at,
+		updated_at=chat.updated_at,
+		messages=[dict(message) for message in chat.messages],
+		visible_messages=[dict(message) for message in chat.visible_messages],
+		lock=chat.lock,
+	)
 
 
 class SimpleChatJobQueue:
@@ -1097,6 +1454,8 @@ class SimpleChatService:
 			chat.visible_messages.append({"role": "user", "content": clean_message})
 			chat.updated_at = time.time()
 			model_messages = [dict(message) for message in chat.messages]
+			chat_snapshot = _snapshot_chat_for_save(chat)
+		self.store.save(chat_snapshot)
 
 		observation_builder = (
 			TurnObservationBuilder(
@@ -1373,6 +1732,8 @@ class SimpleChatService:
 							{"role": "assistant", "content": dispatch_result.visible_response}
 						)
 						chat.updated_at = time.time()
+						chat_snapshot = _snapshot_chat_for_save(chat)
+					self.store.save(chat_snapshot)
 					if observation_builder is not None:
 						_write_observation_safely(
 							self.observation_writer,
@@ -1397,6 +1758,9 @@ class SimpleChatService:
 			duration_ms = _elapsed_ms(started_at)
 			with chat.lock:
 				chat.messages = [dict(message) for message in model_messages]
+				chat.updated_at = time.time()
+				chat_snapshot = _snapshot_chat_for_save(chat)
+			self.store.save(chat_snapshot)
 			if observation_builder is not None:
 				_write_observation_safely(
 					self.observation_writer,
@@ -1434,6 +1798,8 @@ class SimpleChatService:
 			chat.messages = [dict(message) for message in model_messages]
 			chat.visible_messages.append({"role": "assistant", "content": fallback})
 			chat.updated_at = time.time()
+			chat_snapshot = _snapshot_chat_for_save(chat)
+		self.store.save(chat_snapshot)
 		if observation_builder is not None:
 			_write_observation_safely(
 				self.observation_writer,
@@ -2252,6 +2618,7 @@ def _collect_evidence_ids(
 	viewed_image_ids: set[str],
 ) -> None:
 	payload_type = payload.get("type")
+	image_replay_omitted = "persisted_image_replay" in payload
 	if payload_type == "rag_query_result":
 		results = payload.get("results")
 		if isinstance(results, list):
@@ -2259,11 +2626,11 @@ def _collect_evidence_ids(
 				_add_read_chunk_id(result, read_chunk_ids)
 	elif payload_type == "rag_neighbor_result":
 		_add_read_chunk_id(payload.get("neighbor"), read_chunk_ids)
-	elif payload_type == "see_page_containing_chunk_result":
+	elif payload_type == "see_page_containing_chunk_result" and not image_replay_omitted:
 		chunk_id = payload.get("chunk_id")
 		if isinstance(chunk_id, str) and chunk_id.strip():
 			rendered_page_chunk_ids.add(chunk_id)
-	elif payload_type == "view_image_by_id_result":
+	elif payload_type == "view_image_by_id_result" and not image_replay_omitted:
 		image = payload.get("image")
 		if isinstance(image, Mapping):
 			image_id = image.get("image_id")

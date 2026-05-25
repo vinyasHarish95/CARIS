@@ -22,6 +22,46 @@ class SimpleChat:
 
 Served by `/simple_chat/<chat_id>` as a basic chat interface, no streaming.
 
+SimpleChat product state is Postgres-backed in normal application wiring. The
+in-memory store remains available only for narrow tests or explicit injection.
+`/home` lists persisted chats, so routine server restarts must not remove
+completed chats from the user's chat list.
+
+Durable chat storage uses these tables:
+
+```sql
+CREATE TABLE simple_chats (
+	chat_id text PRIMARY KEY CHECK (
+		length(chat_id) BETWEEN 1 AND 128
+		AND chat_id ~ '^[A-Za-z0-9_-]+$'
+	),
+	user_id char(64) REFERENCES users(user_id) ON DELETE CASCADE,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	model_messages jsonb NOT NULL DEFAULT '[]'::jsonb,
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (jsonb_typeof(model_messages) = 'array')
+);
+
+CREATE TABLE simple_chat_visible_messages (
+	chat_id text NOT NULL REFERENCES simple_chats(chat_id) ON DELETE CASCADE,
+	message_idx integer NOT NULL CHECK (message_idx >= 0),
+	role text NOT NULL CHECK (role IN ('user', 'assistant')),
+	content text NOT NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	PRIMARY KEY (chat_id, message_idx)
+);
+```
+
+`simple_chats.model_messages` stores the replayable Responses input history
+needed to continue the conversation after restart. Rendered PDF pages and
+extracted image bytes are not persisted in this JSON payload; persisted replay
+keeps the text/metadata tool result and marks that image bytes should be
+re-requested if visual inspection is needed after restart. This avoids turning
+the chat table into a binary artifact store while preserving the visible
+transcript and enough context for follow-up source checks.
+
 ---
 
 <!-- Keep this System Prompt section synced with backend/simple_chat.py's SYSTEM_PROMPT. -->

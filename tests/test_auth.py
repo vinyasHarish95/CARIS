@@ -43,6 +43,8 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	user_profiles="test_auth_user_profiles",
 	fast_track_users="test_auth_fast_track_users",
 	user_data_consents="test_auth_user_data_consents",
+	simple_chats="test_auth_simple_chats",
+	simple_chat_visible_messages="test_auth_simple_chat_visible_messages",
 	chat_turn_observations="test_auth_chat_turn_observations",
 	chat_tool_call_observations="test_auth_chat_tool_call_observations",
 	chat_rag_retrieval_observations="test_auth_chat_rag_retrieval_observations",
@@ -490,7 +492,7 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 		assert fast_track_response.status_code == 303
 		assert fast_track_response.headers["Location"].startswith("/agree?next=")
 		assert agree_page.status_code == 200
-		assert b"Your typed input will be stored" in agree_page.data
+		assert USER_DATA_CONSENT_TEXT.encode("utf-8") in agree_page.data
 		assert b"md-checkbox" in agree_page.data
 		assert agree_submit_response.status_code == 303
 		assert agree_submit_response.headers["Location"] == "/home"

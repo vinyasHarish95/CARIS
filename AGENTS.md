@@ -61,3 +61,5 @@ After every single material code change, you **must** fully read back the diff/c
 If you find any issues, fix them, and then repeat the full self-review until there are no further issues to be found.
 
 **This is non-negotiable**. Be thorough, rigorous, objective, and honest.
+
+As well, if your changes involve/touch external APIs, libraries, etc., you should read the latest web docs as well to confirm correct usage if they are available and applicable.

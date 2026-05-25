@@ -10,9 +10,20 @@ import uuid
 import pytest
 import backend.simple_chat as simple_chat_module
 from backend.entrypoint import create_app
-from backend.rag import RetrievedChunk, RetrievedDocument, RetrievedDocumentChunk
+from backend.auth import create_user
+from backend.rag import (
+	ObservabilityTableNames,
+	RagTableNames,
+	RetrievedChunk,
+	RetrievedDocument,
+	RetrievedDocumentChunk,
+	drop_observability_schema,
+	drop_rag_schema,
+	initialize_observability_schema,
+)
 from backend.rag.pdf_assets import PdfChunkPageSource, PdfImageAsset, PdfRenderedPage
 from backend.simple_chat import (
+	PostgresSimpleChatStore,
 	SYSTEM_PROMPT,
 	SimpleChatModelError,
 	SimpleChatService,
@@ -21,6 +32,32 @@ from backend.simple_chat import (
 	parse_assistant_json,
 	render_visible_chat_payload,
 	render_visible_chat_parts,
+)
+
+
+TEST_TABLES = RagTableNames(
+	documents="test_simple_chat_rag_documents",
+	document_chunks="test_simple_chat_rag_document_chunks",
+	document_chunk_embeddings="test_simple_chat_rag_document_chunk_embeddings",
+	rag_logs="test_simple_chat_rag_logs",
+)
+TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
+	users="test_simple_chat_users",
+	user_profiles="test_simple_chat_user_profiles",
+	fast_track_users="test_simple_chat_fast_track_users",
+	user_data_consents="test_simple_chat_user_data_consents",
+	simple_chats="test_simple_chat_chats",
+	simple_chat_visible_messages="test_simple_chat_visible_messages",
+	chat_turn_observations="test_simple_chat_turn_observations",
+	chat_tool_call_observations="test_simple_chat_tool_call_observations",
+	chat_rag_retrieval_observations="test_simple_chat_rag_retrieval_observations",
+	chat_rag_retrieval_chunks="test_simple_chat_rag_retrieval_chunks",
+	chat_turn_citations="test_simple_chat_turn_citations",
+	chat_response_claims="test_simple_chat_response_claims",
+	chat_response_claim_citations="test_simple_chat_response_claim_citations",
+	chat_turn_notes="test_simple_chat_turn_notes",
+	chat_turn_evaluations="test_simple_chat_turn_evaluations",
+	chat_turn_escalations="test_simple_chat_turn_escalations",
 )
 
 
@@ -39,12 +76,12 @@ def workspace_tmp_dir():
 
 
 def _wait_for_job(client, poll_url: str):
-	for _ in range(100):
+	for _ in range(400):
 		response = client.get(poll_url)
 		if response.status_code == 200:
 			return response
 		assert response.status_code == 202
-		time.sleep(0.01)
+		time.sleep(0.02)
 	raise AssertionError(f"job did not finish: {poll_url}")
 
 
@@ -365,6 +402,120 @@ def test_simple_chat_store_lists_chats_by_creation_time_not_update_time() -> Non
 	items = store.list_for_user(None)
 
 	assert [item.chat_id for item in items] == ["newer-chat", "older-chat"]
+
+
+def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		store = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES)
+		chat = store.get_or_create("persist-chat", user.user_id)
+		image_payload = {
+			"type": "view_image_by_id_result",
+			"image": {"image_id": "pdfimg_" + "a" * 64 + "_0"},
+			"note": "The requested image is attached to this backend tool result.",
+		}
+		with chat.lock:
+			chat.messages = [
+				{"role": "user", "content": "Show me the image."},
+				{
+					"role": "user",
+					"content": [
+						{"type": "input_text", "text": json.dumps(image_payload)},
+						{"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+					],
+				},
+			]
+			chat.visible_messages = [
+				{"role": "user", "content": "Show me the image."},
+				{"role": "assistant", "content": "Here is the diagram."},
+			]
+			chat.updated_at = chat.created_at + 10.0
+			snapshot = simple_chat_module._snapshot_chat_for_save(chat)  # noqa: SLF001
+
+		store.save(snapshot)
+
+		restored = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES).get_or_create(
+			"persist-chat",
+			user.user_id,
+		)
+		items = store.list_for_user(user.user_id)
+
+		assert restored.visible_messages == [
+			{"role": "user", "content": "Show me the image."},
+			{"role": "assistant", "content": "Here is the diagram."},
+		]
+		assert restored.messages[1]["content"][0]["type"] == "input_text"
+		assert "persisted_image_replay" in json.loads(
+			restored.messages[1]["content"][0]["text"]
+		)
+		assert all(
+			part.get("type") != "input_image"
+			for message in restored.messages
+			for part in (
+				message.get("content") if isinstance(message.get("content"), list) else []
+			)
+		)
+		assert [(item.chat_id, item.message_count) for item in items] == [
+			("persist-chat", 2)
+		]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		first_service = SimpleChatService(
+			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
+			llm_responder=lambda messages: json.dumps(
+				{"type": "response_to_user", "content": "Hello from CARIS."}
+			),
+		)
+		first_app = create_app(
+			simple_chat_service=first_service,
+			auth_enabled=False,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+		with first_app.test_client() as client:
+			response = client.post("/simple_chat/restart-chat", json={"message": "Hi"})
+			_wait_for_job(client, response.get_json()["poll_url"])
+
+		second_service = SimpleChatService(
+			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
+			llm_responder=lambda messages: json.dumps(
+				{"type": "response_to_user", "content": "Unused."}
+			),
+		)
+		second_app = create_app(
+			simple_chat_service=second_service,
+			auth_enabled=False,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+		with second_app.test_client() as client:
+			home_response = client.get("/home")
+			chat_response = client.get("/simple_chat/restart-chat")
+
+		assert home_response.status_code == 200
+		assert b"restart-chat" in home_response.data
+		assert chat_response.status_code == 200
+		assert b"Hi" in chat_response.data
+		assert b"Hello from CARIS." in chat_response.data
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
 
 
 def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> None:
@@ -820,6 +971,61 @@ def test_simple_chat_rejects_image_embed_before_exact_image_viewed(monkeypatch) 
 	assert error_payloads[0]["required_tool_calls"] == [
 		{"type": "view_image_by_id", "image_id": image.image_id}
 	]
+
+
+def test_evidence_scanner_ignores_persisted_image_replay_marker() -> None:
+	chunk_id = "a" * 64
+	image_id = "pdfimg_" + chunk_id + "_0"
+	messages = [
+		{
+			"role": "assistant",
+			"content": json.dumps(
+				{"type": "see_page_containing_chunk", "chunk_id": chunk_id}
+			),
+		},
+		{
+			"role": "user",
+			"content": [
+				{
+					"type": "input_text",
+					"text": json.dumps(
+						{
+							"type": "see_page_containing_chunk_result",
+							"chunk_id": chunk_id,
+							"persisted_image_replay": "image omitted",
+						}
+					),
+				}
+			],
+		},
+		{
+			"role": "assistant",
+			"content": json.dumps({"type": "view_image_by_id", "image_id": image_id}),
+		},
+		{
+			"role": "user",
+			"content": [
+				{
+					"type": "input_text",
+					"text": json.dumps(
+						{
+							"type": "view_image_by_id_result",
+							"image": {"image_id": image_id},
+							"persisted_image_replay": "image omitted",
+						}
+					),
+				}
+			],
+		},
+	]
+
+	read_ids, rendered_ids, viewed_ids = simple_chat_module._evidence_ids_from_messages(  # noqa: SLF001
+		messages
+	)
+
+	assert read_ids == set()
+	assert rendered_ids == set()
+	assert viewed_ids == set()
 
 
 def test_simple_chat_route_uses_injected_service_without_network() -> None:

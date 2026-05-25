@@ -68,6 +68,8 @@ class ObservabilityTableNames:
 	user_profiles: str = "user_profiles"
 	fast_track_users: str = "fast_track_users"
 	user_data_consents: str = "user_data_consents"
+	simple_chats: str = "simple_chats"
+	simple_chat_visible_messages: str = "simple_chat_visible_messages"
 	chat_turn_observations: str = "chat_turn_observations"
 	chat_tool_call_observations: str = "chat_tool_call_observations"
 	chat_rag_retrieval_observations: str = "chat_rag_retrieval_observations"
@@ -85,6 +87,8 @@ class ObservabilityTableNames:
 			self.user_profiles,
 			self.fast_track_users,
 			self.user_data_consents,
+			self.simple_chats,
+			self.simple_chat_visible_messages,
 			self.chat_turn_observations,
 			self.chat_tool_call_observations,
 			self.chat_rag_retrieval_observations,
@@ -217,6 +221,8 @@ def initialize_observability_schema(
 			conn.execute(_create_user_data_consents_table_sql(tables))
 			conn.execute(_create_user_profiles_table_sql(tables))
 			conn.execute(_create_fast_track_users_table_sql(tables))
+			conn.execute(_create_simple_chats_table_sql(tables))
+			conn.execute(_create_simple_chat_visible_messages_table_sql(tables))
 			conn.execute(_create_chat_turn_observations_table_sql(tables))
 			conn.execute(_create_chat_tool_call_observations_table_sql(tables))
 			conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
@@ -438,6 +444,8 @@ def drop_observability_schema(
 				tables.chat_rag_retrieval_observations,
 				tables.chat_tool_call_observations,
 				tables.chat_turn_observations,
+				tables.simple_chat_visible_messages,
+				tables.simple_chats,
 				tables.user_data_consents,
 				tables.fast_track_users,
 				tables.user_profiles,
@@ -479,6 +487,8 @@ def observability_schema_exists(
 		tables.user_profiles,
 		tables.fast_track_users,
 		tables.user_data_consents,
+		tables.simple_chats,
+		tables.simple_chat_visible_messages,
 		tables.chat_turn_observations,
 		tables.chat_tool_call_observations,
 		tables.chat_rag_retrieval_observations,
@@ -759,6 +769,51 @@ def _create_fast_track_users_table_sql(
 	).format(
 		sql.Identifier(tables.fast_track_users),
 		sql.Identifier(tables.users),
+	)
+
+
+def _create_simple_chats_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			chat_id text PRIMARY KEY CHECK (
+				length(chat_id) BETWEEN 1 AND 128
+				AND chat_id ~ '^[A-Za-z0-9_-]+$'
+			),
+			user_id char(64) REFERENCES {}(user_id) ON DELETE CASCADE,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			model_messages jsonb NOT NULL DEFAULT '[]'::jsonb,
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (jsonb_typeof(model_messages) = 'array')
+		)
+		"""
+	).format(
+		sql.Identifier(tables.simple_chats),
+		sql.Identifier(tables.users),
+	)
+
+
+def _create_simple_chat_visible_messages_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			chat_id text NOT NULL REFERENCES {}(chat_id) ON DELETE CASCADE,
+			message_idx integer NOT NULL CHECK (message_idx >= 0),
+			role text NOT NULL CHECK (role IN ('user', 'assistant')),
+			content text NOT NULL,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			PRIMARY KEY (chat_id, message_idx)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.simple_chat_visible_messages),
+		sql.Identifier(tables.simple_chats),
 	)
 
 
@@ -1366,6 +1421,18 @@ def _create_observability_index_sql(
 		).format(
 			sql.Identifier(f"{tables.fast_track_users}_pending_password_idx"),
 			sql.Identifier(tables.fast_track_users),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id, created_at DESC)").format(
+			sql.Identifier(f"{tables.simple_chats}_user_created_at_idx"),
+			sql.Identifier(tables.simple_chats),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (updated_at DESC)").format(
+			sql.Identifier(f"{tables.simple_chats}_updated_at_idx"),
+			sql.Identifier(tables.simple_chats),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (chat_id, message_idx)").format(
+			sql.Identifier(f"{tables.simple_chat_visible_messages}_chat_idx"),
+			sql.Identifier(tables.simple_chat_visible_messages),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id)").format(
 			sql.Identifier(f"{tables.chat_turn_observations}_user_id_idx"),

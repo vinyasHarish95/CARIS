@@ -3,8 +3,10 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>CARIS Sign Up</title>
+	<title>Sign up - CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
 	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
@@ -39,7 +41,7 @@
 		}
 		.shell {
 			display: grid;
-			min-height: 100vh;
+			min-height: calc(100vh - 64px);
 			place-items: center;
 			padding: 24px;
 		}
@@ -90,19 +92,20 @@
 	</style>
 </head>
 <body>
+	{% include "_navbar.html" %}
 	<div class="shell">
 		<main>
-			<h1>CARIS Sign Up</h1>
+			<h1>Sign up</h1>
 			{% if error %}
 				<p class="error">{{ error }}</p>
 			{% endif %}
-			<form method="post" action="{{ url_for('signup') }}">
+			<form id="signup-form" method="post" action="{{ url_for('signup') }}">
 				{% if next_path %}
 					<input type="hidden" name="next" value="{{ next_path }}">
 				{% endif %}
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-				<md-outlined-text-field id="username" name="username" label="Username" autocomplete="username" supporting-text="3-64 lowercase letters, numbers, and underscores; no leading, trailing, or repeated underscores" required autofocus></md-outlined-text-field>
-				<md-outlined-text-field id="password" name="password" label="Password" type="password" autocomplete="new-password" supporting-text="12-256 characters; do not include username" required></md-outlined-text-field>
+				<md-outlined-text-field id="username" name="username" label="Username" autocomplete="username" required autofocus></md-outlined-text-field>
+				<md-outlined-text-field id="password" name="password" label="Password" type="password" autocomplete="new-password" required></md-outlined-text-field>
 				<md-outlined-text-field id="confirm_password" name="confirm_password" label="Confirm password" type="password" autocomplete="new-password" required></md-outlined-text-field>
 				<md-filled-button type="submit">Create account</md-filled-button>
 			</form>
@@ -112,5 +115,53 @@
 			</p>
 		</main>
 	</div>
+	<script>
+		const usernameField = document.getElementById("username");
+		const signupForm = document.getElementById("signup-form");
+		const usernamePattern = /^[a-z0-9](?:[a-z0-9]|_(?!_)){1,62}[a-z0-9]$/;
+		const usernameError = "Username must be 3-64 lowercase letters, numbers, or underscores; underscores cannot be leading, trailing, or consecutive.";
+
+		function eventCameFromAuthField(event) {
+			return event.composedPath().some((target) => (
+				target?.tagName?.toLowerCase() === "md-outlined-text-field"
+			));
+		}
+
+		function syncUsernameError() {
+			const value = String(usernameField?.value || "").trim();
+			const invalid = value.length > 0 && !usernamePattern.test(value);
+			if (!usernameField) {
+				return;
+			}
+			usernameField.error = invalid;
+			usernameField.errorText = invalid ? usernameError : "";
+			if (invalid) {
+				usernameField.setAttribute("error", "");
+				usernameField.setAttribute("error-text", usernameError);
+			} else {
+				usernameField.removeAttribute("error");
+				usernameField.removeAttribute("error-text");
+			}
+		}
+
+		usernameField?.addEventListener("input", syncUsernameError);
+		signupForm?.addEventListener("submit", (event) => {
+			syncUsernameError();
+			if (usernameField?.error) {
+				event.preventDefault();
+			}
+		});
+		signupForm?.addEventListener("keydown", (event) => {
+			if (event.key !== "Enter" || event.isComposing) {
+				return;
+			}
+			if (!eventCameFromAuthField(event)) {
+				return;
+			}
+			event.preventDefault();
+			syncUsernameError();
+			signupForm.requestSubmit();
+		}, true);
+	</script>
 </body>
 </html>

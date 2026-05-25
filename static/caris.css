@@ -1,0 +1,73 @@
+.caris-navbar {
+	align-items: center;
+	background: #ffffff;
+	border-bottom: 1px solid var(--border, var(--caris-border, #d7e2de));
+	display: flex;
+	gap: 16px;
+	justify-content: space-between;
+	min-height: 64px;
+	padding: 10px 24px;
+}
+
+.caris-brand {
+	align-items: center;
+	color: var(--text, var(--caris-text, #17211f));
+	display: inline-flex;
+	font-size: 1rem;
+	font-weight: 800;
+	gap: 10px;
+	letter-spacing: 0;
+	text-decoration: none;
+}
+
+.caris-brand:hover,
+.caris-brand:focus {
+	color: var(--text, var(--caris-text, #17211f));
+}
+
+.caris-brand-logo {
+	border-radius: 6px;
+	display: block;
+	height: 34px;
+	object-fit: contain;
+	width: 34px;
+}
+
+.caris-nav-actions {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	justify-content: flex-end;
+}
+
+.caris-nav-actions form {
+	display: inline-flex;
+	gap: 0;
+	margin: 0;
+}
+
+.caris-nav-actions md-filled-button,
+.caris-nav-actions md-outlined-button,
+.caris-page-actions md-filled-button,
+.caris-page-actions md-outlined-button {
+	--md-filled-button-container-shape: 8px;
+	--md-filled-button-label-text-font: "Inter";
+	--md-filled-button-label-text-weight: 700;
+	--md-outlined-button-container-shape: 8px;
+	--md-outlined-button-label-text-font: "Inter";
+	--md-outlined-button-label-text-weight: 700;
+}
+
+@media (max-width: 640px) {
+	.caris-navbar {
+		align-items: flex-start;
+		flex-direction: column;
+		padding: 10px 16px;
+	}
+
+	.caris-nav-actions {
+		justify-content: flex-start;
+		width: 100%;
+	}
+}

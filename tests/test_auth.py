@@ -109,9 +109,20 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		seen_user_ids = []
 
 		class CapturingService(SimpleChatService):
-			def handle_user_message(self, chat_id, message, user_id=None):
+			def handle_user_message(
+				self,
+				chat_id,
+				message,
+				user_id=None,
+				progress_callback=None,
+			):
 				seen_user_ids.append(user_id)
-				return super().handle_user_message(chat_id, message, user_id=user_id)
+				return super().handle_user_message(
+					chat_id,
+					message,
+					user_id=user_id,
+					progress_callback=progress_callback,
+				)
 
 		service = CapturingService(
 			llm_responder=lambda messages: json.dumps(
@@ -169,10 +180,10 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 			{"role": "assistant", "content": "Hello from CARIS."},
 		]
 		assert admin_response.status_code == 200
-		assert b"CARIS Simple Admin" in admin_response.data
-		assert b"New SimpleChat" in admin_response.data
+		assert b"CARIS Admin" in admin_response.data
+		assert b"New chat" in admin_response.data
 		assert b"cdn.jsdelivr.net/npm/chart.js" in admin_response.data
-		assert b"Retrieval Issues" in admin_response.data
+		assert b"Retrieval Quality Signals" in admin_response.data
 		assert b"Repeated Queries" in admin_response.data
 		assert b"Recent Claims, Assumptions, Open Questions" in admin_response.data
 		assert b"Recent Evaluations" in admin_response.data
@@ -209,7 +220,8 @@ def test_login_and_signup_pages_render_material_web_form_controls() -> None:
 		assert b"<button type=\"submit\">Sign in</button>" not in login_response.data
 		assert signup_response.status_code == 200
 		assert b"md-outlined-text-field" in signup_response.data
-		assert b"3-64 lowercase letters, numbers, and underscores" in signup_response.data
+		assert b"supporting-text" not in signup_response.data
+		assert b"usernamePattern" in signup_response.data
 		assert b"<button type=\"submit\">Create account</button>" not in signup_response.data
 
 	finally:
@@ -240,7 +252,8 @@ def test_signup_creates_user_role_and_logs_in() -> None:
 					"csrf_token": csrf_token,
 				},
 			)
-			home_response = client.get("/")
+			index_response = client.get("/")
+			home_response = client.get("/home")
 
 		user = authenticate_user(
 			"new_patient",
@@ -248,11 +261,13 @@ def test_signup_creates_user_role_and_logs_in() -> None:
 			TEST_OBSERVABILITY_TABLES,
 		)
 		assert signup_response.status_code == 303
-		assert signup_response.headers["Location"] == "/"
+		assert signup_response.headers["Location"] == "/home"
 		assert user is not None
 		assert user.role == "user"
+		assert index_response.status_code == 303
+		assert index_response.headers["Location"] == "/home"
 		assert home_response.status_code == 200
-		assert b"New SimpleChat" in home_response.data
+		assert b"New chat" in home_response.data
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

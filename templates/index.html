@@ -3,8 +3,10 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>CARIS Simple</title>
+	<title>CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
 	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
@@ -14,6 +16,7 @@
 			--bg: #f5f8f7;
 			--text: #17211f;
 			--muted: #65736f;
+			--border: #d7e2de;
 			--primary: #0b5cad;
 			--md-ref-typeface-brand: "Inter";
 			--md-ref-typeface-plain: "Inter";
@@ -32,89 +35,74 @@
 		}
 		.shell {
 			margin: 0 auto;
-			max-width: 960px;
-			min-height: 100vh;
-			padding: 28px 20px;
-		}
-		.topbar {
-			align-items: center;
-			display: flex;
-			gap: 16px;
-			justify-content: space-between;
-		}
-		.brand {
-			font-size: 1rem;
-			font-weight: 800;
-			letter-spacing: 0;
-			margin: 0;
-		}
-		.nav-actions {
-			align-items: center;
-			display: flex;
-			flex-wrap: wrap;
-			gap: 10px;
-		}
-		md-filled-button,
-		md-outlined-button {
-			--md-filled-button-container-shape: 8px;
-			--md-filled-button-label-text-font: "Inter";
-			--md-filled-button-label-text-weight: 700;
-			--md-outlined-button-container-shape: 8px;
-			--md-outlined-button-label-text-font: "Inter";
-			--md-outlined-button-label-text-weight: 700;
+			max-width: 1280px;
+			padding: 28px 20px 48px;
 		}
 		.hero {
 			align-content: center;
 			display: grid;
-			min-height: calc(100vh - 100px);
+			min-height: calc(100vh - 140px);
 			padding: 64px 0;
 		}
-		.hero h2 {
-			font-size: clamp(3rem, 12vw, 7rem);
+		.hero-lockup {
+			align-items: center;
+			display: flex;
+			gap: 40px;
+			justify-content: center;
+		}
+		.hero-logo {
+			display: block;
+			height: 148px;
+			object-fit: contain;
+			width: 148px;
+		}
+		.hero-copy {
+			display: flex;
+			flex-direction: column;
+		}
+		.hero h1 {
+			font-size: 5.4rem;
 			letter-spacing: 0;
 			line-height: 0.95;
-			margin: 0 0 18px;
+			margin: 0 0 14px;
 		}
 		.hero p {
 			color: var(--muted);
-			font-size: 1.1rem;
+			font-size: 1.05rem;
 			margin: 0;
-			max-width: 580px;
+			max-width: none;
 		}
-		@media (max-width: 700px) {
-			.topbar {
+		@media (min-width: 1120px) {
+			.hero p {
+				white-space: nowrap;
+			}
+		}
+		@media (max-width: 760px) {
+			.hero-lockup {
 				align-items: flex-start;
 				flex-direction: column;
+			}
+			.hero h1 {
+				font-size: 3.2rem;
+			}
+			.hero-logo {
+				height: 92px;
+				width: 92px;
 			}
 		}
 	</style>
 </head>
 <body>
+	{% include "_navbar.html" %}
 	<main class="shell">
-		<header class="topbar">
-			<h1 class="brand">CARIS Simple</h1>
-			<nav class="nav-actions" aria-label="Primary">
-				<md-outlined-button href="{{ url_for('rag_status') }}">RAG Status</md-outlined-button>
-				{% if user or not auth_enabled %}
-					<md-filled-button href="{{ new_chat_url }}">New SimpleChat</md-filled-button>
-					{% if user and user.role == "admin" %}
-						<md-outlined-button href="{{ url_for('admin_dashboard') }}">Simple Admin</md-outlined-button>
-					{% endif %}
-					{% if user %}
-						<form method="post" action="{{ url_for('logout') }}">
-							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-							<md-outlined-button type="submit">Logout</md-outlined-button>
-						</form>
-					{% endif %}
-				{% else %}
-					<md-outlined-button href="{{ url_for('login') }}">Login</md-outlined-button>
-					<md-filled-button href="{{ url_for('signup') }}">Sign up</md-filled-button>
-				{% endif %}
-			</nav>
-		</header>
 		<section class="hero">
-			<h2>CARIS</h2>
-			<p>Simple prototype for outpatient TJR support, RAG status, and admin review.</p>
+			<div class="hero-lockup">
+				<img class="hero-logo" src="{{ url_for('static', filename='caris-logo-v1.1.png') }}" alt="">
+				<div class="hero-copy">
+					<h1>CARIS</h1>
+					<p>Outpatient total joint replacement support grounded in configured source documents.</p>
+				</div>
+			</div>
 		</section>
 	</main>
 </body>

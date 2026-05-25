@@ -3,8 +3,10 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>CARIS SimpleChat</title>
+	<title>Chat - CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
 	<link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
@@ -50,27 +52,15 @@
 		.chat-shell {
 			margin: 0 auto;
 			max-width: 920px;
-			padding: 32px 20px 28px;
+			padding: 24px 20px 28px;
 			width: 100%;
 		}
-		.chat-header {
-			align-items: flex-start;
+		.chat-toolbar {
+			align-items: center;
 			display: flex;
 			gap: 16px;
-			justify-content: space-between;
+			justify-content: flex-end;
 			margin-bottom: 20px;
-		}
-		.app-title {
-			font-size: clamp(1.55rem, 3vw, 2rem);
-			font-weight: 720;
-			letter-spacing: 0;
-			line-height: 1.15;
-			margin: 0 0 6px;
-		}
-		.chat-id {
-			color: var(--caris-muted);
-			font-size: 0.86rem;
-			overflow-wrap: anywhere;
 		}
 		.header-actions {
 			align-items: center;
@@ -91,6 +81,27 @@
 			color: var(--caris-error);
 			margin-bottom: 18px;
 			padding: 12px 14px;
+		}
+		.job-progress {
+			background: var(--caris-surface);
+			border: 1px solid var(--caris-border);
+			border-radius: 8px;
+			box-shadow: 0 1px 3px rgba(23, 33, 31, 0.06);
+			display: grid;
+			gap: 10px;
+			margin-bottom: 18px;
+			padding: 12px 14px;
+		}
+		.job-progress[hidden] {
+			display: none;
+		}
+		.job-status-text {
+			color: var(--caris-muted);
+			font-size: 0.92rem;
+		}
+		md-linear-progress {
+			--md-linear-progress-active-indicator-color: var(--caris-primary);
+			--md-linear-progress-track-color: var(--caris-border);
 		}
 		.message-list {
 			display: flex;
@@ -261,9 +272,6 @@
 			.chat-shell {
 				padding: 22px 14px;
 			}
-			.chat-header {
-				flex-direction: column;
-			}
 			.header-actions {
 				justify-content: flex-start;
 			}
@@ -276,27 +284,24 @@
 	</style>
 </head>
 <body>
+	{% include "_navbar.html" %}
 	<main class="chat-shell">
-		<header class="chat-header">
-			<div>
-				<h1 class="app-title">CARIS SimpleChat</h1>
-				<div class="chat-id">Chat ID: {{ chat_id }}</div>
-			</div>
+		<div class="chat-toolbar">
 			<nav class="header-actions" aria-label="Primary">
-				<md-outlined-button href="{{ url_for('index') }}">Home</md-outlined-button>
-				<md-outlined-button href="{{ new_chat_url }}">New</md-outlined-button>
+				<md-outlined-button href="{{ url_for('home') }}">Home</md-outlined-button>
+				<md-outlined-button href="{{ new_chat_url }}">New chat</md-outlined-button>
 				{% if user and user.role == "admin" %}
 					<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin</md-outlined-button>
 				{% endif %}
-				<form method="post" action="{{ url_for('logout') }}">
-					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-					<md-outlined-button type="submit">Logout</md-outlined-button>
-				</form>
 			</nav>
-		</header>
+		</div>
 		{% if error %}
 			<div class="error-alert">{{ error }}</div>
 		{% endif %}
+		<section class="job-progress" role="status" aria-live="polite" {{ "" if active_job_id else "hidden" }}>
+			<md-linear-progress indeterminate></md-linear-progress>
+			<div class="job-status-text">{{ active_status_message or "Working on your response..." }}</div>
+		</section>
 		<section class="message-list" data-chat-id="{{ chat_id }}" data-active-job-id="{{ active_job_id or '' }}">
 			{% for message in messages %}
 				<article class="message message-{{ message.role }}">
@@ -418,16 +423,28 @@
 			}
 		}
 
+		function setJobProgress(message, visible) {
+			const panel = document.querySelector(".job-progress");
+			const statusText = document.querySelector(".job-status-text");
+			if (!panel || !statusText) {
+				return;
+			}
+			statusText.textContent = message || "Working on your response...";
+			panel.hidden = !visible;
+		}
+
 		async function pollJob(pollUrl, submitButton) {
 			let lastPayload = null;
 			while (true) {
 				const response = await fetch(pollUrl, { headers: { "Accept": "application/json" } });
 				const payload = await response.json();
 				lastPayload = payload;
+				setJobProgress(payload.status_message, true);
 				if (payload.status === "finished" || payload.status === "failed") {
 					if (payload.rendered_messages) {
 						replaceRenderedMessages(payload.rendered_messages);
 					}
+					setJobProgress(payload.status_message, false);
 					if (payload.status === "failed" && payload.error) {
 						throw new Error(payload.error);
 					}
@@ -474,6 +491,7 @@
 				if (!response.ok) {
 					throw new Error(payload.error || "Message failed.");
 				}
+				setJobProgress(payload.status_message, true);
 				await pollJob(payload.poll_url, submitButton);
 				if (field) {
 					field.value = "";

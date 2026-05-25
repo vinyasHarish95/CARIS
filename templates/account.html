@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Account - CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
+	<script type="module">
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
+	</script>
+	<style>
+		:root {
+			color-scheme: light;
+			--bg: #f5f8f7;
+			--surface: #ffffff;
+			--text: #17211f;
+			--muted: #65736f;
+			--border: #d7e2de;
+			--primary: #0b5cad;
+			--md-ref-typeface-brand: "Inter";
+			--md-ref-typeface-plain: "Inter";
+			--md-sys-color-primary: var(--primary);
+			--md-sys-color-on-primary: #ffffff;
+			--md-sys-color-surface: var(--surface);
+			--md-sys-color-on-surface: var(--text);
+			--md-sys-color-on-surface-variant: var(--muted);
+			--md-sys-color-outline: #6f7f7a;
+			--md-sys-color-outline-variant: var(--border);
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		* { box-sizing: border-box; }
+		body {
+			background: var(--bg);
+			color: var(--text);
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			margin: 0;
+		}
+		.shell {
+			margin: 0 auto;
+			max-width: 720px;
+			padding: 32px 20px 48px;
+		}
+		h1 {
+			font-size: 1.65rem;
+			letter-spacing: 0;
+			margin: 0 0 20px;
+		}
+		.panel {
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			padding: 18px;
+		}
+		.detail-row {
+			display: grid;
+			gap: 8px;
+			grid-template-columns: 140px minmax(0, 1fr);
+			padding: 10px 0;
+		}
+		.detail-row + .detail-row {
+			border-top: 1px solid var(--border);
+		}
+		.detail-label {
+			color: var(--muted);
+			font-weight: 700;
+		}
+		@media (max-width: 560px) {
+			.detail-row {
+				grid-template-columns: 1fr;
+			}
+		}
+	</style>
+</head>
+<body>
+	{% include "_navbar.html" %}
+	<main class="shell">
+		<h1>Account</h1>
+		<section class="panel" aria-label="Account details">
+			<div class="detail-row">
+				<div class="detail-label">Username</div>
+				<div>{{ user.username if user else "Local user" }}</div>
+			</div>
+			<div class="detail-row">
+				<div class="detail-label">Role</div>
+				<div>{{ user.role if user else "local" }}</div>
+			</div>
+		</section>
+	</main>
+</body>
+</html>

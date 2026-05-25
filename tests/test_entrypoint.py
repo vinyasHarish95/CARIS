@@ -80,11 +80,13 @@ def test_create_app_renders_browser_home_when_auth_disabled() -> None:
 
 	with app.test_client() as client:
 		response = client.get("/")
+		home_response = client.get("/home")
 
-	assert response.status_code == 200
-	assert b"CARIS Simple" in response.data
-	assert b"New SimpleChat" in response.data
-	assert b"RAG Status" in response.data
+	assert response.status_code == 303
+	assert response.headers["Location"] == "/home"
+	assert home_response.status_code == 200
+	assert b"New chat" in home_response.data
+	assert b"RAG Status" not in home_response.data
 
 
 def test_rag_status_renders_html_for_browser_accept_header() -> None:
@@ -108,7 +110,7 @@ def test_create_app_sets_random_hex_secret_key() -> None:
 	assert first_app.secret_key != second_app.secret_key
 
 
-def test_load_server_settings_reads_host_port_env_but_keeps_one_thread(monkeypatch) -> None:
+def test_load_server_settings_reads_host_port_env_but_uses_default_threads(monkeypatch) -> None:
 	monkeypatch.setenv("CARIS_HOST", "0.0.0.0")
 	monkeypatch.setenv("CARIS_PORT", "8080")
 
@@ -116,16 +118,16 @@ def test_load_server_settings_reads_host_port_env_but_keeps_one_thread(monkeypat
 
 	assert settings.host == "0.0.0.0"
 	assert settings.port == 8080
-	assert settings.threads == 1
+	assert settings.threads == 32
 
 
-def test_load_server_settings_defaults_to_single_waitress_thread(monkeypatch) -> None:
+def test_load_server_settings_defaults_to_32_waitress_threads(monkeypatch) -> None:
 	monkeypatch.delenv("CARIS_HOST", raising=False)
 	monkeypatch.delenv("CARIS_PORT", raising=False)
 
 	settings = load_server_settings()
 
-	assert settings.threads == 1
+	assert settings.threads == 32
 
 
 def test_load_server_settings_rejects_invalid_port(monkeypatch) -> None:
@@ -139,6 +141,37 @@ def test_configure_logging_accepts_warn_alias() -> None:
 	configure_logging("WARN")
 
 	assert logging.getLogger().level == logging.WARNING
+
+
+class _CapturingLogHandler(logging.Handler):
+	def __init__(self) -> None:
+		super().__init__()
+		self.records: list[logging.LogRecord] = []
+
+	def emit(self, record: logging.LogRecord) -> None:
+		self.records.append(record)
+
+
+def test_configure_logging_suppresses_only_low_waitress_queue_depth_warnings() -> None:
+	configure_logging("INFO")
+	root_logger = logging.getLogger()
+	capture_handler = _CapturingLogHandler()
+	original_handlers = root_logger.handlers[:]
+	root_logger.handlers = [capture_handler]
+
+	try:
+		queue_logger = logging.getLogger("waitress.queue")
+		queue_logger.warning("Task queue depth is %d", 1)
+		queue_logger.warning("Task queue depth is %d", 10)
+		queue_logger.warning("Task queue depth is %d", 11)
+		queue_logger.warning("Different warning %d", 1)
+	finally:
+		root_logger.handlers = original_handlers
+
+	assert [record.getMessage() for record in capture_handler.records] == [
+		"Task queue depth is 11",
+		"Different warning 1",
+	]
 
 
 def test_main_runs_rag_sanity_check_before_waitress(monkeypatch) -> None:

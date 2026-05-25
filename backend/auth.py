@@ -189,7 +189,7 @@ def admin_required(func: F) -> F:
 		g.current_user = user
 		if user.role != "admin":
 			if request.is_json:
-				return jsonify({"error": "admin role required"}), 403
+				return jsonify({"error": "Admin role required."}), 403
 			return "Admin role required.", 403
 		return func(*args, **kwargs)
 
@@ -221,6 +221,8 @@ def register_auth_routes(
 	def login():
 		error: str | None = None
 		next_path = _safe_next_path(request.values.get("next"))
+		if request.method == "GET" and current_user() is not None:
+			return redirect(url_for("home"), code=303)
 		if request.method == "POST":
 			username, password = _request_credentials()
 			try:
@@ -236,7 +238,7 @@ def register_auth_routes(
 				session["role"] = user.role
 				if request.is_json:
 					return jsonify({"user_id": user.user_id, "username": user.username, "role": user.role})
-				return redirect(next_path or url_for("simple_chat", chat_id=new_rag_id()), code=303)
+				return redirect(next_path or url_for("home"), code=303)
 			if request.is_json:
 				return jsonify({"error": error}), 401
 
@@ -246,6 +248,8 @@ def register_auth_routes(
 	def signup():
 		error: str | None = None
 		next_path = _safe_next_path(request.values.get("next"))
+		if request.method == "GET" and current_user() is not None:
+			return redirect(url_for("home"), code=303)
 		if request.method == "POST":
 			username, password = _request_credentials()
 			confirm_password = _request_confirm_password()
@@ -274,7 +278,7 @@ def register_auth_routes(
 							),
 							201,
 						)
-					return redirect(next_path or url_for("index"), code=303)
+					return redirect(next_path or url_for("home"), code=303)
 			if request.is_json:
 				return jsonify({"error": error}), 400
 
@@ -362,7 +366,7 @@ def _validate_csrf_request() -> None:
 	):
 		if request.is_json:
 			return
-		return abort(400, description="Invalid CSRF token")
+		return abort(400, description="Invalid CSRF token.")
 
 
 def _current_observability_tables() -> ObservabilityTableNames:
@@ -375,7 +379,7 @@ def _current_observability_tables() -> ObservabilityTableNames:
 
 def _unauthenticated_response():
 	if request.is_json:
-		return jsonify({"error": "authentication required"}), 401
+		return jsonify({"error": "Authentication required."}), 401
 	return redirect(url_for("login", next=request.full_path), code=303)
 
 
@@ -450,25 +454,25 @@ def _update_password_hash(
 
 def _validate_username(username: str) -> str:
 	if not isinstance(username, str):
-		raise AuthInputError("username must be a string")
+		raise AuthInputError("Username must be a string.")
 	clean_username = username.strip()
 	if not _USERNAME_RE.fullmatch(clean_username):
 		raise AuthInputError(
-			"username must be 3-64 lowercase letters, numbers, or underscores; "
-			"underscores cannot be leading, trailing, or consecutive"
+			"Username must be 3-64 lowercase letters, numbers, or underscores; "
+			"underscores cannot be leading, trailing, or consecutive."
 		)
 	return clean_username
 
 
 def _validate_password(password: str, username: str) -> None:
 	if not isinstance(password, str):
-		raise AuthInputError("password must be a string")
+		raise AuthInputError("Password must be a string.")
 	if len(password) < 12 or len(password) > 256:
-		raise AuthInputError("password must be 12-256 characters")
+		raise AuthInputError("Password must be 12-256 characters.")
 	if not password.strip():
-		raise AuthInputError("password must not be all whitespace")
+		raise AuthInputError("Password must not be all whitespace.")
 	if username.casefold() in password.casefold():
-		raise AuthInputError("password must not contain the username")
+		raise AuthInputError("Password must not contain the username.")
 
 
 def _hash_password(password: str) -> str:
@@ -488,7 +492,7 @@ def _verify_password(password_hash: str, password: str) -> tuple[bool, bool]:
 
 def _validate_role(role: str) -> UserRole:
 	if role not in _VALID_ROLES:
-		raise AuthInputError("role must be 'user' or 'admin'")
+		raise AuthInputError("Role must be 'user' or 'admin'.")
 	return cast(UserRole, role)
 
 

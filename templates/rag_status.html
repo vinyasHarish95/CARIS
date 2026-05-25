@@ -4,7 +4,9 @@
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>CARIS RAG Status</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
 	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
@@ -102,10 +104,11 @@
 	</style>
 </head>
 <body>
+	{% include "_navbar.html" %}
 	<main class="shell">
 		<header class="topbar">
 			<h1>RAG Status</h1>
-			<md-outlined-button href="{{ url_for('index') }}">Home</md-outlined-button>
+			<md-outlined-button href="{{ url_for('home') if user or not auth_enabled else url_for('index') }}">Home</md-outlined-button>
 		</header>
 		<section class="panel">
 			<span class="status {{ 'status-ok' if status_payload.status == 'ok' else 'status-missing' }}">{{ status_payload.status }}</span>

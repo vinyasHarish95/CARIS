@@ -14,11 +14,11 @@ import sys
 if __package__ in {None, ""}:
 	sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flask import Flask, jsonify, render_template, request, url_for
+from flask import Flask, jsonify, redirect, render_template, request, url_for
 from psycopg import sql
 from waitress import serve
 
-from backend.auth import current_user, register_auth_routes
+from backend.auth import current_user, current_user_id, login_required, register_auth_routes
 from backend.observability import write_chat_turn_observation
 from backend.rag import (
 	DEFAULT_RAG_DOCS_DIR,
@@ -51,9 +51,11 @@ from config import (
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
-DEFAULT_WAITRESS_THREADS = 1
+DEFAULT_WAITRESS_THREADS = 32
 DEFAULT_LOG_LEVEL = "INFO"
 MAX_CONSOLE_LOG_CHARS = 200
+WAITRESS_QUEUE_DEPTH_LOG_SUPPRESS_MAX = 10
+WAITRESS_QUEUE_DEPTH_LOG_PREFIX = "Task queue depth is "
 
 LOG_LEVELS: dict[str, int] = {
 	"DEBUG": logging.DEBUG,
@@ -102,6 +104,30 @@ class _TruncatingColorFormatter(logging.Formatter):
 		if color:
 			return f"{color}{formatted}{self._reset}"
 		return formatted
+
+
+class _WaitressQueueDepthFilter(logging.Filter):
+	def __init__(
+		self,
+		max_suppressed_depth: int = WAITRESS_QUEUE_DEPTH_LOG_SUPPRESS_MAX,
+	) -> None:
+		super().__init__()
+		self._max_suppressed_depth = max_suppressed_depth
+
+	def filter(self, record: logging.LogRecord) -> bool:
+		if record.name != "waitress.queue":
+			return True
+
+		message = record.getMessage()
+		if not message.startswith(WAITRESS_QUEUE_DEPTH_LOG_PREFIX):
+			return True
+
+		depth_text = message[len(WAITRESS_QUEUE_DEPTH_LOG_PREFIX) :]
+		if not depth_text.isdecimal():
+			return True
+
+		depth = int(depth_text)
+		return not (1 <= depth <= self._max_suppressed_depth)
 
 
 class EntrypointConfigError(Exception):
@@ -164,6 +190,17 @@ def configure_logging(level_name: str | None = None) -> None:
 		handlers=[handler],
 		force=True,
 	)
+	_install_waitress_queue_depth_filter()
+
+
+def _install_waitress_queue_depth_filter() -> None:
+	queue_logger = logging.getLogger("waitress.queue")
+	queue_logger.filters = [
+		log_filter
+		for log_filter in queue_logger.filters
+		if not isinstance(log_filter, _WaitressQueueDepthFilter)
+	]
+	queue_logger.addFilter(_WaitressQueueDepthFilter())
 
 
 def load_server_settings() -> ServerSettings:
@@ -181,9 +218,11 @@ def create_app(
 	observability_tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 	rag_tables: RagTableNames = DEFAULT_RAG_TABLES,
 ) -> Flask:
+	repo_root = Path(__file__).resolve().parents[1]
 	app = Flask(
 		__name__,
-		template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
+		template_folder=str(repo_root / "templates"),
+		static_folder=str(repo_root / "static"),
 	)
 	app.secret_key = secrets.token_hex(32)
 	app.config.update(
@@ -206,6 +245,13 @@ def create_app(
 		),
 	)
 
+	@app.context_processor
+	def inject_global_template_context():
+		return {
+			"user": current_user(),
+			"auth_enabled": app.config["CARIS_AUTH_ENABLED"],
+		}
+
 	@app.after_request
 	def add_no_cache_headers(response):
 		response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -223,13 +269,28 @@ def create_app(
 
 	@app.get("/")
 	def index():
+		if not app.config["CARIS_AUTH_ENABLED"] or current_user() is not None:
+			return redirect(url_for("home"), code=303)
 		return render_template(
 			"index.html",
-			user=current_user(),
-			auth_enabled=app.config["CARIS_AUTH_ENABLED"],
-			rag_ingestion_result=app.config["RAG_INGESTION_RESULT"],
+		)
+
+	@app.get("/home")
+	@login_required
+	def home():
+		service = app.config["SIMPLE_CHAT_SERVICE"]
+		user_id = current_user_id()
+		chats = service.list_chats_for_user(user_id)
+		return render_template(
+			"home.html",
+			chats=chats,
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)
+
+	@app.get("/account")
+	@login_required
+	def account():
+		return render_template("account.html")
 
 	@app.get("/rag/status")
 	def rag_status():

@@ -327,6 +327,7 @@ SYSTEM_PROMPT = _SYSTEM_PROMPT_TEMPLATE.replace(
 
 MAX_SIMPLE_CHAT_TOOL_ITERATIONS = 64
 MAX_BATCH_TOOL_CALLS_PER_MESSAGE = 32
+MAX_BATCH_TOOL_WORKERS = 4
 MAX_LOG_PREVIEW_CHARS = 500
 FALLBACK_LABEL_CHARS = 16
 _TOOL_CALL_TYPES: tuple[str, ...] = (
@@ -531,9 +532,21 @@ class SimpleChatModelError(SimpleChatError):
 @dataclass
 class SimpleChat:
 	chat_id: str
+	user_id: str | None = None
+	created_at: float = field(default_factory=time.time)
+	updated_at: float = field(default_factory=time.time)
 	messages: list[dict[str, Any]] = field(default_factory=list)
 	visible_messages: list[dict[str, str]] = field(default_factory=list)
 	lock: Any = field(default_factory=threading.Lock, repr=False)
+
+
+@dataclass(frozen=True)
+class SimpleChatListItem:
+	chat_id: str
+	short_chat_id: str
+	created_at: float
+	updated_at: float
+	message_count: int
 
 
 @dataclass(frozen=True)
@@ -564,6 +577,7 @@ class SimpleChatJob:
 	message: str
 	user_id: str | None
 	status: str = "queued"
+	status_message: str = "Queued."
 	error: str | None = None
 	messages: list[dict[str, str]] = field(default_factory=list)
 
@@ -575,13 +589,21 @@ class SimpleChatStore:
 		self._lock = threading.Lock()
 		self._chats: dict[str, SimpleChat] = {}
 
-	def get_or_create(self, chat_id: str) -> SimpleChat:
+	def get_or_create(self, chat_id: str, user_id: str | None = None) -> SimpleChat:
 		_validate_chat_id(chat_id)
 		with self._lock:
 			chat = self._chats.get(chat_id)
 			if chat is None:
-				chat = SimpleChat(chat_id=chat_id)
+				chat = SimpleChat(chat_id=chat_id, user_id=user_id)
 				self._chats[chat_id] = chat
+			elif chat.user_id is None and user_id is not None:
+				chat.user_id = user_id
+			elif (
+				chat.user_id is not None
+				and user_id is not None
+				and chat.user_id != user_id
+			):
+				raise SimpleChatInputError("chat not found")
 			return chat
 
 	def new_chat_id(self) -> str:
@@ -589,6 +611,28 @@ class SimpleChatStore:
 		with self._lock:
 			self._chats[chat_id] = SimpleChat(chat_id=chat_id)
 		return chat_id
+
+	def list_for_user(self, user_id: str | None) -> list[SimpleChatListItem]:
+		with self._lock:
+			chats = [
+				chat
+				for chat in self._chats.values()
+				if chat.user_id == user_id
+			]
+		items: list[SimpleChatListItem] = []
+		for chat in chats:
+			with chat.lock:
+				items.append(
+					SimpleChatListItem(
+						chat_id=chat.chat_id,
+						short_chat_id=chat.chat_id[:12],
+						created_at=chat.created_at,
+						updated_at=chat.updated_at,
+						message_count=len(chat.visible_messages),
+					)
+				)
+		items.sort(key=lambda chat: chat.updated_at, reverse=True)
+		return items
 
 
 class SimpleChatJobQueue:
@@ -628,9 +672,16 @@ class SimpleChatJobQueue:
 				message=job.message,
 				user_id=job.user_id,
 				status=job.status,
+				status_message=job.status_message,
 				error=job.error,
 				messages=list(job.messages),
 			)
+
+	def _set_job_progress(self, job_id: str, status_message: str) -> None:
+		with self._lock:
+			job = self._jobs.get(job_id)
+			if job is not None:
+				job.status_message = status_message
 
 	def _ensure_worker_locked(self) -> None:
 		if self._worker is not None and self._worker.is_alive():
@@ -656,25 +707,36 @@ class SimpleChatJobQueue:
 			if job is None:
 				return
 			job.status = "running"
+			job.status_message = "Starting chat turn..."
+			job.messages = [{"role": "user", "content": job.message}]
 		try:
 			self._service.handle_user_message(
 				job.chat_id,
 				job.message,
 				user_id=job.user_id,
+				progress_callback=lambda status_message: self._set_job_progress(
+					job_id,
+					status_message,
+				),
 			)
-			messages = self._service.snapshot_visible_messages(job.chat_id)
+			messages = self._service.snapshot_visible_messages(
+				job.chat_id,
+				user_id=job.user_id,
+			)
 		except Exception as exc:
 			logger.exception("SimpleChat background job failed: job_id=%s", job_id)
 			with self._lock:
 				job = self._jobs.get(job_id)
 				if job is not None:
 					job.status = "failed"
+					job.status_message = "Unable to complete the response."
 					job.error = str(exc)
 			return
 		with self._lock:
 			job = self._jobs.get(job_id)
 			if job is not None:
 				job.status = "finished"
+				job.status_message = "Answer ready."
 				job.messages = messages
 
 
@@ -974,40 +1036,48 @@ class SimpleChatService:
 		self.llm_responder = llm_responder or generate_simple_chat_llm_response
 		self.observation_writer = observation_writer
 
-	def get_or_create_chat(self, chat_id: str) -> SimpleChat:
-		return self.store.get_or_create(chat_id)
+	def get_or_create_chat(
+		self,
+		chat_id: str,
+		user_id: str | None = None,
+	) -> SimpleChat:
+		return self.store.get_or_create(chat_id, user_id=user_id)
 
-	def snapshot_visible_messages(self, chat_id: str) -> list[dict[str, str]]:
-		chat = self.store.get_or_create(chat_id)
+	def snapshot_visible_messages(
+		self,
+		chat_id: str,
+		user_id: str | None = None,
+	) -> list[dict[str, str]]:
+		chat = self.store.get_or_create(chat_id, user_id=user_id)
 		with chat.lock:
 			return [dict(message) for message in chat.visible_messages]
+
+	def list_chats_for_user(self, user_id: str | None) -> list[SimpleChatListItem]:
+		return self.store.list_for_user(user_id)
 
 	def handle_user_message(
 		self,
 		chat_id: str,
 		message: str,
 		user_id: str | None = None,
+		progress_callback: Callable[[str], None] | None = None,
 	) -> SimpleChatTurnResult:
 		if not isinstance(message, str) or not message.strip():
 			raise SimpleChatInputError("message must be a non-empty string")
-		chat = self.store.get_or_create(chat_id)
+		chat = self.store.get_or_create(chat_id, user_id=user_id)
+
+		def report_progress(status_message: str) -> None:
+			if progress_callback is not None:
+				progress_callback(status_message)
+
+		report_progress("Preparing your message...")
+		started_at = time.perf_counter()
+		clean_message = message.strip()
+		chat_hash = _chat_hash(chat_id)
 		with chat.lock:
-			started_at = time.perf_counter()
-			clean_message = message.strip()
-			chat_hash = _chat_hash(chat_id)
 			turn_idx = sum(
 				1 for visible_message in chat.visible_messages
 				if visible_message.get("role") == "user"
-			)
-			observation_builder = (
-				TurnObservationBuilder(
-					user_id=user_id,
-					chat_id=chat_id,
-					turn_idx=turn_idx,
-					user_message=clean_message,
-				)
-				if self.observation_writer is not None
-				else None
 			)
 			# Per OpenAI's reasoning guide: only round-trip reasoning items
 			# "since the last user message." Any reasoning items left in
@@ -1015,333 +1085,364 @@ class SimpleChatService:
 			# be dropped to save context tokens. Assistant/user messages are
 			# normal conversation history and stay.
 			pruned_reasoning_count = _prune_prior_turn_reasoning_items(chat.messages)
-			logger.info(
-				"Starting SimpleChat turn: chat_hash=%s user_chars=%s model_messages=%s visible_messages=%s pruned_reasoning=%s",
-				chat_hash,
-				len(clean_message),
-				len(chat.messages),
-				len(chat.visible_messages),
-				pruned_reasoning_count,
-			)
-			_log_simple_chat_event(
-				"INFO",
-				"simple_chat.turn.started",
-				{
-					"chat_hash": chat_hash,
-					"user_message": user_input_log_details(clean_message),
-					"model_message_count": len(chat.messages),
-					"visible_message_count": len(chat.visible_messages),
-					"pruned_reasoning_count": pruned_reasoning_count,
-				},
-			)
+			model_message_count = len(chat.messages)
+			visible_message_count = len(chat.visible_messages)
 			chat.messages.append({"role": "user", "content": clean_message})
 			chat.visible_messages.append({"role": "user", "content": clean_message})
+			chat.updated_at = time.time()
+			model_messages = [dict(message) for message in chat.messages]
 
-			last_iteration = 0
-			llm_usage_records: list[dict[str, Any]] = []
-			try:
-				for iteration in range(1, MAX_SIMPLE_CHAT_TOOL_ITERATIONS + 1):
-					last_iteration = iteration
-					logger.info(
-						"Starting SimpleChat LLM call: chat_hash=%s iteration=%s model_messages=%s",
+		observation_builder = (
+			TurnObservationBuilder(
+				user_id=user_id,
+				chat_id=chat_id,
+				turn_idx=turn_idx,
+				user_message=clean_message,
+			)
+			if self.observation_writer is not None
+			else None
+		)
+		logger.info(
+			"Starting SimpleChat turn: chat_hash=%s user_chars=%s model_messages=%s visible_messages=%s pruned_reasoning=%s",
+			chat_hash,
+			len(clean_message),
+			model_message_count,
+			visible_message_count,
+			pruned_reasoning_count,
+		)
+		_log_simple_chat_event(
+			"INFO",
+			"simple_chat.turn.started",
+			{
+				"chat_hash": chat_hash,
+				"user_message": user_input_log_details(clean_message),
+				"model_message_count": model_message_count,
+				"visible_message_count": visible_message_count,
+				"pruned_reasoning_count": pruned_reasoning_count,
+			},
+		)
+		report_progress("Starting the chat turn...")
+
+		last_iteration = 0
+		llm_usage_records: list[dict[str, Any]] = []
+		try:
+			for iteration in range(1, MAX_SIMPLE_CHAT_TOOL_ITERATIONS + 1):
+				last_iteration = iteration
+				logger.info(
+					"Starting SimpleChat LLM call: chat_hash=%s iteration=%s model_messages=%s",
+					chat_hash,
+					iteration,
+					len(model_messages),
+				)
+				report_progress("Thinking through the next step...")
+				llm_started_at = time.perf_counter()
+				responder_result = self.llm_responder(tuple(model_messages))
+				raw_response, response_items, llm_usage = _coerce_llm_responder_result(
+					responder_result
+				)
+				llm_duration_ms = _elapsed_ms(llm_started_at)
+				if llm_usage is not None:
+					llm_usage_records.append(
+						{
+							"iteration": iteration,
+							"duration_ms": round(llm_duration_ms, 2),
+							**llm_usage,
+						}
+					)
+				logger.info(
+					"Finished SimpleChat LLM call: chat_hash=%s iteration=%s duration_ms=%.1f output_chars=%s items=%s",
+					chat_hash,
+					iteration,
+					llm_duration_ms,
+					len(raw_response),
+					len(response_items),
+				)
+				_log_simple_chat_event(
+					"INFO",
+					"simple_chat.llm_call.finished",
+					{
+						"chat_hash": chat_hash,
+						"iteration": iteration,
+						"duration_ms": llm_duration_ms,
+						"output_chars": len(raw_response),
+						"output_item_count": len(response_items),
+					},
+				)
+				model_messages.extend(response_items)
+				try:
+					tool_request = parse_assistant_json(raw_response)
+				except Exception as exc:
+					logger.warning(
+						"SimpleChat assistant JSON parse failed: chat_hash=%s iteration=%s error=%s message=%s output_preview=%r",
 						chat_hash,
 						iteration,
-						len(chat.messages),
-					)
-					llm_started_at = time.perf_counter()
-					responder_result = self.llm_responder(tuple(chat.messages))
-					raw_response, response_items, llm_usage = _coerce_llm_responder_result(
-						responder_result
-					)
-					llm_duration_ms = _elapsed_ms(llm_started_at)
-					if llm_usage is not None:
-						llm_usage_records.append(
-							{
-								"iteration": iteration,
-								"duration_ms": round(llm_duration_ms, 2),
-								**llm_usage,
-							}
-						)
-					logger.info(
-						"Finished SimpleChat LLM call: chat_hash=%s iteration=%s duration_ms=%.1f output_chars=%s items=%s",
-						chat_hash,
-						iteration,
-						llm_duration_ms,
-						len(raw_response),
-						len(response_items),
+						type(exc).__name__,
+						str(exc),
+						_log_preview(raw_response),
 					)
 					_log_simple_chat_event(
-						"INFO",
-						"simple_chat.llm_call.finished",
+						"WARNING",
+						"simple_chat.assistant_json_parse.failed",
 						{
 							"chat_hash": chat_hash,
 							"iteration": iteration,
-							"duration_ms": llm_duration_ms,
+							"exception_type": type(exc).__name__,
+							"exception_message": str(exc),
 							"output_chars": len(raw_response),
-							"output_item_count": len(response_items),
+							"output_preview": _log_preview(raw_response),
 						},
 					)
-					chat.messages.extend(response_items)
+					model_messages.append(
+						{
+							"role": "user",
+							"content": _json_text(_parse_tool_error_payload(exc)),
+						}
+					)
+					continue
+
+				raw_tool_type = tool_request.get("type")
+				tool_type = raw_tool_type if isinstance(raw_tool_type, str) else "<invalid>"
+				logger.info(
+					"SimpleChat assistant requested tool: chat_hash=%s iteration=%s type=%s",
+					chat_hash,
+					iteration,
+					tool_type,
+				)
+				report_progress(_progress_message_for_tool(tool_type))
+
+				if tool_type == "batch":
 					try:
-						tool_request = parse_assistant_json(raw_response)
-					except Exception as exc:
+						validated_calls = _validate_batch_calls(tool_request)
+					except SimpleChatToolInputError as exc:
 						logger.warning(
-							"SimpleChat assistant JSON parse failed: chat_hash=%s iteration=%s error=%s message=%s output_preview=%r",
+							"SimpleChat batch validation failed: chat_hash=%s iteration=%s message=%s",
 							chat_hash,
 							iteration,
-							type(exc).__name__,
 							str(exc),
-							_log_preview(raw_response),
 						)
 						_log_simple_chat_event(
 							"WARNING",
-							"simple_chat.assistant_json_parse.failed",
+							"simple_chat.batch.invalid",
 							{
 								"chat_hash": chat_hash,
 								"iteration": iteration,
-								"exception_type": type(exc).__name__,
 								"exception_message": str(exc),
-								"output_chars": len(raw_response),
-								"output_preview": _log_preview(raw_response),
 							},
 						)
-						chat.messages.append(
+						model_messages.append(
 							{
 								"role": "user",
 								"content": _json_text(_parse_tool_error_payload(exc)),
 							}
 						)
 						continue
-
-					raw_tool_type = tool_request.get("type")
-					tool_type = raw_tool_type if isinstance(raw_tool_type, str) else "<invalid>"
+					batch_started_at = time.perf_counter()
+					batch_id = new_rag_id()
 					logger.info(
-						"SimpleChat assistant requested tool: chat_hash=%s iteration=%s type=%s",
+						"Starting SimpleChat batch dispatch: chat_hash=%s iteration=%s calls=%s",
 						chat_hash,
 						iteration,
-						tool_type,
+						len(validated_calls),
 					)
+					report_progress(_progress_message_for_batch(validated_calls))
+					combined_content, batch_records = _dispatch_batch_parallel(
+						self.dispatcher,
+						validated_calls,
+					)
+					if observation_builder is not None:
+						for record in batch_records:
+							observation_builder.record_tool_call(
+								iteration=iteration,
+								request_data=record.request_data,
+								model_content=record.result.model_content,
+								duration_ms=record.duration_ms,
+								batch_id=batch_id,
+							)
+					batch_duration_ms = _elapsed_ms(batch_started_at)
+					logger.info(
+						"Finished SimpleChat batch dispatch: chat_hash=%s iteration=%s calls=%s duration_ms=%.1f",
+						chat_hash,
+						iteration,
+						len(validated_calls),
+						batch_duration_ms,
+					)
+					_log_simple_chat_event(
+						"INFO",
+						"simple_chat.batch.finished",
+						{
+							"chat_hash": chat_hash,
+							"iteration": iteration,
+							"call_count": len(validated_calls),
+							"duration_ms": batch_duration_ms,
+							"call_types": [
+								call.get("type") for call in validated_calls
+							],
+						},
+					)
+					model_messages.append({"role": "user", "content": combined_content})
+					continue
 
-					if tool_type == "batch":
-						try:
-							validated_calls = _validate_batch_calls(tool_request)
-						except SimpleChatToolInputError as exc:
-							logger.warning(
-								"SimpleChat batch validation failed: chat_hash=%s iteration=%s message=%s",
-								chat_hash,
-								iteration,
-								str(exc),
-							)
-							_log_simple_chat_event(
-								"WARNING",
-								"simple_chat.batch.invalid",
-								{
-									"chat_hash": chat_hash,
-									"iteration": iteration,
-									"exception_message": str(exc),
-								},
-							)
-							chat.messages.append(
-								{
-									"role": "user",
-									"content": _json_text(_parse_tool_error_payload(exc)),
-								}
-							)
-							continue
-						batch_started_at = time.perf_counter()
-						batch_id = new_rag_id()
+				dispatch_started_at = time.perf_counter()
+				dispatch_result = self.dispatcher.dispatch(tool_request)
+				dispatch_duration_ms = _elapsed_ms(dispatch_started_at)
+				if observation_builder is not None:
+					observation_builder.record_tool_call(
+						iteration=iteration,
+						request_data=tool_request,
+						model_content=dispatch_result.model_content,
+						duration_ms=dispatch_duration_ms,
+					)
+				if dispatch_result.terminal:
+					assert dispatch_result.visible_response is not None
+					report_progress("Checking the response against sources...")
+					try:
+						_validate_response_to_user_evidence(
+							dispatch_result.visible_response,
+							model_messages,
+						)
+					except SimpleChatToolInputError as exc:
+						evidence_error_payload = _evidence_tool_error_payload(exc)
+						# An in-loop evidence violation is expected and recoverable:
+						# we feed the violation back to the model and it usually fixes
+						# itself on the next iteration. Only the iteration-cap path
+						# below is genuinely unrecoverable, and that one stays WARNING.
 						logger.info(
-							"Starting SimpleChat batch dispatch: chat_hash=%s iteration=%s calls=%s",
+							"SimpleChat response failed evidence validation: chat_hash=%s iteration=%s message=%s violations=%s required_tool_calls=%s",
 							chat_hash,
 							iteration,
-							len(validated_calls),
-						)
-						combined_content, batch_records = _dispatch_batch_parallel(
-							self.dispatcher,
-							validated_calls,
-						)
-						if observation_builder is not None:
-							for record in batch_records:
-								observation_builder.record_tool_call(
-									iteration=iteration,
-									request_data=record.request_data,
-									model_content=record.result.model_content,
-									duration_ms=record.duration_ms,
-									batch_id=batch_id,
-								)
-						batch_duration_ms = _elapsed_ms(batch_started_at)
-						logger.info(
-							"Finished SimpleChat batch dispatch: chat_hash=%s iteration=%s calls=%s duration_ms=%.1f",
-							chat_hash,
-							iteration,
-							len(validated_calls),
-							batch_duration_ms,
+							str(exc),
+							evidence_error_payload.get("violations", []),
+							evidence_error_payload.get("required_tool_calls", []),
 						)
 						_log_simple_chat_event(
 							"INFO",
-							"simple_chat.batch.finished",
+							"simple_chat.response_evidence.failed",
 							{
 								"chat_hash": chat_hash,
 								"iteration": iteration,
-								"call_count": len(validated_calls),
-								"duration_ms": batch_duration_ms,
-								"call_types": [
-									call.get("type") for call in validated_calls
-								],
+								"message": str(exc),
+								"violations": evidence_error_payload.get(
+									"violations",
+									[],
+								),
+								"required_tool_calls": evidence_error_payload.get(
+									"required_tool_calls",
+									[],
+								),
+								"response": _tool_request_log_details(
+									"response_to_user",
+									{"content": dispatch_result.visible_response},
+								),
 							},
 						)
-						chat.messages.append({"role": "user", "content": combined_content})
-						continue
-
-					dispatch_started_at = time.perf_counter()
-					dispatch_result = self.dispatcher.dispatch(tool_request)
-					dispatch_duration_ms = _elapsed_ms(dispatch_started_at)
-					if observation_builder is not None:
-						observation_builder.record_tool_call(
-							iteration=iteration,
-							request_data=tool_request,
-							model_content=dispatch_result.model_content,
-							duration_ms=dispatch_duration_ms,
+						model_messages.append(
+							{
+								"role": "user",
+								"content": _json_text(evidence_error_payload),
+							}
 						)
-					if dispatch_result.terminal:
-						assert dispatch_result.visible_response is not None
-						try:
-							_validate_response_to_user_evidence(
-								dispatch_result.visible_response,
-								chat.messages,
-							)
-						except SimpleChatToolInputError as exc:
-							evidence_error_payload = _evidence_tool_error_payload(exc)
-							# An in-loop evidence violation is expected and recoverable:
-							# we feed the violation back to the model and it usually fixes
-							# itself on the next iteration. Only the iteration-cap path
-							# below is genuinely unrecoverable, and that one stays WARNING.
-							logger.info(
-								"SimpleChat response failed evidence validation: chat_hash=%s iteration=%s message=%s violations=%s required_tool_calls=%s",
-								chat_hash,
-								iteration,
-								str(exc),
-								evidence_error_payload.get("violations", []),
-								evidence_error_payload.get("required_tool_calls", []),
-							)
-							_log_simple_chat_event(
-								"INFO",
-								"simple_chat.response_evidence.failed",
-								{
-									"chat_hash": chat_hash,
-									"iteration": iteration,
-									"message": str(exc),
-									"violations": evidence_error_payload.get(
-										"violations",
-										[],
-									),
-									"required_tool_calls": evidence_error_payload.get(
-										"required_tool_calls",
-										[],
-									),
-									"response": _tool_request_log_details(
-										"response_to_user",
-										{"content": dispatch_result.visible_response},
-									),
-								},
-							)
-							chat.messages.append(
-								{
-									"role": "user",
-									"content": _json_text(evidence_error_payload),
-								}
-							)
-							continue
+						continue
+					report_progress("Finalizing the answer...")
+					duration_ms = _elapsed_ms(started_at)
+					logger.info(
+						"Finished SimpleChat turn: chat_hash=%s iterations=%s duration_ms=%.1f response_chars=%s",
+						chat_hash,
+						iteration,
+						duration_ms,
+						len(dispatch_result.visible_response),
+					)
+					_log_simple_chat_event(
+						"INFO",
+						"simple_chat.turn.finished",
+						{
+							"chat_hash": chat_hash,
+							"iterations": iteration,
+							"duration_ms": duration_ms,
+							"response_chars": len(dispatch_result.visible_response),
+						},
+					)
+					with chat.lock:
+						chat.messages = [dict(message) for message in model_messages]
 						chat.visible_messages.append(
 							{"role": "assistant", "content": dispatch_result.visible_response}
 						)
-						duration_ms = _elapsed_ms(started_at)
-						logger.info(
-							"Finished SimpleChat turn: chat_hash=%s iterations=%s duration_ms=%.1f response_chars=%s",
-							chat_hash,
-							iteration,
-							duration_ms,
-							len(dispatch_result.visible_response),
+						chat.updated_at = time.time()
+					if observation_builder is not None:
+						_write_observation_safely(
+							self.observation_writer,
+							observation_builder.finish(
+								response_tool_request=tool_request,
+								response_text=dispatch_result.visible_response,
+								tool_iterations=iteration,
+								duration_ms=duration_ms,
+								llm_usage_records=llm_usage_records,
+							),
 						)
-						_log_simple_chat_event(
-							"INFO",
-							"simple_chat.turn.finished",
-							{
-								"chat_hash": chat_hash,
-								"iterations": iteration,
-								"duration_ms": duration_ms,
-								"response_chars": len(dispatch_result.visible_response),
-							},
-						)
-						if observation_builder is not None:
-							_write_observation_safely(
-								self.observation_writer,
-								observation_builder.finish(
-									response_tool_request=tool_request,
-									response_text=dispatch_result.visible_response,
-									tool_iterations=iteration,
-									duration_ms=duration_ms,
-									llm_usage_records=llm_usage_records,
-								),
-							)
-						return SimpleChatTurnResult(
-							chat_id=chat_id,
-							response=dispatch_result.visible_response,
-							tool_iterations=iteration,
-						)
-
-					assert dispatch_result.model_content is not None
-					chat.messages.append({"role": "user", "content": dispatch_result.model_content})
-			except Exception as exc:
-				duration_ms = _elapsed_ms(started_at)
-				if observation_builder is not None:
-					_write_observation_safely(
-						self.observation_writer,
-						observation_builder.failed(
-							exception=exc,
-							tool_iterations=last_iteration,
-							duration_ms=duration_ms,
-							llm_usage_records=llm_usage_records,
-						),
+					return SimpleChatTurnResult(
+						chat_id=chat_id,
+						response=dispatch_result.visible_response,
+						tool_iterations=iteration,
 					)
-				raise
 
-			fallback = (
-				"I'm sorry, but I'm unable to complete that response from the available "
-				"information right now. Please contact your medical team for an accurate answer."
-			)
-			chat.visible_messages.append({"role": "assistant", "content": fallback})
+				assert dispatch_result.model_content is not None
+				model_messages.append({"role": "user", "content": dispatch_result.model_content})
+				report_progress("Reviewing the retrieved context...")
+		except Exception as exc:
 			duration_ms = _elapsed_ms(started_at)
-			logger.warning(
-				"SimpleChat turn hit iteration cap: chat_hash=%s iterations=%s duration_ms=%.1f",
-				chat_hash,
-				MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
-				duration_ms,
-			)
-			_log_simple_chat_event(
-				"WARNING",
-				"simple_chat.turn.iteration_cap",
-				{
-					"chat_hash": chat_hash,
-					"iterations": MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
-					"duration_ms": duration_ms,
-				},
-			)
+			with chat.lock:
+				chat.messages = [dict(message) for message in model_messages]
 			if observation_builder is not None:
 				_write_observation_safely(
 					self.observation_writer,
-					observation_builder.iteration_cap(
-						fallback_response=fallback,
-						tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+					observation_builder.failed(
+						exception=exc,
+						tool_iterations=last_iteration,
 						duration_ms=duration_ms,
 						llm_usage_records=llm_usage_records,
 					),
 				)
-			return SimpleChatTurnResult(
-				chat_id=chat_id,
-				response=fallback,
-				tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+			raise
+
+		fallback = (
+			"I'm sorry, but I'm unable to complete that response from the available "
+			"information right now. Please contact your medical team for an accurate answer."
+		)
+		report_progress("Finalizing the answer...")
+		duration_ms = _elapsed_ms(started_at)
+		logger.warning(
+			"SimpleChat turn hit iteration cap: chat_hash=%s iterations=%s duration_ms=%.1f",
+			chat_hash,
+			MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+			duration_ms,
+		)
+		_log_simple_chat_event(
+			"WARNING",
+			"simple_chat.turn.iteration_cap",
+			{
+				"chat_hash": chat_hash,
+				"iterations": MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+				"duration_ms": duration_ms,
+			},
+		)
+		with chat.lock:
+			chat.messages = [dict(message) for message in model_messages]
+			chat.visible_messages.append({"role": "assistant", "content": fallback})
+			chat.updated_at = time.time()
+		if observation_builder is not None:
+			_write_observation_safely(
+				self.observation_writer,
+				observation_builder.iteration_cap(
+					fallback_response=fallback,
+					tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+					duration_ms=duration_ms,
+					llm_usage_records=llm_usage_records,
+				),
 			)
+		return SimpleChatTurnResult(
+			chat_id=chat_id,
+			response=fallback,
+			tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+		)
 
 	def get_image_asset(self, image_id: str) -> PdfImageAsset:
 		return self.dispatcher.image_loader(image_id)
@@ -1354,6 +1455,39 @@ class SimpleChatService:
 			content,
 			image_loader=self.get_image_asset,
 		)
+
+
+def _progress_message_for_tool(tool_type: str) -> str:
+	if tool_type == "rag_query":
+		return "Connecting to the RAG database..."
+	if tool_type == "rag_neighbor":
+		return "Loading nearby source context..."
+	if tool_type == "see_page_containing_chunk":
+		return "Rendering the cited source page..."
+	if tool_type == "image_ids_from_page_by_chunk":
+		return "Checking the source page for images..."
+	if tool_type == "view_image_by_id":
+		return "Opening the source image..."
+	if tool_type == "response_to_user":
+		return "Preparing the response..."
+	if tool_type == "batch":
+		return "Running source checks..."
+	return "Working on the request..."
+
+
+def _progress_message_for_batch(calls: Sequence[Mapping[str, Any]]) -> str:
+	tool_types = {
+		call.get("type")
+		for call in calls
+		if isinstance(call.get("type"), str)
+	}
+	if "rag_query" in tool_types:
+		return "Connecting to the RAG database..."
+	if "see_page_containing_chunk" in tool_types:
+		return "Rendering source pages..."
+	if "view_image_by_id" in tool_types:
+		return "Opening source images..."
+	return "Running source checks..."
 
 
 def generate_simple_chat_llm_response(
@@ -1385,8 +1519,9 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 	@app.route("/simple_chat/<chat_id>", methods=["GET", "POST"])
 	@login_required
 	def simple_chat(chat_id: str):
+		user_id = current_user_id()
 		try:
-			chat = service.get_or_create_chat(chat_id)
+			service.get_or_create_chat(chat_id, user_id=user_id)
 		except SimpleChatInputError:
 			abort(404)
 
@@ -1394,7 +1529,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		if request.method == "POST":
 			message = _request_message()
 			try:
-				job = job_queue.enqueue(chat_id, message, user_id=current_user_id())
+				job = job_queue.enqueue(chat_id, message, user_id=user_id)
 			except SimpleChatError as exc:
 				error = str(exc)
 			if request.is_json:
@@ -1406,6 +1541,9 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 							"error": error,
 							"job_id": None if error else job.job_id, # type: ignore
 							"job_status": None if error else job.status, # type: ignore
+							"status_message": None
+							if error
+							else job.status_message, # type: ignore
 							"poll_url": None
 							if error
 							else url_for(
@@ -1428,11 +1566,12 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		if (
 			active_job is not None
 			and active_job.chat_id == chat_id
+			and active_job.user_id == user_id
 			and active_job.status not in {"finished", "failed"}
 		):
 			messages = active_job.messages
 		else:
-			messages = service.snapshot_visible_messages(chat_id)
+			messages = service.snapshot_visible_messages(chat_id, user_id=user_id)
 
 		return render_template(
 			"simple_chat.html",
@@ -1440,6 +1579,9 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			messages=messages,
 			error=error,
 			active_job_id=active_job_id,
+			active_status_message=active_job.status_message
+			if active_job is not None and active_job.chat_id == chat_id
+			else "",
 			render_payload=service.render_visible_payload,
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
@@ -1448,8 +1590,9 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 	@app.get("/simple_chat/<chat_id>/jobs/<job_id>")
 	@login_required
 	def simple_chat_job_status(chat_id: str, job_id: str):
+		user_id = current_user_id()
 		job = job_queue.snapshot(job_id)
-		if job is None or job.chat_id != chat_id:
+		if job is None or job.chat_id != chat_id or job.user_id != user_id:
 			abort(404)
 		rendered_messages = [
 			{
@@ -1464,6 +1607,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 					"chat_id": chat_id,
 					"job_id": job.job_id,
 					"status": job.status,
+					"status_message": job.status_message,
 					"error": job.error,
 					"messages": job.messages,
 					"rendered_messages": rendered_messages,
@@ -1729,7 +1873,7 @@ def _dispatch_batch_parallel(
 	the `input_text` -> `input_image` ordering inside multi-part results so the
 	model can correlate each payload with its image.
 	"""
-	max_workers = max(1, min(len(calls), MAX_BATCH_TOOL_CALLS_PER_MESSAGE))
+	max_workers = max(1, min(len(calls), MAX_BATCH_TOOL_WORKERS))
 	with ThreadPoolExecutor(
 		max_workers=max_workers,
 		thread_name_prefix="simple-chat-batch",

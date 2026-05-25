@@ -3,8 +3,10 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>CARIS Login</title>
+	<title>Login - CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
 	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
@@ -39,7 +41,7 @@
 		}
 		.shell {
 			display: grid;
-			min-height: 100vh;
+			min-height: calc(100vh - 64px);
 			place-items: center;
 			padding: 24px;
 		}
@@ -90,13 +92,14 @@
 	</style>
 </head>
 <body>
+	{% include "_navbar.html" %}
 	<div class="shell">
 		<main>
-			<h1>CARIS Login</h1>
+			<h1>Login</h1>
 			{% if error %}
 				<p class="error">{{ error }}</p>
 			{% endif %}
-			<form method="post" action="{{ url_for('login') }}">
+			<form id="login-form" method="post" action="{{ url_for('login') }}">
 				{% if next_path %}
 					<input type="hidden" name="next" value="{{ next_path }}">
 				{% endif %}
@@ -111,5 +114,25 @@
 			</p>
 		</main>
 	</div>
+	<script>
+		const loginForm = document.getElementById("login-form");
+
+		function eventCameFromAuthField(event) {
+			return event.composedPath().some((target) => (
+				target?.tagName?.toLowerCase() === "md-outlined-text-field"
+			));
+		}
+
+		loginForm?.addEventListener("keydown", (event) => {
+			if (event.key !== "Enter" || event.isComposing) {
+				return;
+			}
+			if (!eventCameFromAuthField(event)) {
+				return;
+			}
+			event.preventDefault();
+			loginForm.requestSubmit();
+		}, true);
+	</script>
 </body>
 </html>

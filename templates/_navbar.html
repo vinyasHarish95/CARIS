@@ -1,0 +1,18 @@
+<header class="caris-navbar">
+	<a class="caris-brand" href="{{ url_for('index') }}" aria-label="CARIS home">
+		<img class="caris-brand-logo" src="{{ url_for('static', filename='caris-logo-v1.1.png') }}" alt="">
+		<span>CARIS</span>
+	</a>
+	<nav class="caris-nav-actions" aria-label="Primary">
+		{% if user or not auth_enabled %}
+			<md-outlined-button href="{{ url_for('account') }}">Account</md-outlined-button>
+			<form method="post" action="{{ url_for('logout') }}">
+				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+				<md-outlined-button type="submit">Logout</md-outlined-button>
+			</form>
+		{% else %}
+			<md-outlined-button href="{{ url_for('login') }}">Login</md-outlined-button>
+			<md-filled-button href="{{ url_for('signup') }}">Sign up</md-filled-button>
+		{% endif %}
+	</nav>
+</header>

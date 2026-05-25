@@ -3,6 +3,7 @@ from io import BytesIO
 import json
 import logging
 import shutil
+import threading
 import time
 import uuid
 
@@ -174,6 +175,24 @@ def test_handle_user_message_prunes_prior_turn_reasoning_items(monkeypatch) -> N
 	assert "user" in roles and "assistant" in roles
 
 
+def test_handle_user_message_releases_chat_lock_during_llm_call(monkeypatch) -> None:
+	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+	service = SimpleChatService()
+	chat = service.get_or_create_chat("lock-scope-chat")
+
+	def responder(_messages):
+		acquired = chat.lock.acquire(blocking=False)
+		assert acquired, "chat lock must not be held during blocking LLM calls"
+		chat.lock.release()
+		return json.dumps({"type": "response_to_user", "content": "Unlocked."})
+
+	service.llm_responder = responder
+
+	result = service.handle_user_message("lock-scope-chat", "Hi")
+
+	assert result.response == "Unlocked."
+
+
 def test_parse_assistant_json_tolerates_duplicate_objects(caplog) -> None:
 	duplicate = (
 		'{"type":"image_ids_from_page_by_chunk","chunk_id":"abc"}'
@@ -226,7 +245,7 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert (
 		"Do not trust page numbers printed inside extracted page text" in SYSTEM_PROMPT
 	)
-	assert "hip-knee-replacement-guide-aug-2024.pdf" in SYSTEM_PROMPT
+	assert "khsc-kneeSurgicalGuidebook-2021.pdf" in SYSTEM_PROMPT
 	assert "document_filename" in SYSTEM_PROMPT
 	assert "bare JSON `null`" in SYSTEM_PROMPT
 	assert 'do not use the string `"null"`' in SYSTEM_PROMPT
@@ -345,6 +364,44 @@ def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> 
 	assert payload["results"][0]["page_end"] == 5
 	assert payload["results"][0]["has_above"] is True
 	assert "see_page_containing_chunk" in payload["results"][0]["available_tool_calls"]
+
+
+def test_batch_dispatch_caps_background_worker_count() -> None:
+	active_count = 0
+	max_active_count = 0
+	counter_lock = threading.Lock()
+
+	class SlowDispatcher:
+		def dispatch(self, request_data):
+			nonlocal active_count, max_active_count
+			with counter_lock:
+				active_count += 1
+				max_active_count = max(max_active_count, active_count)
+			try:
+				time.sleep(0.02)
+				return simple_chat_module.ToolDispatchResult(
+					terminal=False,
+					model_content=json.dumps(
+						{"type": "ok", "idx": request_data["idx"]}
+					),
+				)
+			finally:
+				with counter_lock:
+					active_count -= 1
+
+	calls = [
+		{"type": "rag_neighbor", "chunk_id": "a" * 64, "direction": "above", "idx": idx}
+		for idx in range(simple_chat_module.MAX_BATCH_TOOL_WORKERS * 2)
+	]
+
+	combined, records = simple_chat_module._dispatch_batch_parallel(  # noqa: SLF001
+		SlowDispatcher(),
+		calls,
+	)
+
+	assert len(combined) == len(calls)
+	assert len(records) == len(calls)
+	assert max_active_count <= simple_chat_module.MAX_BATCH_TOOL_WORKERS
 
 
 def test_dispatcher_passes_rag_query_document_filters() -> None:
@@ -748,13 +805,19 @@ def test_simple_chat_route_uses_injected_service_without_network() -> None:
 	with app.test_client() as client:
 		response = client.post("/simple_chat/test-chat", json={"message": "Hi"})
 		job_response = _wait_for_job(client, response.get_json()["poll_url"])
+		home_response = client.get("/home")
 
 	assert response.status_code == 202
+	assert response.get_json()["status_message"] == "Queued."
 	payload = job_response.get_json()
+	assert payload["status_message"] == "Answer ready."
 	assert payload["messages"] == [
 		{"role": "user", "content": "Hi"},
 		{"role": "assistant", "content": "Hello from CARIS."},
 	]
+	assert home_response.status_code == 200
+	assert b"test-chat" in home_response.data
+	assert b"Enter" in home_response.data
 
 
 def test_simple_chat_form_post_uses_post_redirect_get() -> None:
@@ -844,7 +907,9 @@ def test_simple_chat_get_renders_template() -> None:
 		response = client.get("/simple_chat/test-chat")
 
 	assert response.status_code == 200
-	assert b"CARIS SimpleChat" in response.data
+	assert b"CARIS SimpleChat" not in response.data
+	assert b"Chat ID:" not in response.data
+	assert b"md-linear-progress" in response.data
 	assert b"dompurify@3.4.2" in response.data
 	assert b"marked/16.3.0" in response.data
 	assert b"@material/web@2.4.1/all.js/+esm" in response.data

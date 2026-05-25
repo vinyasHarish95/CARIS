@@ -327,7 +327,12 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"Recent Evaluations" in admin_response.data
 		assert b"Conf Reason" in admin_response.data
 		assert b"Agree Reason" in admin_response.data
-		assert b"Uncertainty" not in admin_response.data
+		assert b"confidence-reason-trigger" in admin_response.data
+		assert b"data-confidence-dialog-target" in admin_response.data
+		assert b"Confidence details" in admin_response.data
+		assert b"Simple greeting response." in admin_response.data
+		assert b"No substantive uncertainty reasons recorded." in admin_response.data
+		assert b"<th>Uncertainty</th>" not in admin_response.data
 		assert b"Source Agreement Reason" not in admin_response.data
 		assert b"top 30 by most recent turns" in admin_response.data
 		assert b"/admin/turns/" in admin_response.data

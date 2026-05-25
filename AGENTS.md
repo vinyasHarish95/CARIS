@@ -51,3 +51,13 @@ Humans are fallible; AI agents are too. Not everything in this codebase is neces
 Furthermore, the user may make typos; if something is materially unclear, there could be multiple interpretations, or it is likely that the user meant something else, always clarify fully and only proceed when you and the user are on the same page. Mistakes/inconsistencies due to miscommunication are not acceptable behavior.
 
 Importantly, be absolutely objective, analytical, and honest. Do not fall for any sunk cost fallacy, its inverse, sour grapes, etc.; you must work carefully with the user and existing codebase to ensure maximal correctness, accuracy, honesty, and intent alignment.
+
+---
+
+## Work ethic and careful self-review
+
+After every single material code change, you **must** fully read back the diff/changes in full and rigorously, objectively review it for agreed/aligned intent as discussed with the user if applicable, that your changes landed correctly, that the changes themselves are correctly implemented and sane, comprehensive test coverage is added where appropriate, and that no new regressions are introduced.
+
+If you find any issues, fix them, and then repeat the full self-review until there are no further issues to be found.
+
+**This is non-negotiable**. Be thorough, rigorous, objective, and honest.

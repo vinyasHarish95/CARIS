@@ -191,6 +191,50 @@
 			font-weight: 800;
 			white-space: nowrap;
 		}
+		.confidence-reason-trigger {
+			background: transparent;
+			border: 0;
+			color: var(--primary);
+			cursor: pointer;
+			font: inherit;
+			font-weight: 700;
+			max-width: 760px;
+			padding: 0;
+			text-align: left;
+		}
+		.confidence-reason-trigger:hover,
+		.confidence-reason-trigger:focus-visible {
+			text-decoration: underline;
+		}
+		md-dialog.confidence-dialog {
+			--md-dialog-container-shape: 8px;
+			--md-dialog-headline-font: "Inter";
+			--md-dialog-supporting-text-font: "Inter";
+			max-width: 680px;
+		}
+		.confidence-dialog-content {
+			color: var(--text);
+			min-width: min(560px, calc(100vw - 64px));
+		}
+		.confidence-dialog-section + .confidence-dialog-section {
+			border-top: 1px solid var(--border);
+			margin-top: 14px;
+			padding-top: 14px;
+		}
+		.confidence-dialog-section h3 {
+			font-size: 0.86rem;
+			margin: 0 0 8px;
+		}
+		.uncertainty-list {
+			display: grid;
+			gap: 10px;
+			list-style: none;
+			margin: 0;
+			padding: 0;
+		}
+		.uncertainty-reason-label {
+			font-weight: 800;
+		}
 		.private-text,
 		.markdown-text {
 			max-width: 760px;
@@ -276,6 +320,42 @@
 	{%- else -%}
 		{{ value }}
 	{%- endif -%}
+{%- endmacro %}
+
+{% macro uncertainty_reason_details(dialog_id, evaluation) -%}
+	<md-dialog id="{{ dialog_id }}" class="confidence-dialog">
+		<div slot="headline">Confidence details</div>
+		<div slot="content" class="confidence-dialog-content">
+			<section class="confidence-dialog-section">
+				<h3>Confidence reason</h3>
+				<div class="private-text">{{ private_text(evaluation.confidence_reason_text, evaluation.confidence_reason_logging_mode, evaluation.confidence_reason_hash) }}</div>
+			</section>
+			<section class="confidence-dialog-section">
+				<h3>Uncertainty reasons</h3>
+				{% if evaluation.uncertainty_reasons %}
+					<ul class="uncertainty-list">
+						{% for reason in evaluation.uncertainty_reasons %}
+							<li>
+								<div>
+									<span class="uncertainty-reason-label">{{ reason.reason or "unknown" }}</span>{% if reason.weight is not none %}: {{ "%.2f"|format(reason.weight) }}{% endif %}
+								</div>
+								{% if reason.explanation and reason.explanation.text %}
+									<div class="markdown-text" data-markdown>{{ reason.explanation.text }}</div>
+								{% elif reason.explanation and reason.explanation.sha3_256 %}
+									<div><span class="mono">{{ reason.explanation.mode }}: {{ reason.explanation.sha3_256[:16] }}</span></div>
+								{% endif %}
+							</li>
+						{% endfor %}
+					</ul>
+				{% else %}
+					<div class="empty">No substantive uncertainty reasons recorded.</div>
+				{% endif %}
+			</section>
+		</div>
+		<div slot="actions">
+			<md-text-button data-confidence-dialog-close="{{ dialog_id }}">Close</md-text-button>
+		</div>
+	</md-dialog>
 {%- endmacro %}
 
 {% macro escalation_table(escalations) -%}
@@ -589,17 +669,24 @@
 										<td>{{ user_label(evaluation.username, evaluation.user_id) }}</td>
 										<td class="{{ 'text-warning' if evaluation.confidence_score is not none and evaluation.confidence_score < 60 else '' }}">{{ evaluation.confidence_score if evaluation.confidence_score is not none else "n/a" }}</td>
 										<td class="private-text">
-											{% if evaluation.confidence_reason_text or evaluation.confidence_reason_hash %}
-												{{ private_text(evaluation.confidence_reason_text, evaluation.confidence_reason_logging_mode, evaluation.confidence_reason_hash) }}
-											{% elif evaluation.uncertainty_reasons %}
-												{% for reason in evaluation.uncertainty_reasons[:4] %}
-													<div class="json-inline">
-														<strong>{{ reason.reason or "unknown" }}</strong>{% if reason.weight is not none %}: {{ "%.2f"|format(reason.weight) }}{% endif %}
-														{% if reason.explanation and reason.explanation.text %}
-															<div class="markdown-text" data-markdown>{{ reason.explanation.text }}</div>
-														{% endif %}
-													</div>
-												{% endfor %}
+											{% if evaluation.confidence_reason_text or evaluation.confidence_reason_hash or evaluation.uncertainty_reasons %}
+												{% set dialog_id = "confidence-details-" ~ loop.index %}
+												<button
+													type="button"
+													class="confidence-reason-trigger"
+													data-confidence-dialog-target="{{ dialog_id }}"
+													aria-controls="{{ dialog_id }}"
+													aria-haspopup="dialog"
+												>
+													{% if evaluation.confidence_reason_text %}
+														{{ evaluation.confidence_reason_text }}
+													{% elif evaluation.confidence_reason_hash %}
+														<span class="mono">{{ evaluation.confidence_reason_logging_mode }}: {{ evaluation.confidence_reason_hash[:16] }}</span>
+													{% else %}
+														View uncertainty reasons
+													{% endif %}
+												</button>
+												{{ uncertainty_reason_details(dialog_id, evaluation) }}
 											{% else %}
 												n/a
 											{% endif %}
@@ -856,8 +943,38 @@
 			}
 		}
 
+		function wireConfidenceDialogs() {
+			for (const trigger of document.querySelectorAll("[data-confidence-dialog-target]")) {
+				trigger.addEventListener("click", () => {
+					const dialog = document.getElementById(trigger.dataset.confidenceDialogTarget);
+					if (!dialog) {
+						return;
+					}
+					if (typeof dialog.show === "function") {
+						dialog.show();
+					} else {
+						dialog.setAttribute("open", "");
+					}
+				});
+			}
+			for (const closeButton of document.querySelectorAll("[data-confidence-dialog-close]")) {
+				closeButton.addEventListener("click", () => {
+					const dialog = document.getElementById(closeButton.dataset.confidenceDialogClose);
+					if (!dialog) {
+						return;
+					}
+					if (typeof dialog.close === "function") {
+						dialog.close();
+					} else {
+						dialog.removeAttribute("open");
+					}
+				});
+			}
+		}
+
 		window.addEventListener("load", () => {
 			renderMarkdownFields();
+			wireConfidenceDialogs();
 			if (!window.Chart) {
 				return;
 			}

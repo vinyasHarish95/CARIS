@@ -26,6 +26,8 @@ TEST_TABLES = RagTableNames(
 )
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_users",
+	user_profiles="test_user_profiles",
+	fast_track_users="test_fast_track_users",
 	chat_turn_observations="test_chat_turn_observations",
 	chat_tool_call_observations="test_chat_tool_call_observations",
 	chat_rag_retrieval_observations="test_chat_rag_retrieval_observations",
@@ -85,6 +87,9 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 		expected_indexes = {
 			f"{TEST_OBSERVABILITY_TABLES.users}_username_lower_idx",
 			f"{TEST_OBSERVABILITY_TABLES.users}_role_idx",
+			f"{TEST_OBSERVABILITY_TABLES.user_profiles}_name_idx",
+			f"{TEST_OBSERVABILITY_TABLES.fast_track_users}_created_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.fast_track_users}_pending_password_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_user_id_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_user_started_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_started_at_idx",
@@ -154,6 +159,21 @@ def test_observability_schema_preserves_turn_when_user_deleted() -> None:
 				conn.execute(
 					sql.SQL(
 						"""
+						INSERT INTO {} (user_id, first_name, last_name)
+						VALUES (%s, %s, %s)
+						"""
+					).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.user_profiles)),
+					(user_id, "Pat", "Ient"),
+				)
+				conn.execute(
+					sql.SQL("INSERT INTO {} (user_id) VALUES (%s)").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.fast_track_users)
+					),
+					(user_id,),
+				)
+				conn.execute(
+					sql.SQL(
+						"""
 						INSERT INTO {} (
 							turn_id,
 							user_id,
@@ -197,8 +217,20 @@ def test_observability_schema_preserves_turn_when_user_deleted() -> None:
 					),
 					(turn_id,),
 				).fetchone()
+				profile_count = conn.execute(
+					sql.SQL("SELECT count(*) FROM {}").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_profiles)
+					)
+				).fetchone()
+				fast_track_count = conn.execute(
+					sql.SQL("SELECT count(*) FROM {}").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.fast_track_users)
+					)
+				).fetchone()
 
 		assert row == (None,)
+		assert profile_count == (0,)
+		assert fast_track_count == (0,)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

@@ -4,7 +4,16 @@ import time
 
 from psycopg import sql
 
-from backend.auth import authenticate_user, create_user, load_user
+from backend.auth import (
+	authenticate_user,
+	change_user_password,
+	create_fast_track_user,
+	create_user,
+	fast_track_password_needs_set,
+	get_user_profile,
+	load_user,
+	set_fast_track_user_password,
+)
 from backend.entrypoint import create_app
 from backend.observability import write_chat_turn_observation
 from backend.rag import (
@@ -26,6 +35,8 @@ TEST_TABLES = RagTableNames(
 )
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_auth_users",
+	user_profiles="test_auth_user_profiles",
+	fast_track_users="test_auth_fast_track_users",
 	chat_turn_observations="test_auth_chat_turn_observations",
 	chat_tool_call_observations="test_auth_chat_tool_call_observations",
 	chat_rag_retrieval_observations="test_auth_chat_rag_retrieval_observations",
@@ -90,6 +101,59 @@ def test_create_and_authenticate_user_live_tables() -> None:
 		assert row is not None
 		assert row[0].startswith("$argon2")
 		assert row[0] != "correct horse battery staple"
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_fast_track_user_profile_and_set_password_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+
+		user = create_fast_track_user(
+			"  Ada  ",
+			" Lovelace ",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		profile = get_user_profile(user.user_id, TEST_OBSERVABILITY_TABLES)
+
+		assert len(user.username) == 12
+		assert user.username == user.username.lower()
+		assert profile is not None
+		assert profile.first_name == "Ada"
+		assert profile.last_name == "Lovelace"
+		assert fast_track_password_needs_set(user.user_id, TEST_OBSERVABILITY_TABLES)
+
+		set_fast_track_user_password(
+			user.user_id,
+			"correct horse battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		)
+
+		assert not fast_track_password_needs_set(
+			user.user_id,
+			TEST_OBSERVABILITY_TABLES,
+		)
+		assert authenticate_user(
+			user.username,
+			"correct horse battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		) == user
+
+		change_user_password(
+			user.user_id,
+			"correct horse battery staple",
+			"another correct battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		)
+
+		assert authenticate_user(
+			user.username,
+			"another correct battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		) == user
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
@@ -224,6 +288,162 @@ def test_login_and_signup_pages_render_material_web_form_controls() -> None:
 		assert b"usernamePattern" in signup_response.data
 		assert b"<button type=\"submit\">Create account</button>" not in signup_response.data
 
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_fast_track_page_creates_user_and_account_set_password() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		app = create_app(
+			auth_enabled=True,
+			fast_track_enabled=True,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		with app.test_client() as client:
+			fast_track_page = client.get("/fast-track")
+			csrf_token = _extract_csrf_token(fast_track_page.data)
+			fast_track_response = client.post(
+				"/fast-track",
+				data={
+					"first_name": "Ada",
+					"last_name": "Lovelace",
+					"csrf_token": csrf_token,
+				},
+			)
+			account_page = client.get("/account")
+			account_csrf_token = _extract_csrf_token(account_page.data)
+			set_password_response = client.post(
+				"/account",
+				data={
+					"new_password": "correct horse battery staple",
+					"confirm_password": "correct horse battery staple",
+					"csrf_token": account_csrf_token,
+				},
+			)
+			changed_account_page = client.get("/account")
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				row = conn.execute(
+					sql.SQL(
+						"""
+						SELECT
+							u.user_id,
+							u.username,
+							p.first_name,
+							p.last_name,
+							f.password_set_at IS NOT NULL
+						FROM {} u
+						JOIN {} p ON p.user_id = u.user_id
+						JOIN {} f ON f.user_id = u.user_id
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.users),
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_profiles),
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.fast_track_users),
+					)
+				).fetchone()
+
+		assert fast_track_page.status_code == 200
+		assert b"Fast track" in fast_track_page.data
+		assert fast_track_response.status_code == 303
+		assert fast_track_response.headers["Location"] == "/home"
+		assert account_page.status_code == 200
+		assert b"Set password" in account_page.data
+		assert b"Current password" not in account_page.data
+		assert set_password_response.status_code == 200
+		assert b"Password set." in set_password_response.data
+		assert changed_account_page.status_code == 200
+		assert b"Change password" in changed_account_page.data
+		assert b"Current password" in changed_account_page.data
+		assert row is not None
+		assert row[2:] == ("Ada", "Lovelace", True)
+		assert authenticate_user(
+			row[1],
+			"correct horse battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		) == load_user(row[0], TEST_OBSERVABILITY_TABLES)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_fast_track_route_can_be_disabled() -> None:
+	app = create_app(auth_enabled=True, fast_track_enabled=False)
+
+	with app.test_client() as client:
+		response = client.get("/fast-track")
+		index_response = client.get("/")
+
+	assert response.status_code == 404
+	assert b"Fast track" not in index_response.data
+
+
+def test_account_change_password_requires_current_password() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		app = create_app(
+			auth_enabled=True,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		with app.test_client() as client:
+			login_response = client.post(
+				"/login",
+				json={
+					"username": "patient",
+					"password": "correct horse battery staple",
+				},
+			)
+			account_page = client.get("/account")
+			csrf_token = _extract_csrf_token(account_page.data)
+			bad_response = client.post(
+				"/account",
+				data={
+					"current_password": "wrong password value",
+					"new_password": "another correct battery staple",
+					"confirm_password": "another correct battery staple",
+					"csrf_token": csrf_token,
+				},
+			)
+			good_response = client.post(
+				"/account",
+				data={
+					"current_password": "correct horse battery staple",
+					"new_password": "another correct battery staple",
+					"confirm_password": "another correct battery staple",
+					"csrf_token": csrf_token,
+				},
+			)
+
+		assert login_response.status_code == 200
+		assert account_page.status_code == 200
+		assert b"Change password" in account_page.data
+		assert b"Current password" in account_page.data
+		assert bad_response.status_code == 200
+		assert b"Current password is incorrect." in bad_response.data
+		assert good_response.status_code == 200
+		assert b"Password changed." in good_response.data
+		assert authenticate_user(
+			user.username,
+			"another correct battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		) == user
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

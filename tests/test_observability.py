@@ -32,6 +32,8 @@ TEST_TABLES = RagTableNames(
 )
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_obs_users",
+	user_profiles="test_obs_user_profiles",
+	fast_track_users="test_obs_fast_track_users",
 	chat_turn_observations="test_obs_chat_turn_observations",
 	chat_tool_call_observations="test_obs_chat_tool_call_observations",
 	chat_rag_retrieval_observations="test_obs_chat_rag_retrieval_observations",

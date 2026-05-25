@@ -56,6 +56,10 @@ Text hash columns are still populated for deduplication and grouping even when p
 
 ## users
 
+See `design_docs/users.md` for the canonical auth/user-account design,
+including `user_profiles`, `fast_track_users`, session lifetime, and fast-track
+behavior. Observability joins only depend on `users.user_id`.
+
 ```sql
 CREATE TABLE users (
 	user_id char(64) PRIMARY KEY,

@@ -11,8 +11,11 @@
 				<md-outlined-button type="submit">Logout</md-outlined-button>
 			</form>
 		{% else %}
+			{% if fast_track_enabled %}
+				<md-filled-button href="{{ url_for('fast_track') }}">Fast track</md-filled-button>
+			{% endif %}
 			<md-outlined-button href="{{ url_for('login') }}">Login</md-outlined-button>
-			<md-filled-button href="{{ url_for('signup') }}">Sign up</md-filled-button>
+			<md-outlined-button href="{{ url_for('signup') }}">Sign up</md-outlined-button>
 		{% endif %}
 	</nav>
 </header>

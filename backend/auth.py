@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import wraps
 import re
 import secrets
+import string
 import threading
 from typing import Any, Literal, TypeVar, cast
 
@@ -51,6 +52,9 @@ _USERNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|_(?!_)){1,62}[a-z0-9]$")
 _CSRF_SESSION_KEY = "csrf_token"
 _CSRF_FIELD_NAME = "csrf_token"
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_FAST_TRACK_USERNAME_LENGTH = 12
+_FAST_TRACK_USERNAME_ALPHABET = string.ascii_lowercase + string.digits
+_FAST_TRACK_USERNAME_ATTEMPTS = 20
 
 
 class AuthError(Exception):
@@ -66,6 +70,13 @@ class User:
 	user_id: str
 	username: str
 	role: UserRole
+
+
+@dataclass(frozen=True)
+class UserProfile:
+	user_id: str
+	first_name: str
+	last_name: str
 
 
 @dataclass(frozen=True)
@@ -104,6 +115,59 @@ def create_user(
 				(user_id, clean_username, password_hash, clean_role),
 			)
 	return User(user_id=user_id, username=clean_username, role=clean_role)
+
+
+def create_fast_track_user(
+	first_name: str,
+	last_name: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> User:
+	tables.validate()
+	clean_first_name = _validate_profile_name(first_name, "First name")
+	clean_last_name = _validate_profile_name(last_name, "Last name")
+
+	for _ in range(_FAST_TRACK_USERNAME_ATTEMPTS):
+		username = _generate_fast_track_username()
+		password = secrets.token_urlsafe(32)
+		try:
+			_validate_password(password, username)
+		except AuthInputError:
+			continue
+		password_hash = _hash_password(password)
+		user_id = new_rag_id()
+		with connect_rag() as conn:
+			with conn.transaction():
+				row = conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (user_id, username, password_hash, role)
+						VALUES (%s, %s, %s, %s)
+						ON CONFLICT DO NOTHING
+						RETURNING user_id
+						"""
+					).format(sql.Identifier(tables.users)),
+					(user_id, username, password_hash, "user"),
+				).fetchone()
+				if row is None:
+					continue
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (user_id, first_name, last_name)
+						VALUES (%s, %s, %s)
+						"""
+					).format(sql.Identifier(tables.user_profiles)),
+					(user_id, clean_first_name, clean_last_name),
+				)
+				conn.execute(
+					sql.SQL("INSERT INTO {} (user_id) VALUES (%s)").format(
+						sql.Identifier(tables.fast_track_users)
+					),
+					(user_id,),
+				)
+				return User(user_id=user_id, username=username, role="user")
+
+	raise AuthError("Could not create a fast-track account. Please try again.")
 
 
 def authenticate_user(
@@ -152,6 +216,115 @@ def load_user(
 		return None
 	role = _validate_role(row[2])
 	return User(user_id=row[0], username=row[1], role=role)
+
+
+def get_user_profile(
+	user_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> UserProfile | None:
+	tables.validate()
+	if not _is_hex_id(user_id):
+		return None
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT user_id, first_name, last_name
+					FROM {}
+					WHERE user_id = %s
+					"""
+				).format(sql.Identifier(tables.user_profiles)),
+				(user_id,),
+			).fetchone()
+	if row is None:
+		return None
+	return UserProfile(user_id=row[0], first_name=row[1], last_name=row[2])
+
+
+def fast_track_password_needs_set(
+	user_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> bool:
+	tables.validate()
+	if not _is_hex_id(user_id):
+		return False
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT password_set_at IS NULL
+					FROM {}
+					WHERE user_id = %s
+					"""
+				).format(sql.Identifier(tables.fast_track_users)),
+				(user_id,),
+			).fetchone()
+	return bool(row[0]) if row is not None else False
+
+
+def change_user_password(
+	user_id: str,
+	current_password: str,
+	new_password: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> None:
+	tables.validate()
+	if not isinstance(current_password, str) or not current_password:
+		raise AuthInputError("Current password is required.")
+	stored_user = _load_stored_user_by_id(user_id, tables)
+	if stored_user is None:
+		raise AuthInputError("User not found.")
+	valid_password, _ = _verify_password(stored_user.password_hash, current_password)
+	if not valid_password:
+		raise AuthInputError("Current password is incorrect.")
+	_validate_password(new_password, stored_user.username)
+	_update_password_hash(stored_user.user_id, _hash_password(new_password), tables)
+
+
+def set_fast_track_user_password(
+	user_id: str,
+	new_password: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> None:
+	tables.validate()
+	stored_user = _load_stored_user_by_id(user_id, tables)
+	if stored_user is None:
+		raise AuthInputError("User not found.")
+	if not fast_track_password_needs_set(user_id, tables):
+		raise AuthInputError("This account already has a password set.")
+	_validate_password(new_password, stored_user.username)
+	password_hash = _hash_password(new_password)
+
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {}
+					SET password_hash = %s
+					WHERE user_id = %s
+					"""
+				).format(sql.Identifier(tables.users)),
+				(password_hash, user_id),
+			)
+			if row.rowcount != 1:
+				raise AuthInputError("User not found.")
+			updated = conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {}
+					SET password_set_at = now()
+					WHERE user_id = %s
+					AND password_set_at IS NULL
+					RETURNING user_id
+					"""
+				).format(sql.Identifier(tables.fast_track_users)),
+				(user_id,),
+			).fetchone()
+			if updated is None:
+				raise AuthInputError("This account already has a password set.")
 
 
 def current_user() -> User | None:
@@ -284,6 +457,41 @@ def register_auth_routes(
 
 		return render_template("signup.html", error=error, next_path=next_path)
 
+	@app.route("/fast-track", methods=["GET", "POST"])
+	def fast_track():
+		if not current_app.config.get("CARIS_FAST_TRACK_ENABLED", True):
+			return abort(404)
+		error: str | None = None
+		if request.method == "GET" and current_user() is not None:
+			return redirect(url_for("home"), code=303)
+		if request.method == "POST":
+			first_name, last_name = _request_profile_names()
+			try:
+				user = create_fast_track_user(first_name, last_name, tables)
+			except AuthError as exc:
+				error = str(exc)
+			else:
+				session.clear()
+				session.permanent = True
+				session["user_id"] = user.user_id
+				session["role"] = user.role
+				if request.is_json:
+					return (
+						jsonify(
+							{
+								"user_id": user.user_id,
+								"username": user.username,
+								"role": user.role,
+							}
+						),
+						201,
+					)
+				return redirect(url_for("home"), code=303)
+			if request.is_json:
+				return jsonify({"error": error}), 400
+
+		return render_template("fast_track.html", error=error)
+
 	@app.post("/logout")
 	def logout():
 		session.clear()
@@ -406,6 +614,20 @@ def _request_confirm_password() -> str:
 	return confirm_password if isinstance(confirm_password, str) else ""
 
 
+def _request_profile_names() -> tuple[str, str]:
+	if request.is_json:
+		data = request.get_json(silent=True) or {}
+		first_name = data.get("first_name", "")
+		last_name = data.get("last_name", "")
+	else:
+		first_name = request.form.get("first_name", "")
+		last_name = request.form.get("last_name", "")
+	return (
+		first_name if isinstance(first_name, str) else "",
+		last_name if isinstance(last_name, str) else "",
+	)
+
+
 def _load_stored_user_by_username(
 	username: str,
 	tables: ObservabilityTableNames,
@@ -421,6 +643,35 @@ def _load_stored_user_by_username(
 					"""
 				).format(sql.Identifier(tables.users)),
 				(username,),
+			).fetchone()
+	if row is None:
+		return None
+	role = _validate_role(row[3])
+	return _StoredUser(
+		user_id=row[0],
+		username=row[1],
+		password_hash=row[2],
+		role=role,
+	)
+
+
+def _load_stored_user_by_id(
+	user_id: str,
+	tables: ObservabilityTableNames,
+) -> _StoredUser | None:
+	if not _is_hex_id(user_id):
+		return None
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT user_id, username, password_hash, role
+					FROM {}
+					WHERE user_id = %s
+					"""
+				).format(sql.Identifier(tables.users)),
+				(user_id,),
 			).fetchone()
 	if row is None:
 		return None
@@ -473,6 +724,24 @@ def _validate_password(password: str, username: str) -> None:
 		raise AuthInputError("Password must not be all whitespace.")
 	if username.casefold() in password.casefold():
 		raise AuthInputError("Password must not contain the username.")
+
+
+def _validate_profile_name(value: str, field_name: str) -> str:
+	if not isinstance(value, str):
+		raise AuthInputError(f"{field_name} must be a string.")
+	clean_value = " ".join(value.strip().split())
+	if not clean_value:
+		raise AuthInputError(f"{field_name} is required.")
+	if len(clean_value) > 100:
+		raise AuthInputError(f"{field_name} must be 100 characters or fewer.")
+	return clean_value
+
+
+def _generate_fast_track_username() -> str:
+	return "".join(
+		secrets.choice(_FAST_TRACK_USERNAME_ALPHABET)
+		for _ in range(_FAST_TRACK_USERNAME_LENGTH)
+	)
 
 
 def _hash_password(password: str) -> str:

@@ -53,6 +53,9 @@
 			border-radius: 8px;
 			padding: 18px;
 		}
+		.panel + .panel {
+			margin-top: 18px;
+		}
 		.detail-row {
 			display: grid;
 			gap: 8px;
@@ -66,6 +69,42 @@
 			color: var(--muted);
 			font-weight: 700;
 		}
+		.account-form {
+			display: grid;
+			gap: 16px;
+		}
+		.account-form h2 {
+			font-size: 1.1rem;
+			letter-spacing: 0;
+			margin: 0;
+		}
+		md-outlined-text-field {
+			width: 100%;
+			--md-outlined-text-field-container-shape: 8px;
+			--md-outlined-text-field-input-text-font: "Inter";
+			--md-outlined-text-field-label-text-font: "Inter";
+		}
+		md-filled-button {
+			--md-filled-button-container-shape: 8px;
+			--md-filled-button-label-text-font: "Inter";
+			--md-filled-button-label-text-weight: 700;
+			width: max-content;
+		}
+		.notice {
+			border-radius: 8px;
+			margin: 0 0 18px;
+			padding: 10px 12px;
+		}
+		.notice-error {
+			background: #fff1ef;
+			border: 1px solid #ffcdc7;
+			color: #b3261e;
+		}
+		.notice-success {
+			background: #edf8f1;
+			border: 1px solid #bfe8ce;
+			color: #176b35;
+		}
 		@media (max-width: 560px) {
 			.detail-row {
 				grid-template-columns: 1fr;
@@ -77,7 +116,19 @@
 	{% include "_navbar.html" %}
 	<main class="shell">
 		<h1>Account</h1>
+		{% if error %}
+			<p class="notice notice-error">{{ error }}</p>
+		{% endif %}
+		{% if success %}
+			<p class="notice notice-success">{{ success }}</p>
+		{% endif %}
 		<section class="panel" aria-label="Account details">
+			{% if profile %}
+				<div class="detail-row">
+					<div class="detail-label">Name</div>
+					<div>{{ profile.first_name }} {{ profile.last_name }}</div>
+				</div>
+			{% endif %}
 			<div class="detail-row">
 				<div class="detail-label">Username</div>
 				<div>{{ user.username if user else "Local user" }}</div>
@@ -87,6 +138,40 @@
 				<div>{{ user.role if user else "local" }}</div>
 			</div>
 		</section>
+		{% if user %}
+			<section class="panel" aria-label="{{ 'Set password' if password_needs_set else 'Change password' }}">
+				<form class="account-form" method="post" action="{{ url_for('account') }}">
+					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+					<h2>{{ "Set password" if password_needs_set else "Change password" }}</h2>
+					{% if not password_needs_set %}
+						<md-outlined-text-field id="current_password" name="current_password" label="Current password" type="password" autocomplete="current-password" required></md-outlined-text-field>
+					{% endif %}
+					<md-outlined-text-field id="new_password" name="new_password" label="New password" type="password" autocomplete="new-password" required></md-outlined-text-field>
+					<md-outlined-text-field id="confirm_password" name="confirm_password" label="Confirm new password" type="password" autocomplete="new-password" required></md-outlined-text-field>
+					<md-filled-button type="submit">{{ "Set password" if password_needs_set else "Change password" }}</md-filled-button>
+				</form>
+			</section>
+		{% endif %}
 	</main>
+	<script>
+		const accountForm = document.querySelector(".account-form");
+
+		function eventCameFromPasswordField(event) {
+			return event.composedPath().some((target) => (
+				target?.tagName?.toLowerCase() === "md-outlined-text-field"
+			));
+		}
+
+		accountForm?.addEventListener("keydown", (event) => {
+			if (event.key !== "Enter" || event.isComposing) {
+				return;
+			}
+			if (!eventCameFromPasswordField(event)) {
+				return;
+			}
+			event.preventDefault();
+			accountForm.requestSubmit();
+		}, true);
+	</script>
 </body>
 </html>

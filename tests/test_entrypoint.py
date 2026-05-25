@@ -1,16 +1,19 @@
 import logging
 import string
+from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
 import backend.entrypoint as entrypoint
-from config import MAX_REQUEST_BODY_BYTES, MAX_REQUEST_HEADER_BYTES
+from config import MAX_REQUEST_BODY_BYTES, MAX_REQUEST_HEADER_BYTES, SESSION_REFRESH_DAYS
 from backend.entrypoint import (
 	EntrypointConfigError,
 	RagIngestionResult,
 	ServerSettings,
 	configure_logging,
 	create_app,
+	load_or_create_secret_key,
 	load_server_settings,
 	main,
 )
@@ -61,6 +64,9 @@ def test_create_app_sets_no_cache_headers() -> None:
 		"camera=(), microphone=(), geolocation=()"
 	)
 	assert app.config["MAX_CONTENT_LENGTH"] == MAX_REQUEST_BODY_BYTES
+	assert app.config["PERMANENT_SESSION_LIFETIME"] == timedelta(
+		days=SESSION_REFRESH_DAYS
+	)
 	assert app.config["SESSION_COOKIE_HTTPONLY"] is True
 	assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
 
@@ -100,14 +106,31 @@ def test_rag_status_renders_html_for_browser_accept_header() -> None:
 	assert b"not_initialized" in response.data
 
 
-def test_create_app_sets_random_hex_secret_key() -> None:
-	first_app = create_app()
-	second_app = create_app()
+def test_create_app_reuses_secret_key_file() -> None:
+	secret_key_path = _secret_key_test_path("reuse")
+	first_app = create_app(secret_key_path=secret_key_path)
+	second_app = create_app(secret_key_path=secret_key_path)
 
 	assert isinstance(first_app.secret_key, str)
 	assert len(first_app.secret_key) == 64
 	assert set(first_app.secret_key) <= set(string.hexdigits)
-	assert first_app.secret_key != second_app.secret_key
+	assert first_app.secret_key == second_app.secret_key
+	assert secret_key_path.read_text(encoding="utf-8").strip() == first_app.secret_key
+
+
+def test_load_or_create_secret_key_uses_existing_value() -> None:
+	secret_key_path = _secret_key_test_path("existing")
+	secret_key_path.write_text("existing-secret\n", encoding="utf-8")
+
+	assert load_or_create_secret_key(secret_key_path) == "existing-secret"
+
+
+def test_create_app_reads_fast_track_enabled_env(monkeypatch) -> None:
+	monkeypatch.setenv("CARIS_FAST_TRACK_ENABLED", "false")
+
+	app = create_app(secret_key_path=_secret_key_test_path("fast_track_env"))
+
+	assert app.config["CARIS_FAST_TRACK_ENABLED"] is False
 
 
 def test_load_server_settings_reads_host_port_env_but_uses_default_threads(monkeypatch) -> None:
@@ -231,3 +254,12 @@ def test_main_runs_rag_sanity_check_before_waitress(monkeypatch) -> None:
 			},
 		),
 	]
+
+
+def _secret_key_test_path(name: str) -> Path:
+	base = Path(".test_tmp") / "entrypoint" / name
+	base.mkdir(parents=True, exist_ok=True)
+	path = base / ".secret_key"
+	if path.exists():
+		path.unlink()
+	return path

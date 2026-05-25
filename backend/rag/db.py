@@ -65,6 +65,8 @@ DEFAULT_RAG_TABLES = RagTableNames()
 @dataclass(frozen=True)
 class ObservabilityTableNames:
 	users: str = "users"
+	user_profiles: str = "user_profiles"
+	fast_track_users: str = "fast_track_users"
 	chat_turn_observations: str = "chat_turn_observations"
 	chat_tool_call_observations: str = "chat_tool_call_observations"
 	chat_rag_retrieval_observations: str = "chat_rag_retrieval_observations"
@@ -79,6 +81,8 @@ class ObservabilityTableNames:
 	def validate(self) -> None:
 		for table_name in (
 			self.users,
+			self.user_profiles,
+			self.fast_track_users,
 			self.chat_turn_observations,
 			self.chat_tool_call_observations,
 			self.chat_rag_retrieval_observations,
@@ -208,6 +212,8 @@ def initialize_observability_schema(
 			conn.execute(_create_users_table_sql(tables))
 			for migration_sql in _migrate_users_table_sql(tables):
 				conn.execute(migration_sql)
+			conn.execute(_create_user_profiles_table_sql(tables))
+			conn.execute(_create_fast_track_users_table_sql(tables))
 			conn.execute(_create_chat_turn_observations_table_sql(tables))
 			conn.execute(_create_chat_tool_call_observations_table_sql(tables))
 			conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
@@ -429,6 +435,8 @@ def drop_observability_schema(
 				tables.chat_rag_retrieval_observations,
 				tables.chat_tool_call_observations,
 				tables.chat_turn_observations,
+				tables.fast_track_users,
+				tables.user_profiles,
 				tables.users,
 			):
 				conn.execute(
@@ -464,6 +472,8 @@ def observability_schema_exists(
 	tables.validate()
 	table_names = (
 		tables.users,
+		tables.user_profiles,
+		tables.fast_track_users,
 		tables.chat_turn_observations,
 		tables.chat_tool_call_observations,
 		tables.chat_rag_retrieval_observations,
@@ -686,6 +696,43 @@ def _migrate_users_table_sql(
 			sql.Literal(tables.users),
 			sql.Literal(constraint_name),
 		),
+	)
+
+
+def _create_user_profiles_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			user_id char(64) PRIMARY KEY REFERENCES {}(user_id) ON DELETE CASCADE,
+			first_name text NOT NULL CHECK (length(btrim(first_name)) > 0),
+			last_name text NOT NULL CHECK (length(btrim(last_name)) > 0),
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now()
+		)
+		"""
+	).format(
+		sql.Identifier(tables.user_profiles),
+		sql.Identifier(tables.users),
+	)
+
+
+def _create_fast_track_users_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			user_id char(64) PRIMARY KEY REFERENCES {}(user_id) ON DELETE CASCADE,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			password_set_at timestamptz,
+			CHECK (password_set_at IS NULL OR password_set_at >= created_at)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.fast_track_users),
+		sql.Identifier(tables.users),
 	)
 
 
@@ -1275,6 +1322,20 @@ def _create_observability_index_sql(
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (role)").format(
 			sql.Identifier(f"{tables.users}_role_idx"),
 			sql.Identifier(tables.users),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (last_name, first_name)").format(
+			sql.Identifier(f"{tables.user_profiles}_name_idx"),
+			sql.Identifier(tables.user_profiles),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
+			sql.Identifier(f"{tables.fast_track_users}_created_at_idx"),
+			sql.Identifier(tables.fast_track_users),
+		),
+		sql.SQL(
+			"CREATE INDEX IF NOT EXISTS {} ON {} (user_id) WHERE password_set_at IS NULL"
+		).format(
+			sql.Identifier(f"{tables.fast_track_users}_pending_password_idx"),
+			sql.Identifier(tables.fast_track_users),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id)").format(
 			sql.Identifier(f"{tables.chat_turn_observations}_user_id_idx"),

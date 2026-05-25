@@ -18,7 +18,17 @@ from flask import Flask, jsonify, redirect, render_template, request, url_for
 from psycopg import sql
 from waitress import serve
 
-from backend.auth import current_user, current_user_id, login_required, register_auth_routes
+from backend.auth import (
+	AuthInputError,
+	change_user_password,
+	current_user,
+	current_user_id,
+	fast_track_password_needs_set,
+	get_user_profile,
+	login_required,
+	register_auth_routes,
+	set_fast_track_user_password,
+)
 from backend.observability import write_chat_turn_observation
 from backend.rag import (
 	DEFAULT_RAG_DOCS_DIR,
@@ -43,6 +53,8 @@ from backend.simple_chat import (
 )
 from config import (
 	EMBEDDING_MODEL_SLUG,
+	FAST_TRACK_ENABLED_DEFAULT,
+	FAST_TRACK_ENABLED_ENV,
 	MAX_REQUEST_BODY_BYTES,
 	MAX_REQUEST_HEADER_BYTES,
 	SESSION_REFRESH_DAYS,
@@ -53,6 +65,7 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
 DEFAULT_WAITRESS_THREADS = 32
 DEFAULT_LOG_LEVEL = "INFO"
+SECRET_KEY_FILENAME = ".secret_key"
 MAX_CONSOLE_LOG_CHARS = 200
 WAITRESS_QUEUE_DEPTH_LOG_SUPPRESS_MAX = 10
 WAITRESS_QUEUE_DEPTH_LOG_PREFIX = "Task queue depth is "
@@ -211,10 +224,27 @@ def load_server_settings() -> ServerSettings:
 	)
 
 
+def load_or_create_secret_key(secret_key_path: str | Path) -> str:
+	path = Path(secret_key_path)
+	try:
+		secret_key = path.read_text(encoding="utf-8").strip()
+	except FileNotFoundError:
+		secret_key = ""
+	if secret_key:
+		return secret_key
+
+	path.parent.mkdir(parents=True, exist_ok=True)
+	secret_key = secrets.token_hex(32)
+	path.write_text(f"{secret_key}\n", encoding="utf-8")
+	return secret_key
+
+
 def create_app(
 	rag_ingestion_result: RagIngestionResult | None = None,
 	simple_chat_service: SimpleChatService | None = None,
 	auth_enabled: bool = True,
+	fast_track_enabled: bool | None = None,
+	secret_key_path: str | Path | None = None,
 	observability_tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 	rag_tables: RagTableNames = DEFAULT_RAG_TABLES,
 ) -> Flask:
@@ -224,7 +254,9 @@ def create_app(
 		template_folder=str(repo_root / "templates"),
 		static_folder=str(repo_root / "static"),
 	)
-	app.secret_key = secrets.token_hex(32)
+	app.secret_key = load_or_create_secret_key(
+		secret_key_path or repo_root / SECRET_KEY_FILENAME
+	)
 	app.config.update(
 		MAX_CONTENT_LENGTH=MAX_REQUEST_BODY_BYTES,
 		PERMANENT_SESSION_LIFETIME=timedelta(days=SESSION_REFRESH_DAYS),
@@ -234,6 +266,11 @@ def create_app(
 	)
 	app.config["RAG_INGESTION_RESULT"] = rag_ingestion_result
 	app.config["CARIS_AUTH_ENABLED"] = auth_enabled
+	app.config["CARIS_FAST_TRACK_ENABLED"] = (
+		_read_bool_env(FAST_TRACK_ENABLED_ENV, FAST_TRACK_ENABLED_DEFAULT)
+		if fast_track_enabled is None
+		else fast_track_enabled
+	)
 	app.config["CARIS_OBSERVABILITY_TABLES"] = observability_tables
 	app.config["RAG_TABLES"] = rag_tables
 	app.config["SIMPLE_CHAT_SERVICE"] = simple_chat_service or SimpleChatService(
@@ -250,6 +287,7 @@ def create_app(
 		return {
 			"user": current_user(),
 			"auth_enabled": app.config["CARIS_AUTH_ENABLED"],
+			"fast_track_enabled": app.config["CARIS_FAST_TRACK_ENABLED"],
 		}
 
 	@app.after_request
@@ -287,10 +325,76 @@ def create_app(
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)
 
-	@app.get("/account")
+	@app.route("/account", methods=["GET", "POST"])
 	@login_required
 	def account():
-		return render_template("account.html")
+		user = current_user()
+		profile = get_user_profile(user.user_id, observability_tables) if user else None
+		password_needs_set = (
+			fast_track_password_needs_set(user.user_id, observability_tables)
+			if user
+			else False
+		)
+		error: str | None = None
+		success: str | None = None
+
+		if request.method == "POST":
+			if user is None:
+				error = "Authentication is required."
+			else:
+				form_data = request.get_json(silent=True) if request.is_json else request.form
+				form_data = form_data or {}
+				if not hasattr(form_data, "get"):
+					form_data = {}
+				new_password = form_data.get("new_password", "")
+				confirm_password = form_data.get("confirm_password", "")
+				if not isinstance(new_password, str):
+					new_password = ""
+				if not isinstance(confirm_password, str):
+					confirm_password = ""
+				if new_password != confirm_password:
+					error = "Passwords do not match."
+				else:
+					try:
+						if password_needs_set:
+							set_fast_track_user_password(
+								user.user_id,
+								new_password,
+								observability_tables,
+							)
+							success = "Password set."
+						else:
+							current_password = form_data.get("current_password", "")
+							change_user_password(
+								user.user_id,
+								current_password if isinstance(current_password, str) else "",
+								new_password,
+								observability_tables,
+							)
+							success = "Password changed."
+					except AuthInputError as exc:
+						error = str(exc)
+				password_needs_set = fast_track_password_needs_set(
+					user.user_id,
+					observability_tables,
+				)
+			if request.is_json:
+				if error is not None:
+					return jsonify({"error": error}), 400
+				return jsonify(
+					{
+						"status": "ok",
+						"password_needs_set": password_needs_set,
+					}
+				)
+
+		return render_template(
+			"account.html",
+			profile=profile,
+			password_needs_set=password_needs_set,
+			error=error,
+			success=success,
+		)
 
 	@app.get("/rag/status")
 	def rag_status():
@@ -437,6 +541,18 @@ def _read_int_env(env_var: str, default: int) -> int:
 	if value < 1:
 		raise EntrypointConfigError(f"{env_var} must be at least 1")
 	return value
+
+
+def _read_bool_env(env_var: str, default: bool) -> bool:
+	raw_value = os.environ.get(env_var)
+	if raw_value is None or not raw_value.strip():
+		return default
+	normalized = raw_value.strip().lower()
+	if normalized in {"1", "true", "yes", "on"}:
+		return True
+	if normalized in {"0", "false", "no", "off"}:
+		return False
+	raise EntrypointConfigError(f"{env_var} must be true or false")
 
 
 def _load_expected_rag_documents(

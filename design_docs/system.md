@@ -20,6 +20,8 @@ Backend code intentionally avoids caches; see `policies/cache.md`.
 
 All generative LLM calls funnel through `backend/llm.py`; see `policies/llm.md`.
 
+User accounts and session behavior are described in `design_docs/users.md`.
+
 CARIS' backend is written in Flask. Flask was chosen because:
 
 - It is a very commonly used framework

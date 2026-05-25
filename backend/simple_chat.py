@@ -338,7 +338,7 @@ SYSTEM_PROMPT = _SYSTEM_PROMPT_TEMPLATE.replace(
 
 MAX_SIMPLE_CHAT_TOOL_ITERATIONS = 64
 MAX_BATCH_TOOL_CALLS_PER_MESSAGE = 32
-MAX_BATCH_TOOL_WORKERS = 4
+MAX_BATCH_TOOL_WORKERS = 16
 MAX_LOG_PREVIEW_CHARS = 500
 FALLBACK_LABEL_CHARS = 16
 _TOOL_CALL_TYPES: tuple[str, ...] = (
@@ -1831,19 +1831,19 @@ class SimpleChatService:
 
 def _progress_message_for_tool(tool_type: str) -> str:
 	if tool_type == "rag_query":
-		return "Connecting to the RAG database..."
+		return "Checking my sources..."
 	if tool_type == "rag_neighbor":
-		return "Loading nearby source context..."
+		return "Reading more relevant sources..."
 	if tool_type == "see_page_containing_chunk":
-		return "Rendering the cited source page..."
+		return "Visually inspecting my sources..."
 	if tool_type == "image_ids_from_page_by_chunk":
-		return "Checking the source page for images..."
+		return "Pulling out images from my sources..."
 	if tool_type == "view_image_by_id":
-		return "Opening the source image..."
+		return "Viewing images in my sources..."
 	if tool_type == "response_to_user":
-		return "Preparing the response..."
+		return "Responding..."
 	if tool_type == "batch":
-		return "Running source checks..."
+		return "Checking my sources..."
 	return "Working on the request..."
 
 
@@ -1854,12 +1854,12 @@ def _progress_message_for_batch(calls: Sequence[Mapping[str, Any]]) -> str:
 		if isinstance(call.get("type"), str)
 	}
 	if "rag_query" in tool_types:
-		return "Connecting to the RAG database..."
+		return "Checking my sources..."
 	if "see_page_containing_chunk" in tool_types:
-		return "Rendering source pages..."
+		return "Visually inspecting my sources..."
 	if "view_image_by_id" in tool_types:
-		return "Opening source images..."
-	return "Running source checks..."
+		return "Viewing images in my sources..."
+	return "Checking my sources..."
 
 
 def generate_simple_chat_llm_response(

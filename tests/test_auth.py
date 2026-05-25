@@ -11,7 +11,9 @@ from backend.auth import (
 	create_user,
 	fast_track_password_needs_set,
 	get_user_profile,
+	has_user_data_consent,
 	load_user,
+	record_user_data_consent,
 	set_fast_track_user_password,
 )
 from backend.entrypoint import create_app
@@ -26,6 +28,8 @@ from backend.rag import (
 	initialize_observability_schema,
 )
 from backend.simple_chat import SimpleChatService
+from config import USER_DATA_CONSENT_TEXT, USER_DATA_CONSENT_VERSION
+from version import CARIS_VERSION
 
 
 TEST_TABLES = RagTableNames(
@@ -38,6 +42,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_auth_users",
 	user_profiles="test_auth_user_profiles",
 	fast_track_users="test_auth_fast_track_users",
+	user_data_consents="test_auth_user_data_consents",
 	chat_turn_observations="test_auth_chat_turn_observations",
 	chat_tool_call_observations="test_auth_chat_tool_call_observations",
 	chat_rag_retrieval_observations="test_auth_chat_rag_retrieval_observations",
@@ -89,6 +94,11 @@ def test_create_and_authenticate_user_live_tables() -> None:
 		) == user
 		assert authenticate_user("patient", "wrong", TEST_OBSERVABILITY_TABLES) is None
 		assert load_user(user.user_id, TEST_OBSERVABILITY_TABLES) == user
+		assert not has_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+
+		assert has_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
 
 		with connect_rag() as conn:
 			with conn.transaction():
@@ -98,10 +108,27 @@ def test_create_and_authenticate_user_live_tables() -> None:
 					),
 					(user.user_id,),
 				).fetchone()
+				consent_row = conn.execute(
+					sql.SQL(
+						"""
+						SELECT agreement_version, agreement_text, caris_version
+						FROM {}
+						WHERE user_id = %s
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_data_consents)
+					),
+					(user.user_id,),
+				).fetchone()
 
 		assert row is not None
 		assert row[0].startswith("$argon2")
 		assert row[0] != "correct horse battery staple"
+		assert consent_row == (
+			USER_DATA_CONSENT_VERSION,
+			USER_DATA_CONSENT_TEXT,
+			CARIS_VERSION,
+		)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
@@ -246,6 +273,8 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 					"password": "correct horse battery staple",
 				},
 			)
+			blocked_home_response = client.get("/home")
+			agree_response = client.post("/agree", json={"agree": True})
 			home_response = client.get("/home")
 			chat_response = client.post(
 				"/simple_chat/test-chat",
@@ -287,6 +316,11 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert unauthenticated.headers["Location"].startswith("/login?next=")
 		assert login_response.status_code == 200
 		assert login_response.get_json()["user_id"] == user.user_id
+		assert login_response.get_json()["agreement_required"] is True
+		assert blocked_home_response.status_code == 303
+		assert blocked_home_response.headers["Location"].startswith("/agree?next=")
+		assert agree_response.status_code == 200
+		assert agree_response.get_json()["agreement_required"] is False
 		assert home_response.status_code == 303
 		assert home_response.headers["Location"] == "/admin"
 		assert chat_response.status_code == 202
@@ -407,6 +441,16 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 					"csrf_token": csrf_token,
 				},
 			)
+			agree_page = client.get(fast_track_response.headers["Location"])
+			agree_csrf_token = _extract_csrf_token(agree_page.data)
+			agree_submit_response = client.post(
+				"/agree",
+				data={
+					"agree": "yes",
+					"csrf_token": agree_csrf_token,
+					"next": "/home",
+				},
+			)
 			account_page = client.get("/account")
 			account_csrf_token = _extract_csrf_token(account_page.data)
 			set_password_response = client.post(
@@ -444,7 +488,12 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 		assert fast_track_page.status_code == 200
 		assert b"Fast track" in fast_track_page.data
 		assert fast_track_response.status_code == 303
-		assert fast_track_response.headers["Location"] == "/home"
+		assert fast_track_response.headers["Location"].startswith("/agree?next=")
+		assert agree_page.status_code == 200
+		assert b"Your typed input will be stored" in agree_page.data
+		assert b"md-checkbox" in agree_page.data
+		assert agree_submit_response.status_code == 303
+		assert agree_submit_response.headers["Location"] == "/home"
 		assert account_page.status_code == 200
 		assert b"Set password" in account_page.data
 		assert b"Current password" not in account_page.data
@@ -487,6 +536,7 @@ def test_account_change_password_requires_current_password() -> None:
 			"user",
 			TEST_OBSERVABILITY_TABLES,
 		)
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
 		app = create_app(
 			auth_enabled=True,
 			observability_tables=TEST_OBSERVABILITY_TABLES,
@@ -563,6 +613,9 @@ def test_signup_creates_user_role_and_logs_in() -> None:
 					"csrf_token": csrf_token,
 				},
 			)
+			blocked_home_response = client.get("/home")
+			bad_agree_response = client.post("/agree", json={"agree": False})
+			agree_response = client.post("/agree", json={"agree": True})
 			index_response = client.get("/")
 			home_response = client.get("/home")
 
@@ -572,9 +625,13 @@ def test_signup_creates_user_role_and_logs_in() -> None:
 			TEST_OBSERVABILITY_TABLES,
 		)
 		assert signup_response.status_code == 303
-		assert signup_response.headers["Location"] == "/home"
+		assert signup_response.headers["Location"].startswith("/agree?next=")
 		assert user is not None
 		assert user.role == "user"
+		assert blocked_home_response.status_code == 303
+		assert blocked_home_response.headers["Location"].startswith("/agree?next=")
+		assert bad_agree_response.status_code == 400
+		assert agree_response.status_code == 200
 		assert index_response.status_code == 303
 		assert index_response.headers["Location"] == "/home"
 		assert home_response.status_code == 200

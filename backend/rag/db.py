@@ -67,6 +67,7 @@ class ObservabilityTableNames:
 	users: str = "users"
 	user_profiles: str = "user_profiles"
 	fast_track_users: str = "fast_track_users"
+	user_data_consents: str = "user_data_consents"
 	chat_turn_observations: str = "chat_turn_observations"
 	chat_tool_call_observations: str = "chat_tool_call_observations"
 	chat_rag_retrieval_observations: str = "chat_rag_retrieval_observations"
@@ -83,6 +84,7 @@ class ObservabilityTableNames:
 			self.users,
 			self.user_profiles,
 			self.fast_track_users,
+			self.user_data_consents,
 			self.chat_turn_observations,
 			self.chat_tool_call_observations,
 			self.chat_rag_retrieval_observations,
@@ -212,6 +214,7 @@ def initialize_observability_schema(
 			conn.execute(_create_users_table_sql(tables))
 			for migration_sql in _migrate_users_table_sql(tables):
 				conn.execute(migration_sql)
+			conn.execute(_create_user_data_consents_table_sql(tables))
 			conn.execute(_create_user_profiles_table_sql(tables))
 			conn.execute(_create_fast_track_users_table_sql(tables))
 			conn.execute(_create_chat_turn_observations_table_sql(tables))
@@ -435,6 +438,7 @@ def drop_observability_schema(
 				tables.chat_rag_retrieval_observations,
 				tables.chat_tool_call_observations,
 				tables.chat_turn_observations,
+				tables.user_data_consents,
 				tables.fast_track_users,
 				tables.user_profiles,
 				tables.users,
@@ -474,6 +478,7 @@ def observability_schema_exists(
 		tables.users,
 		tables.user_profiles,
 		tables.fast_track_users,
+		tables.user_data_consents,
 		tables.chat_turn_observations,
 		tables.chat_tool_call_observations,
 		tables.chat_rag_retrieval_observations,
@@ -696,6 +701,27 @@ def _migrate_users_table_sql(
 			sql.Literal(tables.users),
 			sql.Literal(constraint_name),
 		),
+	)
+
+
+def _create_user_data_consents_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			user_id char(64) PRIMARY KEY REFERENCES {}(user_id) ON DELETE CASCADE,
+			agreed_at timestamptz NOT NULL DEFAULT now(),
+			agreement_version text NOT NULL CHECK (
+				length(btrim(agreement_version)) > 0
+			),
+			agreement_text text NOT NULL CHECK (length(btrim(agreement_text)) > 0),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.user_data_consents),
+		sql.Identifier(tables.users),
 	)
 
 
@@ -1326,6 +1352,10 @@ def _create_observability_index_sql(
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (last_name, first_name)").format(
 			sql.Identifier(f"{tables.user_profiles}_name_idx"),
 			sql.Identifier(tables.user_profiles),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (agreement_version, agreed_at DESC)").format(
+			sql.Identifier(f"{tables.user_data_consents}_version_agreed_at_idx"),
+			sql.Identifier(tables.user_data_consents),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
 			sql.Identifier(f"{tables.fast_track_users}_created_at_idx"),

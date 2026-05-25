@@ -201,7 +201,12 @@ Use `rag_logs` for persistent RAG operational events, usage metrics, diagnostics
 
 Every `rag_logs.details` payload includes `caris_version` from `version.py` so future debugging can tie operational records back to the code that produced them.
 
-User-specific inputs must be logged as `sha3_256` hashes by default. Plaintext user input logging is controlled by an explicit runtime toggle. Content from `rag_docs/` and derivatives of those configured documents may be logged in plaintext because it is not user-specific.
+User-specific inputs are always logged with `sha3_256` hashes. Plaintext user
+input logging is controlled by the explicit
+`CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT` runtime toggle and is currently enabled in
+conjunction with the `/agree` data-use agreement gate. Content from `rag_docs/`
+and derivatives of those configured documents may be logged in plaintext because
+it is not user-specific.
 
 ### Connection Setup
 

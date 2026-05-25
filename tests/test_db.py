@@ -28,6 +28,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_users",
 	user_profiles="test_user_profiles",
 	fast_track_users="test_fast_track_users",
+	user_data_consents="test_user_data_consents",
 	chat_turn_observations="test_chat_turn_observations",
 	chat_tool_call_observations="test_chat_tool_call_observations",
 	chat_rag_retrieval_observations="test_chat_rag_retrieval_observations",
@@ -88,6 +89,7 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 			f"{TEST_OBSERVABILITY_TABLES.users}_username_lower_idx",
 			f"{TEST_OBSERVABILITY_TABLES.users}_role_idx",
 			f"{TEST_OBSERVABILITY_TABLES.user_profiles}_name_idx",
+			f"{TEST_OBSERVABILITY_TABLES.user_data_consents}_version_agreed_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.fast_track_users}_created_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.fast_track_users}_pending_password_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_observations}_user_id_idx",
@@ -175,6 +177,27 @@ def test_observability_schema_preserves_turn_when_user_deleted() -> None:
 					sql.SQL(
 						"""
 						INSERT INTO {} (
+							user_id,
+							agreement_version,
+							agreement_text,
+							caris_version
+						)
+						VALUES (%s, %s, %s, %s)
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_data_consents)
+					),
+					(
+						user_id,
+						"2026-05-25",
+						"User agreed to plaintext input storage.",
+						CARIS_VERSION,
+					),
+				)
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (
 							turn_id,
 							user_id,
 							chat_id_hash,
@@ -227,10 +250,16 @@ def test_observability_schema_preserves_turn_when_user_deleted() -> None:
 						sql.Identifier(TEST_OBSERVABILITY_TABLES.fast_track_users)
 					)
 				).fetchone()
+				consent_count = conn.execute(
+					sql.SQL("SELECT count(*) FROM {}").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_data_consents)
+					)
+				).fetchone()
 
 		assert row == (None,)
 		assert profile_count == (0,)
 		assert fast_track_count == (0,)
+		assert consent_count == (0,)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

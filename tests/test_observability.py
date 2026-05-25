@@ -11,6 +11,7 @@ from backend.llm import LLMStructuredResponse, LLMUsage
 from backend.observability import TurnObservationBuilder, write_chat_turn_observation
 from backend.rag import (
 	ObservabilityTableNames,
+	RAG_LOG_USER_INPUTS_PLAINTEXT_ENV,
 	RagTableNames,
 	RetrievedChunk,
 	RetrievedDocument,
@@ -34,6 +35,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_obs_users",
 	user_profiles="test_obs_user_profiles",
 	fast_track_users="test_obs_fast_track_users",
+	user_data_consents="test_obs_user_data_consents",
 	chat_turn_observations="test_obs_chat_turn_observations",
 	chat_tool_call_observations="test_obs_chat_tool_call_observations",
 	chat_rag_retrieval_observations="test_obs_chat_rag_retrieval_observations",
@@ -97,6 +99,7 @@ def test_turn_evaluation_supports_na_source_agreement_and_confidence_reason() ->
 
 
 def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
+	monkeypatch.setenv(RAG_LOG_USER_INPUTS_PLAINTEXT_ENV, "true")
 	monkeypatch.setattr(
 		simple_chat_module,
 		"try_write_rag_log",
@@ -205,8 +208,8 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 			"finished",
 			1,
 			1,
-			"sha3_256",
-			None,
+			"plaintext",
+			"My incision is red",
 			f"Call your care team about a red incision $cite{{{CHUNK_ID}}}.",
 		)
 		assert rows["tool_call_count"] == 2

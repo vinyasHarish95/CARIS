@@ -68,6 +68,29 @@ flow that asks only for a new password and confirmation. After the user sets a
 password, `password_set_at` is populated and the normal "Change password" flow
 requires the current password.
 
+### user_data_consents
+
+`user_data_consents` records the explicit data-use agreement that unlocks
+authenticated CARIS access. The current agreement covers storing typed input in
+plaintext for downstream debugging and research analysis. Passwords and other
+credentials are still never stored in plaintext, obviously.
+
+```sql
+CREATE TABLE user_data_consents (
+	user_id char(64) PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+	agreed_at timestamptz NOT NULL DEFAULT now(),
+	agreement_version text NOT NULL CHECK (length(btrim(agreement_version)) > 0),
+	agreement_text text NOT NULL CHECK (length(btrim(agreement_text)) > 0),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0)
+);
+```
+
+When an authenticated user has no row for the current agreement version, CARIS
+redirects browser requests to `/agree` and rejects JSON product requests with an
+agreement-required response. `/agree` shows the current text, requires the user
+to check "I agree", and then records the agreement before returning the user to
+their requested page.
+
 ---
 
 ## Fast Track

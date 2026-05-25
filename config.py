@@ -24,3 +24,9 @@ SESSION_REFRESH_DAYS: int = 365
 
 FAST_TRACK_ENABLED_ENV: str = "CARIS_FAST_TRACK_ENABLED"
 FAST_TRACK_ENABLED_DEFAULT: bool = True
+
+USER_DATA_CONSENT_VERSION: str = "2026-05-25"
+USER_DATA_CONSENT_TEXT: str = (
+	"Your typed inputs (e.g. chat messages) will be stored and may be used for downstream research "
+	"purposes. We will not sell your user data nor share it with third parties without your consent."
+)

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Agreement - CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
+	<script type="module">
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
+	</script>
+	<style>
+		:root {
+			color-scheme: light;
+			--bg: #f5f8f7;
+			--surface: #ffffff;
+			--text: #17211f;
+			--muted: #65736f;
+			--border: #d7e2de;
+			--primary: #0b5cad;
+			--error: #b3261e;
+			--md-ref-typeface-brand: "Inter";
+			--md-ref-typeface-plain: "Inter";
+			--md-sys-color-primary: var(--primary);
+			--md-sys-color-on-primary: #ffffff;
+			--md-sys-color-surface: var(--surface);
+			--md-sys-color-on-surface: var(--text);
+			--md-sys-color-on-surface-variant: var(--muted);
+			--md-sys-color-outline: #6f7f7a;
+			--md-sys-color-outline-variant: var(--border);
+			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		* { box-sizing: border-box; }
+		body {
+			background: var(--bg);
+			color: var(--text);
+			margin: 0;
+			min-height: 100vh;
+		}
+		.shell {
+			display: grid;
+			min-height: calc(100vh - 64px);
+			place-items: center;
+			padding: 24px;
+		}
+		main {
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			box-shadow: 0 16px 40px rgb(20 35 60 / 10%);
+			padding: 32px;
+			width: min(100%, 520px);
+		}
+		h1 {
+			font-size: 1.7rem;
+			letter-spacing: 0;
+			margin: 0 0 18px;
+		}
+		.notice {
+			color: var(--text);
+			line-height: 1.55;
+			margin: 0 0 22px;
+		}
+		form {
+			display: grid;
+			gap: 18px;
+		}
+		.check-row {
+			align-items: center;
+			display: flex;
+			gap: 12px;
+			font-weight: 700;
+		}
+		md-checkbox {
+			--md-checkbox-container-shape: 4px;
+		}
+		md-filled-button {
+			--md-filled-button-container-shape: 8px;
+			--md-filled-button-label-text-font: "Inter";
+			--md-filled-button-label-text-weight: 700;
+			justify-self: start;
+		}
+		.error {
+			background: #fff1ef;
+			border: 1px solid #ffcdc7;
+			border-radius: 8px;
+			color: var(--error);
+			margin: 0 0 16px;
+			padding: 10px 12px;
+		}
+	</style>
+</head>
+<body>
+	{% include "_navbar.html" %}
+	<div class="shell">
+		<main>
+			<h1>Agreement</h1>
+			{% if error %}
+				<p class="error">{{ error }}</p>
+			{% endif %}
+			<p class="notice">{{ agreement_text }}</p>
+			<form id="agree-form" method="post" action="{{ url_for('agree') }}">
+				{% if next_path %}
+					<input type="hidden" name="next" value="{{ next_path }}">
+				{% endif %}
+				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+				<label class="check-row">
+					<md-checkbox name="agree" value="yes" required></md-checkbox>
+					<span>I agree</span>
+				</label>
+				<md-filled-button type="submit">Submit</md-filled-button>
+			</form>
+		</main>
+	</div>
+</body>
+</html>

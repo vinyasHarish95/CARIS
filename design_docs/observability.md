@@ -59,7 +59,15 @@ Use 64-character random, unique hex IDs from `secrets.token_hex(32)` for primary
 
 Use `users.user_id` for per-user and across-user aggregation. User deletion should not destroy historical observability rows; user FKs use `ON DELETE SET NULL`.
 
-Hash only direct user input by default. Plaintext direct user input is allowed only behind an explicit runtime toggle. Generated diagnostic/debug fields, including assistant responses, RAG queries, claims, assumptions, open questions, confidence explanations, source-agreement reasons, escalation reasons, and RAG document/chunk-derived content, are stored in plaintext because the admin/medical dashboard must make collected observations actionable.
+Direct typed user input is stored with a SHA3-256 hash and, when
+`CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT=true`, plaintext text. The current
+deployment enables that runtime toggle only together with the `/agree` explicit
+data-use agreement gate. Passwords and credential fields are never stored in
+plaintext. Generated diagnostic/debug fields, including assistant responses, RAG
+queries, claims, assumptions, open questions, confidence explanations,
+source-agreement reasons, escalation reasons, and RAG document/chunk-derived
+content, are stored in plaintext because the admin/medical dashboard must make
+collected observations actionable.
 
 Every persistent table that records generated operational/observability records stores `caris_version` from `version.py`.
 
@@ -86,6 +94,25 @@ CREATE TABLE users (
 
 CREATE UNIQUE INDEX users_username_lower_idx ON users (lower(username));
 CREATE INDEX users_role_idx ON users (role);
+```
+
+## user_data_consents
+
+One row per user who has accepted the current typed-input storage and research
+use agreement. Authenticated product routes are blocked until the current
+agreement version has been accepted.
+
+```sql
+CREATE TABLE user_data_consents (
+	user_id char(64) PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+	agreed_at timestamptz NOT NULL DEFAULT now(),
+	agreement_version text NOT NULL CHECK (length(btrim(agreement_version)) > 0),
+	agreement_text text NOT NULL CHECK (length(btrim(agreement_text)) > 0),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0)
+);
+
+CREATE INDEX user_data_consents_version_agreed_at_idx
+	ON user_data_consents (agreement_version, agreed_at DESC);
 ```
 
 ## chat_turn_observations
@@ -335,6 +362,7 @@ Create indexes for dashboard and review queries over user timelines, status queu
 
 ```sql
 CREATE INDEX chat_turn_observations_user_started_at_idx ON chat_turn_observations (user_id, started_at DESC);
+CREATE INDEX user_data_consents_version_agreed_at_idx ON user_data_consents (agreement_version, agreed_at DESC);
 CREATE INDEX chat_turn_observations_status_started_at_idx ON chat_turn_observations (status, started_at DESC);
 CREATE INDEX chat_turn_observations_llm_cost_idx ON chat_turn_observations ((((NULLIF(details #>> '{llm_usage,total,estimated_cost_usd}', ''))::numeric))) WHERE details ? 'llm_usage';
 CREATE INDEX chat_turn_escalations_review_status_created_at_idx ON chat_turn_escalations (review_status, created_at DESC);

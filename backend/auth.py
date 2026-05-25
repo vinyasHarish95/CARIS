@@ -40,6 +40,8 @@ from backend.rag import (
 	initialize_observability_schema,
 	new_rag_id,
 )
+from config import USER_DATA_CONSENT_TEXT, USER_DATA_CONSENT_VERSION
+from version import CARIS_VERSION
 
 
 UserRole = Literal["user", "admin"]
@@ -51,7 +53,10 @@ _VALID_ROLES: set[str] = {"user", "admin"}
 _USERNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|_(?!_)){1,62}[a-z0-9]$")
 _CSRF_SESSION_KEY = "csrf_token"
 _CSRF_FIELD_NAME = "csrf_token"
+_AGREE_FIELD_NAME = "agree"
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_CONSENT_EXEMPT_ENDPOINTS = {"agree", "logout", "healthz", "static"}
+_AGREEMENT_TRUE_VALUES = {"1", "true", "yes", "on", "agree"}
 _FAST_TRACK_USERNAME_LENGTH = 12
 _FAST_TRACK_USERNAME_ALPHABET = string.ascii_lowercase + string.digits
 _FAST_TRACK_USERNAME_ATTEMPTS = 20
@@ -216,6 +221,73 @@ def load_user(
 		return None
 	role = _validate_role(row[2])
 	return User(user_id=row[0], username=row[1], role=role)
+
+
+def has_user_data_consent(
+	user_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> bool:
+	tables.validate()
+	if not _is_hex_id(user_id):
+		return False
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT 1
+					FROM {}
+					WHERE user_id = %s
+					AND agreement_version = %s
+					"""
+				).format(sql.Identifier(tables.user_data_consents)),
+				(user_id, USER_DATA_CONSENT_VERSION),
+			).fetchone()
+	return row is not None
+
+
+def record_user_data_consent(
+	user_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> None:
+	tables.validate()
+	if not _is_hex_id(user_id):
+		raise AuthInputError("User not found.")
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL("SELECT user_id FROM {} WHERE user_id = %s").format(
+					sql.Identifier(tables.users)
+				),
+				(user_id,),
+			).fetchone()
+			if row is None:
+				raise AuthInputError("User not found.")
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						user_id,
+						agreed_at,
+						agreement_version,
+						agreement_text,
+						caris_version
+					)
+					VALUES (%s, now(), %s, %s, %s)
+					ON CONFLICT (user_id) DO UPDATE
+					SET agreed_at = excluded.agreed_at,
+						agreement_version = excluded.agreement_version,
+						agreement_text = excluded.agreement_text,
+						caris_version = excluded.caris_version
+					"""
+				).format(sql.Identifier(tables.user_data_consents)),
+				(
+					user_id,
+					USER_DATA_CONSENT_VERSION,
+					USER_DATA_CONSENT_TEXT,
+					CARIS_VERSION,
+				),
+			)
 
 
 def get_user_profile(
@@ -389,6 +461,14 @@ def register_auth_routes(
 			and not request.is_json
 		):
 			_validate_csrf_request()
+		loaded_user = current_user()
+		if (
+			current_app.config.get("CARIS_AUTH_ENABLED", True)
+			and loaded_user is not None
+			and not _is_consent_exempt_endpoint(request.endpoint)
+			and not has_user_data_consent(loaded_user.user_id, tables)
+		):
+			return _agreement_required_response()
 
 	@app.route("/login", methods=["GET", "POST"])
 	def login():
@@ -410,8 +490,8 @@ def register_auth_routes(
 				session["user_id"] = user.user_id
 				session["role"] = user.role
 				if request.is_json:
-					return jsonify({"user_id": user.user_id, "username": user.username, "role": user.role})
-				return redirect(next_path or url_for("home"), code=303)
+					return jsonify(_auth_json_payload(user, tables))
+				return redirect(_post_auth_redirect_url(user, next_path, tables), code=303)
 			if request.is_json:
 				return jsonify({"error": error}), 401
 
@@ -442,16 +522,10 @@ def register_auth_routes(
 					session["role"] = user.role
 					if request.is_json:
 						return (
-							jsonify(
-								{
-									"user_id": user.user_id,
-									"username": user.username,
-									"role": user.role,
-								}
-							),
+							jsonify(_auth_json_payload(user, tables)),
 							201,
 						)
-					return redirect(next_path or url_for("home"), code=303)
+					return redirect(_post_auth_redirect_url(user, next_path, tables), code=303)
 			if request.is_json:
 				return jsonify({"error": error}), 400
 
@@ -477,20 +551,48 @@ def register_auth_routes(
 				session["role"] = user.role
 				if request.is_json:
 					return (
-						jsonify(
-							{
-								"user_id": user.user_id,
-								"username": user.username,
-								"role": user.role,
-							}
-						),
+						jsonify(_auth_json_payload(user, tables)),
 						201,
 					)
-				return redirect(url_for("home"), code=303)
+				return redirect(_post_auth_redirect_url(user, None, tables), code=303)
 			if request.is_json:
 				return jsonify({"error": error}), 400
 
 		return render_template("fast_track.html", error=error)
+
+	@app.route("/agree", methods=["GET", "POST"])
+	@login_required
+	def agree():
+		user = current_user()
+		if user is None:
+			if request.is_json:
+				return jsonify({"status": "ok", "agreement_required": False})
+			return redirect(url_for("home"), code=303)
+
+		next_path = _agreement_next_path(request.values.get("next"), user)
+		if has_user_data_consent(user.user_id, tables):
+			if request.is_json:
+				return jsonify({"status": "ok", "agreement_required": False})
+			return redirect(next_path, code=303)
+
+		error: str | None = None
+		if request.method == "POST":
+			if _request_agreement():
+				record_user_data_consent(user.user_id, tables)
+				if request.is_json:
+					return jsonify({"status": "ok", "agreement_required": False})
+				return redirect(next_path, code=303)
+			error = "You must check I agree to continue."
+			if request.is_json:
+				return jsonify({"error": error, "agreement_required": True}), 400
+
+		return render_template(
+			"agree.html",
+			agreement_text=USER_DATA_CONSENT_TEXT,
+			agreement_version=USER_DATA_CONSENT_VERSION,
+			error=error,
+			next_path=next_path,
+		)
 
 	@app.post("/logout")
 	def logout():
@@ -591,6 +693,73 @@ def _unauthenticated_response():
 	return redirect(url_for("login", next=request.full_path), code=303)
 
 
+def _agreement_required_response():
+	if request.is_json:
+		return (
+			jsonify(
+				{
+					"error": "Data use agreement required.",
+					"agreement_required": True,
+					"agree_url": url_for("agree"),
+				}
+			),
+			403,
+		)
+	return redirect(
+		url_for("agree", next=_current_request_path()),
+		code=303,
+	)
+
+
+def _post_auth_redirect_url(
+	user: User,
+	next_path: str | None,
+	tables: ObservabilityTableNames,
+) -> str:
+	target = next_path or _default_post_agreement_path(user)
+	if has_user_data_consent(user.user_id, tables):
+		return target
+	return url_for("agree", next=target)
+
+
+def _auth_json_payload(
+	user: User,
+	tables: ObservabilityTableNames,
+) -> dict[str, str | bool]:
+	agreement_required = not has_user_data_consent(user.user_id, tables)
+	payload: dict[str, str | bool] = {
+		"user_id": user.user_id,
+		"username": user.username,
+		"role": user.role,
+		"agreement_required": agreement_required,
+	}
+	if agreement_required:
+		payload["agree_url"] = url_for("agree")
+	return payload
+
+
+def _agreement_next_path(raw_next: str | None, user: User) -> str:
+	next_path = _safe_next_path(raw_next)
+	if next_path is None or next_path == url_for("agree"):
+		return _default_post_agreement_path(user)
+	if next_path.startswith(f"{url_for('agree')}?"):
+		return _default_post_agreement_path(user)
+	return next_path
+
+
+def _default_post_agreement_path(user: User) -> str:
+	return url_for("admin_dashboard" if user.role == "admin" else "home")
+
+
+def _current_request_path() -> str:
+	path = request.full_path
+	return path[:-1] if path.endswith("?") else path
+
+
+def _is_consent_exempt_endpoint(endpoint: str | None) -> bool:
+	return endpoint in _CONSENT_EXEMPT_ENDPOINTS
+
+
 def _request_credentials() -> tuple[str, str]:
 	if request.is_json:
 		data = request.get_json(silent=True) or {}
@@ -626,6 +795,19 @@ def _request_profile_names() -> tuple[str, str]:
 		first_name if isinstance(first_name, str) else "",
 		last_name if isinstance(last_name, str) else "",
 	)
+
+
+def _request_agreement() -> bool:
+	if request.is_json:
+		data = request.get_json(silent=True) or {}
+		value = data.get(_AGREE_FIELD_NAME) if isinstance(data, dict) else None
+	else:
+		value = request.form.get(_AGREE_FIELD_NAME)
+	if isinstance(value, bool):
+		return value
+	if isinstance(value, str):
+		return value.strip().lower() in _AGREEMENT_TRUE_VALUES
+	return False
 
 
 def _load_stored_user_by_username(

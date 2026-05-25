@@ -59,6 +59,26 @@
 	--md-outlined-button-label-text-weight: 700;
 }
 
+.caris-logout-dialog {
+	--md-dialog-container-shape: 8px;
+	--md-dialog-headline-font: "Inter";
+	--md-dialog-supporting-text-font: "Inter";
+	--md-filled-button-container-shape: 8px;
+	--md-filled-button-label-text-font: "Inter";
+	--md-filled-button-label-text-weight: 700;
+	--md-text-button-container-shape: 8px;
+	--md-text-button-label-text-font: "Inter";
+	--md-text-button-label-text-weight: 700;
+}
+
+md-dialog.caris-logout-dialog:not(:defined) {
+	display: none;
+}
+
+.caris-logout-dialog-content {
+	color: var(--text, var(--caris-text, #17211f));
+}
+
 @media (max-width: 640px) {
 	.caris-navbar {
 		align-items: flex-start;

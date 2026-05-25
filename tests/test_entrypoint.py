@@ -93,6 +93,10 @@ def test_create_app_renders_browser_home_when_auth_disabled() -> None:
 	assert home_response.status_code == 200
 	assert b"New chat" in home_response.data
 	assert b"RAG Status" not in home_response.data
+	assert b"caris-logout-confirm-dialog" in home_response.data
+	assert b"Log out of CARIS?" in home_response.data
+	assert b"data-caris-logout-confirm" in home_response.data
+	assert b"sweetalert" not in home_response.data.lower()
 
 
 def test_rag_status_renders_html_for_browser_accept_header() -> None:
@@ -104,6 +108,7 @@ def test_rag_status_renders_html_for_browser_accept_header() -> None:
 	assert response.status_code == 200
 	assert b"RAG Status" in response.data
 	assert b"not_initialized" in response.data
+	assert b"caris-logout-confirm-dialog" in response.data
 
 
 def test_create_app_reuses_secret_key_file() -> None:

@@ -9,9 +9,9 @@
 				<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin dashboard</md-outlined-button>
 			{% endif %}
 			<md-outlined-button href="{{ url_for('account') }}">Account</md-outlined-button>
-			<form method="post" action="{{ url_for('logout') }}">
+			<form id="caris-logout-form" method="post" action="{{ url_for('logout') }}">
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-				<md-outlined-button type="submit">Logout</md-outlined-button>
+				<md-outlined-button type="submit" aria-haspopup="dialog" aria-controls="caris-logout-confirm-dialog">Logout</md-outlined-button>
 			</form>
 		{% else %}
 			{% if fast_track_enabled %}
@@ -22,3 +22,64 @@
 		{% endif %}
 	</nav>
 </header>
+{% if user or not auth_enabled %}
+	<md-dialog id="caris-logout-confirm-dialog" class="caris-logout-dialog">
+		<div slot="headline">Log out of CARIS?</div>
+		<div slot="content" class="caris-logout-dialog-content">Your current session will end.</div>
+		<div slot="actions">
+			<md-text-button type="button" data-caris-logout-cancel>Stay signed in</md-text-button>
+			<md-filled-button type="button" data-caris-logout-confirm>Log out</md-filled-button>
+		</div>
+	</md-dialog>
+	<script>
+		(() => {
+			const logoutForm = document.getElementById("caris-logout-form");
+			const logoutDialog = document.getElementById("caris-logout-confirm-dialog");
+			const cancelButton = document.querySelector("[data-caris-logout-cancel]");
+			const confirmButton = document.querySelector("[data-caris-logout-confirm]");
+			let logoutConfirmed = false;
+
+			if (!logoutForm || !logoutDialog || !confirmButton) {
+				return;
+			}
+
+			function closeLogoutDialog() {
+				if (typeof logoutDialog.close === "function") {
+					logoutDialog.close();
+					return;
+				}
+				logoutDialog.removeAttribute("open");
+			}
+
+			function submitLogout() {
+				logoutConfirmed = true;
+				closeLogoutDialog();
+				if (typeof logoutForm.requestSubmit === "function") {
+					logoutForm.requestSubmit();
+					return;
+				}
+				logoutForm.submit();
+			}
+
+			function openLogoutDialog() {
+				if (typeof logoutDialog.show === "function") {
+					logoutDialog.show();
+					return;
+				}
+				if (window.confirm("Log out of CARIS?")) {
+					submitLogout();
+				}
+			}
+
+			logoutForm.addEventListener("submit", (event) => {
+				if (logoutConfirmed) {
+					return;
+				}
+				event.preventDefault();
+				openLogoutDialog();
+			});
+			cancelButton?.addEventListener("click", closeLogoutDialog);
+			confirmButton.addEventListener("click", submitLogout);
+		})();
+	</script>
+{% endif %}

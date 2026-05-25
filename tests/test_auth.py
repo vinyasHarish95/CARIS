@@ -198,8 +198,16 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 						"key_claims": [],
 						"assumptions": [],
 						"open_questions": [],
-						"source_agreement": {"score": 80, "reason": "No claims."},
-						"confidence": {"score": 80, "uncertainty_reasons": []},
+						"source_agreement": {
+							"applicable": False,
+							"score": None,
+							"reason": "No sources were needed for this greeting.",
+						},
+						"confidence": {
+							"score": 80,
+							"reason": "Simple greeting response.",
+							"uncertainty_reasons": [],
+						},
 						"escalations": [
 							{
 								"type": "medical",

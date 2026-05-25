@@ -4,4 +4,4 @@ Update this after substantive code changes so persistent operational records can
 be tied back to the code that produced them.
 """
 
-CARIS_VERSION: str = "0.9.3"
+CARIS_VERSION: str = "0.9.4"

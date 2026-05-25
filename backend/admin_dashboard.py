@@ -193,6 +193,9 @@ class RecentEvaluationRow:
 	source_agreement_reason_logging_mode: str | None
 	source_agreement_reason_text: str | None
 	confidence_score: int | None
+	confidence_reason_hash: str | None
+	confidence_reason_logging_mode: str | None
+	confidence_reason_text: str | None
 	uncertainty_reasons: list[dict[str, Any]]
 	details: dict[str, Any]
 
@@ -1036,22 +1039,29 @@ def _load_recent_evaluations(
 			sql.Identifier(tables.users),
 		)
 	).fetchall()
-	return tuple(
-		RecentEvaluationRow(
-			turn_id=row[0],
-			started_at=row[1],
-			username=row[2],
-			user_id=row[3],
-			source_agreement_score=row[4],
-			source_agreement_reason_hash=row[5],
-			source_agreement_reason_logging_mode=row[6],
-			source_agreement_reason_text=row[7],
-			confidence_score=row[8],
-			uncertainty_reasons=_json_list(row[9]),
-			details=_json_dict(row[10]),
+	rows_out: list[RecentEvaluationRow] = []
+	for row in rows:
+		details = _json_dict(row[10])
+		confidence_reason = _text_details(details.get("confidence_reason"))
+		rows_out.append(
+			RecentEvaluationRow(
+				turn_id=row[0],
+				started_at=row[1],
+				username=row[2],
+				user_id=row[3],
+				source_agreement_score=row[4],
+				source_agreement_reason_hash=row[5],
+				source_agreement_reason_logging_mode=row[6],
+				source_agreement_reason_text=row[7],
+				confidence_score=row[8],
+				confidence_reason_hash=confidence_reason["hash"],
+				confidence_reason_logging_mode=confidence_reason["mode"],
+				confidence_reason_text=confidence_reason["text"],
+				uncertainty_reasons=_json_list(row[9]),
+				details=details,
+			)
 		)
-		for row in rows
-	)
+	return tuple(rows_out)
 
 
 def _load_user_summaries(
@@ -1752,6 +1762,18 @@ def _json_list(value: Any) -> list[dict[str, Any]]:
 
 def _json_dict(value: Any) -> dict[str, Any]:
 	return value if isinstance(value, dict) else {}
+
+
+def _text_details(value: Any) -> dict[str, str | None]:
+	if not isinstance(value, dict):
+		return {"hash": None, "mode": None, "text": None}
+	return {
+		"hash": value.get("sha3_256")
+		if isinstance(value.get("sha3_256"), str)
+		else None,
+		"mode": value.get("mode") if isinstance(value.get("mode"), str) else None,
+		"text": value.get("text") if isinstance(value.get("text"), str) else None,
+	}
 
 
 def _fetch_dicts(cursor) -> tuple[dict[str, Any], ...]:

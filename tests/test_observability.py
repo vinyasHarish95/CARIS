@@ -8,7 +8,7 @@ import backend.simple_chat as simple_chat_module
 from backend.admin_dashboard import load_admin_dashboard, load_admin_turn_detail
 from backend.auth import create_user
 from backend.llm import LLMStructuredResponse, LLMUsage
-from backend.observability import write_chat_turn_observation
+from backend.observability import TurnObservationBuilder, write_chat_turn_observation
 from backend.rag import (
 	ObservabilityTableNames,
 	RagTableNames,
@@ -48,6 +48,52 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 
 DOC_ID = "b" * 64
 CHUNK_ID = "a" * 64
+
+
+def test_turn_evaluation_supports_na_source_agreement_and_confidence_reason() -> None:
+	builder = TurnObservationBuilder(
+		user_id=None,
+		chat_id="no-source-chat",
+		turn_idx=0,
+		user_message="Hello",
+	)
+
+	observation = builder.finish(
+		response_tool_request={
+			"type": "response_to_user",
+			"content": "Hello. I can help with joint replacement questions.",
+			"key_claims": [],
+			"assumptions": [],
+			"open_questions": [],
+			"source_agreement": {
+				"applicable": False,
+				"score": None,
+				"reason": "No sources were used for a greeting.",
+			},
+			"confidence": {
+				"score": 96,
+				"reason": "This is a straightforward greeting and scope response.",
+				"uncertainty_reasons": [],
+			},
+			"escalations": [],
+		},
+		response_text="Hello. I can help with joint replacement questions.",
+		tool_iterations=0,
+		duration_ms=1.0,
+	)
+
+	assert observation.evaluation is not None
+	assert observation.evaluation.source_agreement_score is None
+	assert observation.evaluation.source_agreement_reason is not None
+	assert observation.evaluation.source_agreement_reason.text == (
+		"No sources were used for a greeting."
+	)
+	assert observation.evaluation.confidence_score == 96
+	assert observation.evaluation.uncertainty_reasons == []
+	assert observation.evaluation.details["source_agreement_applicable"] is False
+	assert observation.evaluation.details["confidence_reason"]["text"] == (
+		"This is a straightforward greeting and scope response."
+	)
 
 
 def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
@@ -93,11 +139,13 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 						"assumptions": ["The user is asking about their own incision."],
 						"open_questions": ["Is there drainage or fever?"],
 						"source_agreement": {
+							"applicable": True,
 							"score": 90,
 							"reason": "The cited source directly supports contacting the care team.",
 						},
 						"confidence": {
 							"score": 72,
+							"reason": "The cited source supports the core advice, with symptom details still missing.",
 							"uncertainty_reasons": [
 								{
 									"reason": "insufficient_user_context",
@@ -191,6 +239,10 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert rows["evaluation"][4][0]["explanation"]["text"] == (
 			"The user did not describe other symptoms."
 		)
+		assert rows["evaluation"][5]["source_agreement_applicable"] is True
+		assert rows["evaluation"][5]["confidence_reason"]["text"] == (
+			"The cited source supports the core advice, with symptom details still missing."
+		)
 		assert rows["escalation"] == (
 			"medical",
 			80,
@@ -241,6 +293,9 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 			"Is there drainage or fever?",
 		}
 		assert dashboard.recent_evaluations[0].confidence_score == 72
+		assert dashboard.recent_evaluations[0].confidence_reason_text == (
+			"The cited source supports the core advice, with symptom details still missing."
+		)
 		assert dashboard.recent_evaluations[0].source_agreement_reason_text == (
 			"The cited source directly supports contacting the care team."
 		)
@@ -417,7 +472,8 @@ def _load_observation_rows() -> dict[str, object]:
 						source_agreement_reason_text,
 						confidence_score,
 						source_agreement_reason_logging_mode,
-						uncertainty_reasons
+						uncertainty_reasons,
+						details
 					FROM {}
 					"""
 				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_evaluations))

@@ -576,16 +576,27 @@ class TurnObservationBuilder:
 		confidence = response_tool_request.get("confidence")
 		if not isinstance(confidence, Mapping):
 			confidence = {}
-		reason = source_agreement.get("reason")
+		source_applicable = source_agreement.get("applicable")
+		source_reason = source_agreement.get("reason")
+		confidence_reason = confidence.get("reason")
+		details: dict[str, Any] = {}
+		if isinstance(source_applicable, bool):
+			details["source_agreement_applicable"] = source_applicable
+		if isinstance(confidence_reason, str) and confidence_reason.strip():
+			details["confidence_reason"] = _text_storage(
+				confidence_reason.strip()
+			).as_details()
 		return ObservedEvaluation(
 			turn_id=self.turn_id,
-			source_agreement_score=_score_or_none(source_agreement.get("score")),
-			source_agreement_reason=_text_storage(reason.strip())
-			if isinstance(reason, str) and reason.strip()
+			source_agreement_score=None
+			if source_applicable is False
+			else _score_or_none(source_agreement.get("score")),
+			source_agreement_reason=_text_storage(source_reason.strip())
+			if isinstance(source_reason, str) and source_reason.strip()
 			else None,
 			confidence_score=_score_or_none(confidence.get("score")),
 			uncertainty_reasons=_uncertainty_reasons(confidence),
-			details={},
+			details=details,
 		)
 
 	def _build_escalations(

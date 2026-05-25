@@ -588,17 +588,21 @@
 										<td>{{ evaluation.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
 										<td>{{ user_label(evaluation.username, evaluation.user_id) }}</td>
 										<td class="{{ 'text-warning' if evaluation.confidence_score is not none and evaluation.confidence_score < 60 else '' }}">{{ evaluation.confidence_score if evaluation.confidence_score is not none else "n/a" }}</td>
-										<td>
-											{% for reason in evaluation.uncertainty_reasons[:4] %}
-												<div class="json-inline">
-													<strong>{{ reason.reason or "unknown" }}</strong>{% if reason.weight is not none %}: {{ "%.2f"|format(reason.weight) }}{% endif %}
-													{% if reason.explanation and reason.explanation.text %}
-														<div class="markdown-text" data-markdown>{{ reason.explanation.text }}</div>
-													{% endif %}
-												</div>
+										<td class="private-text">
+											{% if evaluation.confidence_reason_text or evaluation.confidence_reason_hash %}
+												{{ private_text(evaluation.confidence_reason_text, evaluation.confidence_reason_logging_mode, evaluation.confidence_reason_hash) }}
+											{% elif evaluation.uncertainty_reasons %}
+												{% for reason in evaluation.uncertainty_reasons[:4] %}
+													<div class="json-inline">
+														<strong>{{ reason.reason or "unknown" }}</strong>{% if reason.weight is not none %}: {{ "%.2f"|format(reason.weight) }}{% endif %}
+														{% if reason.explanation and reason.explanation.text %}
+															<div class="markdown-text" data-markdown>{{ reason.explanation.text }}</div>
+														{% endif %}
+													</div>
+												{% endfor %}
 											{% else %}
 												n/a
-											{% endfor %}
+											{% endif %}
 										</td>
 										<td class="{{ 'text-warning' if evaluation.source_agreement_score is not none and evaluation.source_agreement_score < 60 else '' }}">{{ evaluation.source_agreement_score if evaluation.source_agreement_score is not none else "n/a" }}</td>
 										<td class="private-text">{{ private_text(evaluation.source_agreement_reason_text, evaluation.source_agreement_reason_logging_mode, evaluation.source_agreement_reason_hash) }}</td>

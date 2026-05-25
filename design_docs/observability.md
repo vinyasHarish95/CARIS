@@ -35,14 +35,16 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 
 1. source agreement/coherence: are cited chunks consistent or contradictory across sources?
 
-   - use a 0 - 100 "agreement" score as judged by the LLM; but we supply the rough range interpretations for stability
+   - use a 0 - 100 "agreement" score as judged by the LLM when sources were used and source agreement/coherence is meaningful; but we supply the rough range interpretations for stability
+   - allow N/A when no sources were used, such as greetings, identity/scope replies, or generic safe fallbacks; N/A source agreement stores a null score with a reason explaining why it is not applicable
 
-2. confidence: an LLM-self-authored uncertainty/confidence score from 0 - 100, 100 = fully confident, 0 = absolutely no confidence
+2. confidence: an LLM-self-authored score from 0 - 100 for confidence in the answer actually given, where 100 = fully confident and 0 = absolutely no confidence
 
+   - include a brief confidence reason explaining why the score fits the answer that was actually given.
+   - a safe generic fallback can be high-confidence when CARIS is confident that fallback is the right response; missing source specificity should not by itself force a low confidence score.
    - include a list of possible reasons for uncertainty, e.g. including but not limited to: `insufficient_user_context`, `insufficient_rag_grounding`, `conflicting_sources`, `unclear_user_request`, etc., and other.
    - accept weights that add to 1.0, i.e. each value is how much weight/contribution each reason above has.
-   - note 1: if the LLM falls back to a generic "ask your doctor", etc. message, this does not mean confidence should be 100 because the LLM confidently knew this was the right way to respond; instead, it should actually be closer to 0 than to 100, indicating that there was a lack of substantive RAG information to produce a response to the user beyond a generic fallback message.
-   - note 2: the note 1 above does not apply to intentionally redirecting users to other sources/resources when going into out-of-scope rabbit holes, e.g. smoking cessation; see "# System Prompt" in `design_docs/chat.md` for more context.
+   - use an empty uncertainty-reasons list when there is no substantive uncertainty; do not use `other: 1.00` as a generic high-confidence explanation.
 
 3. escalation flags:
 
@@ -321,6 +323,11 @@ CREATE TABLE chat_turn_escalations (
 	UNIQUE (turn_id, escalation_type)
 );
 ```
+
+`chat_turn_evaluations.source_agreement_score` is nullable so source agreement
+can be N/A when no sources were used. `details` stores structured evaluation
+metadata that does not justify a dedicated column yet, including
+`source_agreement_applicable` and `confidence_reason`.
 
 ## supporting indexes
 

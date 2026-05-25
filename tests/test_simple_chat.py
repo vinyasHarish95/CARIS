@@ -255,6 +255,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "An operational invariant" in SYSTEM_PROMPT
 	assert "response-monitoring fields shown above" in SYSTEM_PROMPT
 	assert "source_agreement.score" in SYSTEM_PROMPT
+	assert "source_agreement.applicable" in SYSTEM_PROMPT
+	assert "score confidence in the answer actually given" in SYSTEM_PROMPT
+	assert "use an empty list; do not use `other: 1.00`" in SYSTEM_PROMPT
 	assert "Escalation confidence uses the same 0-100 style" in SYSTEM_PROMPT
 
 
@@ -329,8 +332,15 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"calls",
 	}
 	assert "batch" in schema["properties"]["type"]["enum"]
+	source_agreement_schema = schema["properties"]["source_agreement"]
+	assert source_agreement_schema["properties"]["applicable"]["type"] == "boolean"
+	assert source_agreement_schema["properties"]["score"]["type"] == [
+		"integer",
+		"null",
+	]
 	assert schema["properties"]["confidence"]["properties"]["score"]["minimum"] == 0
 	assert schema["properties"]["confidence"]["properties"]["score"]["maximum"] == 100
+	assert schema["properties"]["confidence"]["properties"]["reason"]["type"] == "string"
 	assert schema["properties"]["escalations"]["items"]["properties"]["type"][
 		"enum"
 	] == [

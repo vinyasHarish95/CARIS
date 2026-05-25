@@ -149,7 +149,7 @@
 		.section-grid {
 			display: grid;
 			gap: 16px;
-			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+			grid-template-columns: minmax(0, 1fr);
 		}
 		table {
 			border-collapse: collapse;
@@ -193,8 +193,13 @@
 		}
 		.private-text,
 		.markdown-text {
-			max-width: 420px;
-			overflow-wrap: anywhere;
+			max-width: 760px;
+			overflow-wrap: break-word;
+		}
+		.section-subtitle {
+			color: var(--muted);
+			font-size: 0.82rem;
+			font-weight: 500;
 		}
 		.markdown-text > :first-child { margin-top: 0; }
 		.markdown-text > :last-child { margin-bottom: 0; }
@@ -207,13 +212,24 @@
 			overflow-wrap: anywhere;
 		}
 		.review-form {
-			display: grid;
-			gap: 7px;
-			min-width: 230px;
+			min-width: 150px;
+		}
+		.review-form md-filled-button {
+			width: 100%;
+		}
+		.escalation-read-block {
+			border-top: 1px solid var(--border);
+			margin-top: 10px;
+		}
+		.escalation-read-block summary {
+			color: var(--muted);
+			cursor: pointer;
+			font-size: 0.84rem;
+			font-weight: 800;
+			padding: 12px;
 		}
 		@media (max-width: 1120px) {
-			.chart-grid,
-			.section-grid { grid-template-columns: 1fr; }
+			.chart-grid { grid-template-columns: 1fr; }
 			.table-wrap { overflow-x: auto; }
 		}
 		@media (max-width: 640px) {
@@ -248,11 +264,64 @@
 	{{ "%.1f s"|format(value_ms / 1000) if value_ms is not none else "n/a" }}
 {%- endmacro %}
 
+{% macro compact_number(value) -%}
+	{%- if value is none -%}
+		n/a
+	{%- elif value >= 1000000000 -%}
+		{{ "%.1fB"|format(value / 1000000000) }}
+	{%- elif value >= 1000000 -%}
+		{{ "%.1fM"|format(value / 1000000) }}
+	{%- elif value >= 1000 -%}
+		{{ "%.1fK"|format(value / 1000) }}
+	{%- else -%}
+		{{ value }}
+	{%- endif -%}
+{%- endmacro %}
+
+{% macro escalation_table(escalations) -%}
+	<div class="table-wrap">
+		<table>
+			<thead>
+				<tr>
+					<th>Created</th>
+					<th>User</th>
+					<th>Type</th>
+					<th>Confidence</th>
+					<th>Status</th>
+					<th>Reason</th>
+					<th>Turn</th>
+					<th>Review</th>
+				</tr>
+			</thead>
+			<tbody>
+				{% for escalation in escalations %}
+					<tr>
+						<td>{{ escalation.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+						<td>{{ user_label(escalation.username, escalation.user_id) }}</td>
+						<td>{{ escalation.escalation_type }}</td>
+						<td class="{{ 'text-danger' if escalation.confidence >= 75 else '' }}">{{ escalation.confidence }}</td>
+						<td class="{{ 'status-new' if escalation.review_status == 'new' else '' }}">{{ escalation.review_status }}</td>
+						<td class="private-text">{{ private_text(escalation.reason_text, escalation.reason_logging_mode, escalation.reason_hash) }}</td>
+						<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=escalation.turn_id) }}">Open</a></td>
+						<td>
+							<form class="review-form" method="post" action="{{ url_for('admin_escalation_review', escalation_id=escalation.escalation_id) }}">
+								<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+								<input type="hidden" name="review_status" value="{{ 'read' if escalation.review_status == 'new' else 'new' }}">
+								<md-filled-button type="submit">{{ 'Mark as read' if escalation.review_status == 'new' else 'Mark as unread' }}</md-filled-button>
+							</form>
+						</td>
+					</tr>
+				{% endfor %}
+			</tbody>
+		</table>
+	</div>
+{%- endmacro %}
+
 	<main class="shell">
 		<header class="topbar">
 			<h1>CARIS Admin</h1>
 			<nav class="nav-actions" aria-label="Primary">
-				<md-outlined-button href="{{ url_for('home') }}">Home</md-outlined-button>
+				<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin dashboard</md-outlined-button>
 				<md-outlined-button href="{{ new_chat_url }}">New chat</md-outlined-button>
 			</nav>
 		</header>
@@ -283,7 +352,7 @@
 				<div class="metric-value">{{ "%.1f"|format(dashboard.summary.avg_evidence_density) if dashboard.summary.avg_evidence_density is not none else "n/a" }}</div>
 				<div class="metric-sub">citations / 100 words</div>
 			</div>
-			<div class="metric metric-alert">
+			<div class="metric{% if dashboard.summary.unread_escalation_count > 0 %} metric-alert{% endif %}">
 				<div class="metric-label">Unread Escalations</div>
 				<div class="metric-value">{{ dashboard.summary.unread_escalation_count }}</div>
 				<div class="metric-sub">{{ dashboard.summary.total_escalation_count }} total escalations</div>
@@ -295,13 +364,13 @@
 			</div>
 			<div class="metric">
 				<div class="metric-label">Tokens</div>
-				<div class="metric-value">{{ dashboard.summary.total_tokens }}</div>
-				<div class="metric-sub">{{ dashboard.summary.total_input_tokens }} in, {{ dashboard.summary.total_output_tokens }} out</div>
+				<div class="metric-value">{{ compact_number(dashboard.summary.total_tokens) }}</div>
+				<div class="metric-sub">{{ compact_number(dashboard.summary.total_input_tokens) }} in, {{ compact_number(dashboard.summary.total_output_tokens) }} out</div>
 			</div>
 			<div class="metric">
 				<div class="metric-label">LLM Calls</div>
 				<div class="metric-value">{{ dashboard.summary.total_llm_calls }}</div>
-				<div class="metric-sub">captured from Responses usage</div>
+				<div class="metric-sub">calls captured</div>
 			</div>
 			<div class="metric">
 				<div class="metric-label">Users</div>
@@ -326,14 +395,14 @@
 			<div class="metric">
 				<div class="metric-label">Notes</div>
 				<div class="metric-value">{{ dashboard.summary.total_notes }}</div>
-				<div class="metric-sub">assumptions + open questions below</div>
+				<div class="metric-sub">see details below</div>
 			</div>
 			<div class="metric">
-				<div class="metric-label">Images In Responses</div>
+				<div class="metric-label">Images in Responses</div>
 				<div class="metric-value">{{ dashboard.summary.total_response_image_count }}</div>
-				<div class="metric-sub">embedded with $image{...}</div>
+				<div class="metric-sub">embedded</div>
 			</div>
-			<div class="metric metric-alert">
+			<div class="metric{% if dashboard.summary.failed_turn_count + dashboard.summary.iteration_cap_count > 0 %} metric-alert{% endif %}">
 				<div class="metric-label">Turn Issues</div>
 				<div class="metric-value">{{ dashboard.summary.failed_turn_count + dashboard.summary.iteration_cap_count }}</div>
 				<div class="metric-sub">{{ dashboard.summary.failed_turn_count }} failed, {{ dashboard.summary.iteration_cap_count }} capped</div>
@@ -346,7 +415,7 @@
 				<div class="chart-wrap"><canvas id="activityChart"></canvas></div>
 			</div>
 			<div class="chart-panel">
-				<h2>Quality And Latency</h2>
+				<h2>Quality &amp; Latency</h2>
 				<div class="chart-wrap"><canvas id="qualityChart"></canvas></div>
 			</div>
 			<div class="chart-panel">
@@ -369,52 +438,20 @@
 
 		<section class="section">
 			<h2>Escalations</h2>
-			{% if dashboard.escalations %}
-				<div class="table-wrap">
-					<table>
-						<thead>
-							<tr>
-								<th>Created</th>
-								<th>User</th>
-								<th>Type</th>
-								<th>Confidence</th>
-								<th>Status</th>
-								<th>Reason</th>
-								<th>Turn</th>
-								<th>Review</th>
-							</tr>
-						</thead>
-						<tbody>
-							{% for escalation in dashboard.escalations %}
-								<tr>
-									<td>{{ escalation.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
-									<td>{{ user_label(escalation.username, escalation.user_id) }}</td>
-									<td>{{ escalation.escalation_type }}</td>
-									<td class="{{ 'text-danger' if escalation.confidence >= 75 else '' }}">{{ escalation.confidence }}</td>
-									<td class="{{ 'status-new' if escalation.review_status == 'new' else '' }}">{{ escalation.review_status }}</td>
-									<td class="private-text">{{ private_text(escalation.reason_text, escalation.reason_logging_mode, escalation.reason_hash) }}</td>
-									<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=escalation.turn_id) }}">Open</a></td>
-									<td>
-										<form class="review-form" method="post" action="{{ url_for('admin_escalation_review', escalation_id=escalation.escalation_id) }}">
-											<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-											<md-outlined-select name="review_status" label="Status" value="{{ escalation.review_status }}">
-												{% for status in ["new", "read"] %}
-													<md-select-option value="{{ status }}" {{ "selected" if status == escalation.review_status else "" }}>
-														<div slot="headline">{{ status }}</div>
-													</md-select-option>
-												{% endfor %}
-											</md-outlined-select>
-											<md-outlined-text-field name="review_notes" label="Review note"></md-outlined-text-field>
-											<md-filled-button type="submit">Save</md-filled-button>
-										</form>
-									</td>
-								</tr>
-							{% endfor %}
-						</tbody>
-					</table>
-				</div>
+			{% set unread_escalations = dashboard.escalations|selectattr("review_status", "equalto", "new")|list %}
+			{% set read_escalations = dashboard.escalations|selectattr("review_status", "equalto", "read")|list %}
+			{% if unread_escalations %}
+				{{ escalation_table(unread_escalations) }}
+			{% elif read_escalations %}
+				<div class="empty">No unread escalation rows.</div>
 			{% else %}
 				<div class="empty">No escalation rows.</div>
+			{% endif %}
+			{% if read_escalations %}
+				<details class="escalation-read-block">
+					<summary>Read escalations ({{ read_escalations|length }})</summary>
+					{{ escalation_table(read_escalations) }}
+				</details>
 			{% endif %}
 		</section>
 
@@ -539,9 +576,9 @@
 									<th>Started</th>
 									<th>User</th>
 									<th>Conf</th>
+									<th>Conf Reason</th>
 									<th>Agree</th>
-									<th>Source Agreement Reason</th>
-									<th>Uncertainty</th>
+									<th>Agree Reason</th>
 									<th>Turn</th>
 								</tr>
 							</thead>
@@ -551,8 +588,6 @@
 										<td>{{ evaluation.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
 										<td>{{ user_label(evaluation.username, evaluation.user_id) }}</td>
 										<td class="{{ 'text-warning' if evaluation.confidence_score is not none and evaluation.confidence_score < 60 else '' }}">{{ evaluation.confidence_score if evaluation.confidence_score is not none else "n/a" }}</td>
-										<td class="{{ 'text-warning' if evaluation.source_agreement_score is not none and evaluation.source_agreement_score < 60 else '' }}">{{ evaluation.source_agreement_score if evaluation.source_agreement_score is not none else "n/a" }}</td>
-										<td class="private-text">{{ private_text(evaluation.source_agreement_reason_text, evaluation.source_agreement_reason_logging_mode, evaluation.source_agreement_reason_hash) }}</td>
 										<td>
 											{% for reason in evaluation.uncertainty_reasons[:4] %}
 												<div class="json-inline">
@@ -565,6 +600,8 @@
 												n/a
 											{% endfor %}
 										</td>
+										<td class="{{ 'text-warning' if evaluation.source_agreement_score is not none and evaluation.source_agreement_score < 60 else '' }}">{{ evaluation.source_agreement_score if evaluation.source_agreement_score is not none else "n/a" }}</td>
+										<td class="private-text">{{ private_text(evaluation.source_agreement_reason_text, evaluation.source_agreement_reason_logging_mode, evaluation.source_agreement_reason_hash) }}</td>
 										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=evaluation.turn_id) }}">Open</a></td>
 									</tr>
 								{% endfor %}
@@ -602,7 +639,7 @@
 										<td>{{ retrieval.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
 										<td>{{ user_label(retrieval.username, retrieval.user_id) }}</td>
 										<td class="private-text">{{ private_text(retrieval.query_text, retrieval.query_logging_mode, retrieval.query_hash) }}</td>
-										<td class="{{ 'text-danger' if retrieval.returned_count == 0 else '' }}">{{ retrieval.returned_count }}</td>
+										<td>{{ retrieval.returned_count }}</td>
 										<td class="{{ 'text-warning' if retrieval.score_top is not none and retrieval.score_top < 0.70 else '' }}">{{ "%.2f"|format(retrieval.score_top) if retrieval.score_top is not none else "n/a" }}</td>
 										<td>{{ "%.2f"|format(retrieval.score_lowest) if retrieval.score_lowest is not none else "n/a" }}</td>
 										<td>{{ "exhausted" if retrieval.range_exhausted else "ok" }}</td>
@@ -624,37 +661,6 @@
 				{% endif %}
 			</section>
 
-			<section class="section">
-				<h2>Repeated Queries</h2>
-				{% if dashboard.repeated_queries %}
-					<div class="table-wrap">
-						<table>
-							<thead>
-								<tr>
-									<th>Query</th>
-									<th>Calls</th>
-									<th>Avg Returned</th>
-									<th>Avg Top</th>
-									<th>Signals</th>
-								</tr>
-							</thead>
-							<tbody>
-								{% for query in dashboard.repeated_queries %}
-									<tr>
-										<td class="private-text">{{ private_text(query.query_text, query.query_logging_mode, query.query_hash) }}</td>
-										<td>{{ query.call_count }}</td>
-										<td>{{ "%.1f"|format(query.avg_returned_count) if query.avg_returned_count is not none else "n/a" }}</td>
-										<td>{{ "%.2f"|format(query.avg_top_score) if query.avg_top_score is not none else "n/a" }}</td>
-										<td>{{ query.empty_count }} empty, {{ query.low_score_count }} low score</td>
-									</tr>
-								{% endfor %}
-							</tbody>
-						</table>
-					</div>
-				{% else %}
-					<div class="empty">No repeated query rows.</div>
-				{% endif %}
-			</section>
 		</section>
 
 		<section class="section-grid">
@@ -703,7 +709,7 @@
 			</section>
 
 			<section class="section">
-				<h2>User Summary</h2>
+				<h2>User Summary <span class="section-subtitle">(top 30 by most recent turns)</span></h2>
 				{% if dashboard.user_summaries %}
 					<div class="table-wrap">
 						<table>
@@ -736,34 +742,6 @@
 		</section>
 
 		<section class="section-grid">
-			<section class="section">
-				<h2>Recurring Claims, Assumptions, Open Questions</h2>
-				{% if dashboard.recurring_text %}
-					<div class="table-wrap">
-						<table>
-							<thead>
-								<tr>
-									<th>Type</th>
-									<th>Content</th>
-									<th>Count</th>
-								</tr>
-							</thead>
-							<tbody>
-								{% for item in dashboard.recurring_text %}
-									<tr>
-										<td>{{ item.item_type }}</td>
-										<td class="private-text">{{ private_text(item.content_text, item.logging_mode, item.content_hash) }}</td>
-										<td>{{ item.count }}</td>
-									</tr>
-								{% endfor %}
-							</tbody>
-						</table>
-					</div>
-				{% else %}
-					<div class="empty">No recurring text rows.</div>
-				{% endif %}
-			</section>
-
 			<section class="section">
 				<h2>Tool Usage</h2>
 				{% if dashboard.tool_usage %}
@@ -900,7 +878,7 @@
 					datasets: [
 						{ label: "Avg Confidence", data: qualityData.avg_confidence, borderColor: "#227b66", backgroundColor: "rgb(34 123 102 / 16%)", yAxisID: "score", tension: 0.25 },
 						{ label: "Avg Agreement", data: qualityData.avg_source_agreement, borderColor: "#6c4ab6", backgroundColor: "rgb(108 74 182 / 16%)", yAxisID: "score", tension: 0.25 },
-						{ label: "Avg Latency s", data: qualityData.avg_duration_s, borderColor: "#a36b00", backgroundColor: "rgb(163 107 0 / 16%)", yAxisID: "latency", tension: 0.25 }
+						{ label: "Avg Latency (s)", data: qualityData.avg_duration_s, borderColor: "#a36b00", backgroundColor: "rgb(163 107 0 / 16%)", yAxisID: "latency", tension: 0.25 }
 					]
 				},
 				options: commonOptions({
@@ -928,30 +906,69 @@
 				options: commonOptions({ indexAxis: "y" })
 			}, toolData.labels, [{ data: toolData.calls }, { data: toolData.failures }]);
 
-			const scoreLabels = Array.from(new Set([
-				...qualityData.confidence_buckets.labels,
-				...qualityData.source_agreement_buckets.labels,
-				...retrievalScoreData.labels
-			]));
-			const bucketValues = (source) => scoreLabels.map((label) => {
+			const scoreBucketOrder = ["0-24", "25-49", "50-74", "75-100", "<0.50", "0.50-0.69", "0.70-0.84", "0.85-1.00", "missing"];
+			const sourceHasBucket = (source, label) => {
+				const idx = source.labels.indexOf(label);
+				return idx >= 0 && Number(source.counts[idx] || 0) > 0;
+			};
+			const scoreLabels = scoreBucketOrder.filter((label) => (
+				sourceHasBucket(qualityData.confidence_buckets, label)
+				|| sourceHasBucket(qualityData.source_agreement_buckets, label)
+				|| sourceHasBucket(retrievalScoreData, label)
+			));
+			const bucketCounts = (source) => scoreLabels.map((label) => {
 				const idx = source.labels.indexOf(label);
 				return idx >= 0 ? source.counts[idx] : 0;
 			});
+			const bucketPercents = (source) => {
+				const counts = bucketCounts(source);
+				const total = counts.reduce((sum, value) => sum + Number(value || 0), 0);
+				if (total === 0) {
+					return counts.map(() => 0);
+				}
+				return counts.map((value) => Math.round((Number(value || 0) / total) * 1000) / 10);
+			};
+			const confidenceCounts = bucketCounts(qualityData.confidence_buckets);
+			const agreementCounts = bucketCounts(qualityData.source_agreement_buckets);
+			const retrievalCounts = bucketCounts(retrievalScoreData);
+			const confidencePercents = bucketPercents(qualityData.confidence_buckets);
+			const agreementPercents = bucketPercents(qualityData.source_agreement_buckets);
+			const retrievalPercents = bucketPercents(retrievalScoreData);
 			chartOrEmpty("scoreChart", {
 				type: "bar",
 				data: {
 					labels: scoreLabels,
 					datasets: [
-						{ label: "Confidence", data: bucketValues(qualityData.confidence_buckets), backgroundColor: "#227b66" },
-						{ label: "Agreement", data: bucketValues(qualityData.source_agreement_buckets), backgroundColor: "#6c4ab6" },
-						{ label: "Retrieval", data: bucketValues(retrievalScoreData), backgroundColor: "#0b5cad" }
+						{ label: "Confidence", data: confidencePercents, rawCounts: confidenceCounts, backgroundColor: "#227b66" },
+						{ label: "Agreement", data: agreementPercents, rawCounts: agreementCounts, backgroundColor: "#6c4ab6" },
+						{ label: "Retrieval", data: retrievalPercents, rawCounts: retrievalCounts, backgroundColor: "#0b5cad" }
 					]
 				},
-				options: commonOptions()
+				options: commonOptions({
+					plugins: {
+						legend: { position: "bottom" },
+						tooltip: {
+							callbacks: {
+								label: (context) => {
+									const rawCount = context.dataset.rawCounts?.[context.dataIndex] ?? 0;
+									return `${context.dataset.label}: ${context.parsed.y}% (${rawCount})`;
+								}
+							}
+						}
+					},
+					scales: {
+						x: { grid: { display: false } },
+						y: {
+							beginAtZero: true,
+							max: 100,
+							ticks: { callback: (value) => `${value}%` }
+						}
+					}
+				})
 			}, scoreLabels, [
-				{ data: bucketValues(qualityData.confidence_buckets) },
-				{ data: bucketValues(qualityData.source_agreement_buckets) },
-				{ data: bucketValues(retrievalScoreData) }
+				{ data: confidencePercents },
+				{ data: agreementPercents },
+				{ data: retrievalPercents }
 			]);
 
 			chartOrEmpty("escalationChart", {

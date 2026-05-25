@@ -210,28 +210,22 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert dashboard.summary.total_output_tokens == 75
 		assert dashboard.summary.total_tokens == 375
 		assert dashboard.summary.total_estimated_cost_usd == pytest.approx(0.003)
-		assert dashboard.model_usage[0].model == "gpt-5.4-2026-03-05"
+		assert dashboard.model_usage[0].model == "gpt-5.4-2026-03-05 (low)"
 		assert dashboard.model_usage[0].call_count == 3
 		assert dashboard.costly_turns[0].total_tokens == 375
-		assert dashboard.charts.model_usage["labels"] == ["gpt-5.4-2026-03-05"]
+		assert dashboard.costly_turns[0].models == ["gpt-5.4-2026-03-05 (low)"]
+		assert dashboard.charts.model_usage["labels"] == [
+			"gpt-5.4-2026-03-05 (low)"
+		]
 		assert dashboard.escalations[0].escalation_type == "medical"
 		assert dashboard.escalations[0].reason_text == (
 			"Incision redness may need clinical review."
 		)
 		assert dashboard.top_documents[0].document_name == "Patient Guide"
 		assert dashboard.user_summaries[0].username == "patient"
-		assert dashboard.repeated_queries[0].call_count == 1
-		assert dashboard.repeated_queries[0].query_text == (
-			"red incision after joint replacement"
-		)
 		assert {row.tool_type: row.call_count for row in dashboard.tool_usage} == {
 			"rag_query": 1,
 			"see_page_containing_chunk": 1,
-		}
-		assert {row.item_type for row in dashboard.recurring_text} == {
-			"assumption",
-			"claim",
-			"open_question",
 		}
 		assert {row.item_type for row in dashboard.recent_text} == {
 			"assumption",

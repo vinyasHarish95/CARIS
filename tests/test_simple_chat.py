@@ -16,6 +16,7 @@ from backend.simple_chat import (
 	SYSTEM_PROMPT,
 	SimpleChatModelError,
 	SimpleChatService,
+	SimpleChatStore,
 	SimpleChatToolDispatcher,
 	parse_assistant_json,
 	render_visible_chat_payload,
@@ -301,8 +302,8 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	assert text_config["format"]["type"] == "json_schema"
 	assert text_config["format"]["strict"] is True
 	assert text_config["verbosity"] == "medium"
-	# SimpleChat is the user-facing tier: medium reasoning, GPT-5.4 chat model.
-	assert calls[0]["reasoning"] == {"effort": "medium"}
+	# SimpleChat is the user-facing tier: low reasoning, GPT-5.4 chat model.
+	assert calls[0]["reasoning"] == {"effort": "low"}
 	assert calls[0]["model"] == "gpt-5.4-2026-03-05"
 	assert "temperature" not in calls[0]
 	assert calls[0]["store"] is False
@@ -337,6 +338,23 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"medical",
 		"other",
 	]
+
+
+def test_simple_chat_store_lists_chats_by_creation_time_not_update_time() -> None:
+	store = SimpleChatStore()
+	older = store.get_or_create("older-chat")
+	newer = store.get_or_create("newer-chat")
+
+	with older.lock:
+		older.created_at = 100.0
+		older.updated_at = 300.0
+	with newer.lock:
+		newer.created_at = 200.0
+		newer.updated_at = 200.0
+
+	items = store.list_for_user(None)
+
+	assert [item.chat_id for item in items] == ["newer-chat", "older-chat"]
 
 
 def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> None:
@@ -957,6 +975,8 @@ def test_simple_cite_routes_render_viewer_and_pdf(
 	assert b"highlight" not in viewer_response.data
 	assert b"getTextContent" not in viewer_response.data
 	assert b"pageNumber <= targetPage" in viewer_response.data
+	assert b"Rendered" not in viewer_response.data
+	assert b"PDF rendered." not in viewer_response.data
 	assert pdf_response.status_code == 200
 	assert pdf_response.data == pdf_bytes
 	assert pdf_response.mimetype == "application/pdf"

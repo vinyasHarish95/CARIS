@@ -120,12 +120,14 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 
 	assert result.usage is not None
 	assert result.usage.model == "gpt-5.4-2026-03-05"
+	assert result.usage.reasoning_effort == "low"
 	assert result.usage.input_tokens == 100
 	assert result.usage.cached_input_tokens == 10
 	assert result.usage.output_tokens == 20
 	assert result.usage.total_tokens == 120
 	assert result.usage.output_token_details == {"reasoning_tokens": 5}
 	assert result.usage.estimated_cost_usd == pytest.approx(0.0005275)
+	assert result.usage.as_details()["reasoning_effort"] == "low"
 
 
 def test_generate_structured_llm_response_raises_when_no_output(monkeypatch) -> None:

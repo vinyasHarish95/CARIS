@@ -307,7 +307,10 @@ def create_app(
 
 	@app.get("/")
 	def index():
-		if not app.config["CARIS_AUTH_ENABLED"] or current_user() is not None:
+		user = current_user()
+		if user is not None and user.role == "admin":
+			return redirect(url_for("admin_dashboard"), code=303)
+		if not app.config["CARIS_AUTH_ENABLED"] or user is not None:
 			return redirect(url_for("home"), code=303)
 		return render_template(
 			"index.html",
@@ -316,6 +319,9 @@ def create_app(
 	@app.get("/home")
 	@login_required
 	def home():
+		user = current_user()
+		if user is not None and user.role == "admin":
+			return redirect(url_for("admin_dashboard"), code=303)
 		service = app.config["SIMPLE_CHAT_SERVICE"]
 		user_id = current_user_id()
 		chats = service.list_chats_for_user(user_id)

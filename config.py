@@ -5,7 +5,7 @@ Two LLM models are used; see `policies/llm.md`:
 - `RAG_INGESTION_LLM_MODEL` powers offline RAG augmentation (chunk QA and
   completion generation). Pinned to mini with reasoning effort `none`.
 - `USER_FACING_LLM_MODEL` powers SimpleChat and any future user-facing /
-  agentic flow. Reasoning effort `medium`.
+  agentic flow. Reasoning effort `low`.
 """
 
 EMBEDDING_MODEL: str = "text-embedding-3-large"

@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from psycopg import sql
 
+from backend.llm import reasoning_effort_for_model
 from backend.rag import (
 	DEFAULT_OBSERVABILITY_TABLES,
 	ObservabilityTableNames,
@@ -167,27 +168,6 @@ class RetrievalQualityRow:
 
 
 @dataclass(frozen=True)
-class RepeatedQueryRow:
-	query_hash: str
-	query_logging_mode: str
-	query_text: str | None
-	call_count: int
-	avg_returned_count: float | None
-	avg_top_score: float | None
-	low_score_count: int
-	empty_count: int
-
-
-@dataclass(frozen=True)
-class RecurringTextRow:
-	item_type: str
-	content_hash: str
-	logging_mode: str
-	content_text: str | None
-	count: int
-
-
-@dataclass(frozen=True)
 class RecentTextRow:
 	turn_id: str
 	started_at: datetime
@@ -249,8 +229,6 @@ class AdminDashboard:
 	source_agreement_buckets: tuple[ScoreBucketRow, ...]
 	retrieval_score_buckets: tuple[ScoreBucketRow, ...]
 	retrieval_issues: tuple[RetrievalQualityRow, ...]
-	repeated_queries: tuple[RepeatedQueryRow, ...]
-	recurring_text: tuple[RecurringTextRow, ...]
 	recent_text: tuple[RecentTextRow, ...]
 	recent_evaluations: tuple[RecentEvaluationRow, ...]
 	user_summaries: tuple[UserSummaryRow, ...]
@@ -297,8 +275,6 @@ def load_admin_dashboard(
 			)
 			retrieval_score_buckets = _load_retrieval_score_buckets(conn, tables)
 			retrieval_issues = _load_retrieval_issues(conn, tables)
-			repeated_queries = _load_repeated_queries(conn, tables)
-			recurring_text = _load_recurring_text(conn, tables)
 			recent_text = _load_recent_text(conn, tables)
 			recent_evaluations = _load_recent_evaluations(conn, tables)
 			user_summaries = _load_user_summaries(conn, tables)
@@ -324,8 +300,6 @@ def load_admin_dashboard(
 		source_agreement_buckets=source_agreement_buckets,
 		retrieval_score_buckets=retrieval_score_buckets,
 		retrieval_issues=retrieval_issues,
-		repeated_queries=repeated_queries,
-		recurring_text=recurring_text,
 		recent_text=recent_text,
 		recent_evaluations=recent_evaluations,
 		user_summaries=user_summaries,
@@ -381,6 +355,9 @@ def update_escalation_review(
 	clean_notes = review_notes.strip() if isinstance(review_notes, str) else None
 	if clean_notes == "":
 		clean_notes = None
+	reviewed_at_sql = sql.SQL("now()") if review_status == "read" else sql.SQL("NULL")
+	reviewer_user_id = reviewer_user_id if review_status == "read" else None
+	clean_notes = clean_notes if review_status == "read" else None
 	with connect_rag() as conn:
 		with conn.transaction():
 			conn.execute(
@@ -388,12 +365,15 @@ def update_escalation_review(
 					"""
 					UPDATE {}
 					SET review_status = %s,
-						reviewed_at = now(),
+						reviewed_at = {},
 						reviewer_user_id = %s,
 						review_notes = %s
 					WHERE escalation_id = %s
 					"""
-				).format(sql.Identifier(tables.chat_turn_escalations)),
+				).format(
+					sql.Identifier(tables.chat_turn_escalations),
+					reviewed_at_sql,
+				),
 				(review_status, reviewer_user_id, clean_notes, escalation_id),
 			)
 
@@ -572,6 +552,7 @@ def _load_tool_usage(
 			FROM {}
 			GROUP BY tool_type
 			ORDER BY tool_type
+			LIMIT 30
 			"""
 		).format(sql.Identifier(tables.chat_tool_call_observations))
 	).fetchall()
@@ -625,7 +606,7 @@ def _load_recent_turns(
 				e.confidence_score,
 				e.source_agreement_score
 			ORDER BY t.started_at DESC
-			LIMIT 40
+			LIMIT 30
 			"""
 		).format(
 			sql.Identifier(tables.chat_turn_observations),
@@ -682,7 +663,7 @@ def _load_escalations(
 				END,
 				es.confidence DESC,
 				es.created_at DESC
-			LIMIT 75
+			LIMIT 30
 			"""
 		).format(
 			sql.Identifier(tables.chat_turn_escalations),
@@ -725,7 +706,7 @@ def _load_top_documents(
 			FROM {}
 			GROUP BY document_name, filename
 			ORDER BY chunk_count DESC, document_name ASC, filename ASC
-			LIMIT 15
+			LIMIT 30
 			"""
 		).format(
 			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
@@ -899,7 +880,7 @@ def _load_retrieval_issues(
 				OR (r.score_top IS NOT NULL AND r.score_top < {})
 				OR r.range_exhausted = true
 			ORDER BY t.started_at DESC
-			LIMIT 50
+			LIMIT 30
 			"""
 		).format(
 			sql.Identifier(tables.chat_rag_retrieval_observations),
@@ -923,97 +904,6 @@ def _load_retrieval_issues(
 			score_lowest=_float_or_none(row[9]),
 			range_exhausted=bool(row[10]),
 			top_source_documents=_json_list(row[11]),
-		)
-		for row in rows
-	)
-
-
-def _load_repeated_queries(
-	conn,
-	tables: ObservabilityTableNames,
-) -> tuple[RepeatedQueryRow, ...]:
-	rows = conn.execute(
-		sql.SQL(
-			"""
-			SELECT
-				query_hash,
-				max(query_logging_mode) AS query_logging_mode,
-				max(query_text) FILTER (WHERE query_text IS NOT NULL) AS query_text,
-				count(*) AS call_count,
-				avg(returned_count) AS avg_returned_count,
-				avg(score_top) AS avg_top_score,
-				count(*) FILTER (
-					WHERE score_top IS NOT NULL AND score_top < {}
-				) AS low_score_count,
-				count(*) FILTER (WHERE returned_count = 0) AS empty_count
-			FROM {}
-			GROUP BY query_hash
-			ORDER BY call_count DESC, query_hash ASC
-			LIMIT 20
-			"""
-		).format(
-			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
-			sql.Identifier(tables.chat_rag_retrieval_observations),
-		)
-	).fetchall()
-	return tuple(
-		RepeatedQueryRow(
-			query_hash=row[0],
-			query_logging_mode=row[1],
-			query_text=row[2],
-			call_count=int(row[3]),
-			avg_returned_count=_float_or_none(row[4]),
-			avg_top_score=_float_or_none(row[5]),
-			low_score_count=int(row[6]),
-			empty_count=int(row[7]),
-		)
-		for row in rows
-	)
-
-
-def _load_recurring_text(
-	conn,
-	tables: ObservabilityTableNames,
-) -> tuple[RecurringTextRow, ...]:
-	rows = conn.execute(
-		sql.SQL(
-			"""
-			WITH recurring AS (
-				SELECT
-					'claim' AS item_type,
-					claim_hash AS content_hash,
-					max(claim_logging_mode) AS logging_mode,
-					max(claim_text) FILTER (WHERE claim_text IS NOT NULL) AS content_text,
-					count(*) AS count
-				FROM {}
-				GROUP BY claim_hash
-				UNION ALL
-				SELECT
-					note_type AS item_type,
-					content_hash,
-					max(content_logging_mode) AS logging_mode,
-					max(content_text) FILTER (WHERE content_text IS NOT NULL) AS content_text,
-					count(*) AS count
-				FROM {}
-				GROUP BY note_type, content_hash
-			)
-			SELECT item_type, content_hash, logging_mode, content_text, count
-			FROM recurring
-			ORDER BY count DESC, item_type ASC, content_hash ASC
-			LIMIT 30
-			"""
-		).format(
-			sql.Identifier(tables.chat_response_claims),
-			sql.Identifier(tables.chat_turn_notes),
-		)
-	).fetchall()
-	return tuple(
-		RecurringTextRow(
-			item_type=row[0],
-			content_hash=row[1],
-			logging_mode=row[2],
-			content_text=row[3],
-			count=int(row[4]),
 		)
 		for row in rows
 	)
@@ -1085,7 +975,7 @@ def _load_recent_text(
 				details
 			FROM text_items
 			ORDER BY started_at DESC, item_type ASC, item_idx ASC
-			LIMIT 80
+			LIMIT 30
 			"""
 		).format(
 			sql.Identifier(tables.chat_response_claims),
@@ -1138,7 +1028,7 @@ def _load_recent_evaluations(
 			JOIN {} t ON t.turn_id = e.turn_id
 			LEFT JOIN {} u ON u.user_id = t.user_id
 			ORDER BY t.started_at DESC
-			LIMIT 60
+			LIMIT 30
 			"""
 		).format(
 			sql.Identifier(tables.chat_turn_evaluations),
@@ -1171,20 +1061,36 @@ def _load_user_summaries(
 	rows = conn.execute(
 		sql.SQL(
 			"""
+			WITH turn_rows AS (
+				SELECT
+					t.turn_id,
+					u.username,
+					t.user_id,
+					t.started_at,
+					e.confidence_score,
+					count(es.escalation_id) AS escalation_count
+				FROM {} t
+				LEFT JOIN {} u ON u.user_id = t.user_id
+				LEFT JOIN {} e ON e.turn_id = t.turn_id
+				LEFT JOIN {} es ON es.turn_id = t.turn_id
+				GROUP BY
+					t.turn_id,
+					u.username,
+					t.user_id,
+					t.started_at,
+					e.confidence_score
+			)
 			SELECT
-				u.username,
-				t.user_id,
-				count(t.turn_id) AS turn_count,
-				avg(e.confidence_score) AS avg_confidence_score,
-				count(es.escalation_id) AS escalation_count,
-				max(t.started_at) AS last_turn_at
-			FROM {} t
-			LEFT JOIN {} u ON u.user_id = t.user_id
-			LEFT JOIN {} e ON e.turn_id = t.turn_id
-			LEFT JOIN {} es ON es.turn_id = t.turn_id
-			GROUP BY u.username, t.user_id
-			ORDER BY turn_count DESC, escalation_count DESC, last_turn_at DESC
-			LIMIT 25
+				username,
+				user_id,
+				count(turn_id) AS turn_count,
+				avg(confidence_score) AS avg_confidence_score,
+				sum(escalation_count) AS escalation_count,
+				max(started_at) AS last_turn_at
+			FROM turn_rows
+			GROUP BY username, user_id
+			ORDER BY last_turn_at DESC, turn_count DESC, escalation_count DESC
+			LIMIT 30
 			"""
 		).format(
 			sql.Identifier(tables.chat_turn_observations),
@@ -1215,6 +1121,7 @@ def _load_model_usage(
 			"""
 			SELECT
 				coalesce(call ->> 'model', 'unknown') AS model,
+				NULLIF(call ->> 'reasoning_effort', '') AS reasoning_effort,
 				count(*) AS call_count,
 				coalesce(sum((NULLIF(call ->> 'input_tokens', ''))::numeric), 0)
 					AS input_tokens,
@@ -1230,25 +1137,89 @@ def _load_model_usage(
 				LATERAL jsonb_array_elements(
 					coalesce(details -> 'llm_usage' -> 'calls', '[]'::jsonb)
 				) AS call
-			GROUP BY model
+			GROUP BY model, reasoning_effort
 			ORDER BY coalesce(sum((NULLIF(call ->> 'estimated_cost_usd', ''))::numeric), 0) DESC,
 				call_count DESC,
-				model ASC
+				model ASC,
+				reasoning_effort ASC NULLS LAST
 			"""
 		).format(sql.Identifier(tables.chat_turn_observations))
 	).fetchall()
-	return tuple(
-		ModelUsageRow(
-			model=row[0],
-			call_count=int(row[1]),
-			input_tokens=int(row[2]),
-			cached_input_tokens=int(row[3]),
-			output_tokens=int(row[4]),
-			total_tokens=int(row[5]),
-			estimated_cost_usd=_float_or_none(row[6]),
+	return _model_usage_rows_from_raw(rows)
+
+
+def _model_usage_rows_from_raw(rows) -> tuple[ModelUsageRow, ...]:
+	aggregates: dict[str, dict[str, int | float | None]] = {}
+	for row in rows:
+		label = _model_label(row[0], row[1])
+		entry = aggregates.setdefault(
+			label,
+			{
+				"call_count": 0,
+				"input_tokens": 0,
+				"cached_input_tokens": 0,
+				"output_tokens": 0,
+				"total_tokens": 0,
+				"estimated_cost_usd": None,
+			},
 		)
-		for row in rows
+		entry["call_count"] = int(entry["call_count"] or 0) + int(row[2])
+		entry["input_tokens"] = int(entry["input_tokens"] or 0) + int(row[3])
+		entry["cached_input_tokens"] = int(entry["cached_input_tokens"] or 0) + int(
+			row[4]
+		)
+		entry["output_tokens"] = int(entry["output_tokens"] or 0) + int(row[5])
+		entry["total_tokens"] = int(entry["total_tokens"] or 0) + int(row[6])
+		cost = _float_or_none(row[7])
+		if cost is not None:
+			entry["estimated_cost_usd"] = float(entry["estimated_cost_usd"] or 0.0) + cost
+	rows_out = [
+		ModelUsageRow(
+			model=label,
+			call_count=int(entry["call_count"] or 0),
+			input_tokens=int(entry["input_tokens"] or 0),
+			cached_input_tokens=int(entry["cached_input_tokens"] or 0),
+			output_tokens=int(entry["output_tokens"] or 0),
+			total_tokens=int(entry["total_tokens"] or 0),
+			estimated_cost_usd=_round_or_none(
+				float(entry["estimated_cost_usd"])
+				if entry["estimated_cost_usd"] is not None
+				else None
+			),
+		)
+		for label, entry in aggregates.items()
+	]
+	return tuple(
+		sorted(
+			rows_out,
+			key=lambda row: (
+				-(row.estimated_cost_usd or 0.0),
+				-row.call_count,
+				row.model,
+			),
+		)[:30]
 	)
+
+
+def _model_labels_from_calls(calls: list[dict[str, Any]]) -> list[str]:
+	labels = {
+		_model_label(call.get("model"), call.get("reasoning_effort"))
+		for call in calls
+		if isinstance(call, dict)
+	}
+	return sorted(label for label in labels if label)
+
+
+def _model_label(model: Any, reasoning_effort: Any) -> str:
+	clean_model = model if isinstance(model, str) and model.strip() else "unknown"
+	clean_effort = (
+		reasoning_effort.strip()
+		if isinstance(reasoning_effort, str) and reasoning_effort.strip()
+		else reasoning_effort_for_model(clean_model)
+	)
+	if clean_effort:
+		return f"{clean_model} ({clean_effort})"
+	return clean_model
 
 
 def _load_costly_turns(
@@ -1265,16 +1236,9 @@ def _load_costly_turns(
 				t.user_id,
 				t.duration_ms,
 				coalesce(
-					ARRAY(
-						SELECT DISTINCT call ->> 'model'
-						FROM jsonb_array_elements(
-							coalesce(t.details -> 'llm_usage' -> 'calls', '[]'::jsonb)
-						) AS call
-						WHERE call ->> 'model' IS NOT NULL
-						ORDER BY call ->> 'model'
-					),
-					ARRAY[]::text[]
-				) AS models,
+					t.details -> 'llm_usage' -> 'calls',
+					'[]'::jsonb
+				) AS llm_calls,
 				coalesce(
 					(NULLIF(t.details #>> '{{llm_usage,total,total_tokens}}', ''))::numeric,
 					0
@@ -1287,7 +1251,7 @@ def _load_costly_turns(
 			LEFT JOIN {} u ON u.user_id = t.user_id
 			WHERE t.details ? 'llm_usage'
 			ORDER BY estimated_cost_usd DESC NULLS LAST, t.started_at DESC
-			LIMIT 25
+			LIMIT 30
 			"""
 		).format(
 			sql.Identifier(tables.chat_turn_observations),
@@ -1301,7 +1265,7 @@ def _load_costly_turns(
 			username=row[2],
 			user_id=row[3],
 			duration_ms=_float_or_none(row[4]),
-			models=list(row[5] or []),
+			models=_model_labels_from_calls(_json_list(row[5])),
 			total_tokens=int(row[6]),
 			estimated_cost_usd=_float_or_none(row[7]),
 			image_count=int(row[8]),

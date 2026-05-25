@@ -5,6 +5,9 @@
 	</a>
 	<nav class="caris-nav-actions" aria-label="Primary">
 		{% if user or not auth_enabled %}
+			{% if user and user.role == "admin" %}
+				<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin dashboard</md-outlined-button>
+			{% endif %}
 			<md-outlined-button href="{{ url_for('account') }}">Account</md-outlined-button>
 			<form method="post" action="{{ url_for('logout') }}">
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

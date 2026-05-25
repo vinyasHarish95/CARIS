@@ -288,11 +288,12 @@
 	<main class="chat-shell">
 		<div class="chat-toolbar">
 			<nav class="header-actions" aria-label="Primary">
-				<md-outlined-button href="{{ url_for('home') }}">Home</md-outlined-button>
-				<md-outlined-button href="{{ new_chat_url }}">New chat</md-outlined-button>
 				{% if user and user.role == "admin" %}
-					<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin</md-outlined-button>
+					<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin dashboard</md-outlined-button>
+				{% else %}
+					<md-outlined-button href="{{ url_for('home') }}">Home</md-outlined-button>
 				{% endif %}
+				<md-outlined-button href="{{ new_chat_url }}">New chat</md-outlined-button>
 			</nav>
 		</div>
 		{% if error %}

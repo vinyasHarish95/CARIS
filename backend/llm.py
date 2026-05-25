@@ -16,8 +16,8 @@ with reasoning effort `none`. The work is structured generation from a
 fixed chunk, so there is no benefit to chain-of-thought.
 
 `"user_facing"`: SimpleChat and any future user-facing or agentic flow.
-Uses GPT-5.4 with reasoning effort `medium` so the model can plan tool calls
-coherently across iterations and more reliably preserve exact tool arguments.
+Uses GPT-5.4 with reasoning effort `low` to reduce turn latency while retaining
+reasoning support for multi-step tool use.
 
 Callers supply the parts that vary: tier, instructions, input messages or
 text, the JSON schema, the schema name, and the per-call
@@ -75,7 +75,7 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 	),
 	"user_facing": _LLMTierConfig(
 		model=USER_FACING_LLM_MODEL,
-		reasoning_effort="medium",
+		reasoning_effort="low",
 		include_encrypted_reasoning=True,
 	),
 }
@@ -86,6 +86,7 @@ class LLMUsage:
 	"""Token usage and local cost estimate for one generative LLM call."""
 
 	model: str
+	reasoning_effort: str | None = None
 	input_tokens: int | None = None
 	cached_input_tokens: int | None = None
 	output_tokens: int | None = None
@@ -97,6 +98,7 @@ class LLMUsage:
 	def as_details(self) -> dict[str, Any]:
 		return {
 			"model": self.model,
+			"reasoning_effort": self.reasoning_effort,
 			"input_tokens": self.input_tokens,
 			"cached_input_tokens": self.cached_input_tokens,
 			"output_tokens": self.output_tokens,
@@ -302,7 +304,11 @@ def generate_structured_llm_response(
 	if not isinstance(output_text, str) or not output_text.strip():
 		raise LLMResponseError("LLM response did not contain output text")
 	output_items = _dump_output_items(response)
-	usage = _extract_usage(response, tier_config.model)
+	usage = _extract_usage(
+		response,
+		tier_config.model,
+		tier_config.reasoning_effort,
+	)
 	return LLMStructuredResponse(
 		output_text=output_text,
 		output_items=output_items,
@@ -419,7 +425,11 @@ def _dump_output_items(response: Any) -> list[dict[str, Any]]:
 	return dumped
 
 
-def _extract_usage(response: Any, model: str) -> LLMUsage | None:
+def _extract_usage(
+	response: Any,
+	model: str,
+	reasoning_effort: str | None,
+) -> LLMUsage | None:
 	usage_obj = getattr(response, "usage", None)
 	if usage_obj is None:
 		return None
@@ -458,6 +468,7 @@ def _extract_usage(response: Any, model: str) -> LLMUsage | None:
 	)
 	return LLMUsage(
 		model=model,
+		reasoning_effort=reasoning_effort,
 		input_tokens=input_tokens,
 		cached_input_tokens=cached_input_tokens,
 		output_tokens=output_tokens,
@@ -523,6 +534,14 @@ def _pricing_for_model(model: str) -> dict[str, float] | None:
 	for prefix, pricing in OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS.items():
 		if model.startswith(prefix + "-"):
 			return pricing
+	return None
+
+
+def reasoning_effort_for_model(model: str) -> str | None:
+	"""Return the configured reasoning effort for a pinned CARIS model."""
+	for tier_config in _TIER_CONFIGS.values():
+		if model == tier_config.model:
+			return tier_config.reasoning_effort
 	return None
 
 

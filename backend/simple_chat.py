@@ -631,7 +631,7 @@ class SimpleChatStore:
 						message_count=len(chat.visible_messages),
 					)
 				)
-		items.sort(key=lambda chat: chat.updated_at, reverse=True)
+		items.sort(key=lambda chat: chat.created_at, reverse=True)
 		return items
 
 

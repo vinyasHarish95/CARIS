@@ -23,8 +23,9 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 7. token and cost accounting for every generative LLM call in the turn:
 	a. input tokens, cached input tokens when reported, output tokens, and total tokens
 	b. model name used by each call
-	c. local estimated cost in USD using `values.py` pricing constants
-	d. response image count, because image inputs/outputs are accounted for as tokens by the model provider when they are part of a generative call
+	c. reasoning effort used by each call when applicable
+	d. local estimated cost in USD using `values.py` pricing constants
+	e. response image count, because image inputs/outputs are accounted for as tokens by the model provider when they are part of a generative call
 
 ## Internal monitoring
 
@@ -121,6 +122,7 @@ dashboard-consumed payload includes:
 		"calls": [
 			{
 				"model": "gpt-5.4-2026-03-05",
+				"reasoning_effort": "low",
 				"input_tokens": 0,
 				"cached_input_tokens": 0,
 				"output_tokens": 0,
@@ -314,7 +316,7 @@ CREATE TABLE chat_turn_escalations (
 
 ## supporting indexes
 
-Create indexes for dashboard and review queries over user timelines, status queues, escalation queues, low-confidence/low-agreement review, retrieval/source analytics, recurring claims/notes, and repeated RAG queries.
+Create indexes for dashboard and review queries over user timelines, status queues, escalation queues, low-confidence/low-agreement review, retrieval/source analytics, text review, and RAG lookup.
 
 ```sql
 CREATE INDEX chat_turn_observations_user_started_at_idx ON chat_turn_observations (user_id, started_at DESC);
@@ -340,5 +342,5 @@ Using the above collected info, the admin/medical-facing dashboard can show:
 2. retrieval quality metrics, including low-confidence retrievals, source spread, and documents most frequently cited
 3. response grounding metrics, including citation density, unsupported/weakly supported claims, source agreement, and confidence
 4. escalation queues for mental, medical, and other review categories
-5. recurring open questions and assumptions that indicate missing patient context or missing RAG source coverage
+5. recent claims, assumptions, and open questions that indicate missing patient context or missing RAG source coverage
 6. model, token, image, and estimated-cost accounting by day, turn, and model

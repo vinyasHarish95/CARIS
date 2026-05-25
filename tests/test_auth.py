@@ -15,6 +15,7 @@ from backend.auth import (
 	set_fast_track_user_password,
 )
 from backend.entrypoint import create_app
+from backend.llm import LLMStructuredResponse, LLMUsage
 from backend.observability import write_chat_turn_observation
 from backend.rag import (
 	ObservabilityTableNames,
@@ -189,8 +190,31 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 				)
 
 		service = CapturingService(
-			llm_responder=lambda messages: json.dumps(
-				{"type": "response_to_user", "content": "Hello from CARIS."}
+			llm_responder=lambda messages: LLMStructuredResponse(
+				output_text=json.dumps(
+					{
+						"type": "response_to_user",
+						"content": "Hello from CARIS.",
+						"key_claims": [],
+						"assumptions": [],
+						"open_questions": [],
+						"source_agreement": {"score": 80, "reason": "No claims."},
+						"confidence": {"score": 80, "uncertainty_reasons": []},
+						"escalations": [
+							{
+								"type": "medical",
+								"confidence": 95,
+								"reason": "Needs review.",
+							}
+						],
+					}
+				),
+				usage=LLMUsage(
+					model="gpt-5.4-2026-03-05",
+					input_tokens=154737,
+					output_tokens=6069,
+					total_tokens=160806,
+				),
 			),
 			observation_writer=lambda observation: write_chat_turn_observation(
 				observation,
@@ -214,6 +238,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 					"password": "correct horse battery staple",
 				},
 			)
+			home_response = client.get("/home")
 			chat_response = client.post(
 				"/simple_chat/test-chat",
 				json={"message": "Hi"},
@@ -232,12 +257,30 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 							)
 						)
 					).fetchone()[0]
+					escalation_id = conn.execute(
+						sql.SQL("SELECT escalation_id FROM {}").format(
+							sql.Identifier(
+								TEST_OBSERVABILITY_TABLES.chat_turn_escalations
+							)
+						)
+					).fetchone()[0]
 			turn_detail_response = client.get(f"/admin/turns/{turn_id}")
+			chat_page_response = client.get("/simple_chat/test-chat")
+			mark_read_response = client.post(
+				f"/admin/escalations/{escalation_id}",
+				data={
+					"csrf_token": _extract_csrf_token(admin_response.data),
+					"review_status": "read",
+				},
+			)
+			read_admin_response = client.get("/admin")
 
 		assert unauthenticated.status_code == 303
 		assert unauthenticated.headers["Location"].startswith("/login?next=")
 		assert login_response.status_code == 200
 		assert login_response.get_json()["user_id"] == user.user_id
+		assert home_response.status_code == 303
+		assert home_response.headers["Location"] == "/admin"
 		assert chat_response.status_code == 202
 		assert chat_job_response.get_json()["messages"] == [
 			{"role": "user", "content": "Hi"},
@@ -245,18 +288,53 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		]
 		assert admin_response.status_code == 200
 		assert b"CARIS Admin" in admin_response.data
+		assert b"Admin dashboard" in admin_response.data
 		assert b"New chat" in admin_response.data
+		assert b"160.8K" in admin_response.data
+		assert b"154.7K in, 6.1K out" in admin_response.data
+		assert b"calls captured" in admin_response.data
+		assert b"see details below" in admin_response.data
+		assert b"Quality &amp; Latency" in admin_response.data
+		assert b"Avg Latency (s)" in admin_response.data
+		assert b"Images in Responses" in admin_response.data
+		assert b"gpt-5.4-2026-03-05 (low)" in admin_response.data
+		assert b'const scoreBucketOrder = ["0-24", "25-49"' in admin_response.data
+		assert b"bucketPercents" in admin_response.data
+		assert b"Mark as read" in admin_response.data
+		assert b"Review note" not in admin_response.data
+		assert b">Save<" not in admin_response.data
+		assert b"captured from Responses usage" not in admin_response.data
+		assert b"assumptions + open questions below" not in admin_response.data
+		assert b"Quality And Latency" not in admin_response.data
+		assert b"Images In Responses" not in admin_response.data
+		assert b"embedded with $image" not in admin_response.data
+		assert not re.search(
+			rb'class="metric metric-alert">\s*<div class="metric-label">Turn Issues',
+			admin_response.data,
+		)
 		assert b"cdn.jsdelivr.net/npm/chart.js" in admin_response.data
 		assert b"Retrieval Quality Signals" in admin_response.data
-		assert b"Repeated Queries" in admin_response.data
+		assert b"Repeated Queries" not in admin_response.data
 		assert b"Recent Claims, Assumptions, Open Questions" in admin_response.data
 		assert b"Recent Evaluations" in admin_response.data
+		assert b"Conf Reason" in admin_response.data
+		assert b"Agree Reason" in admin_response.data
+		assert b"Uncertainty" not in admin_response.data
+		assert b"Source Agreement Reason" not in admin_response.data
+		assert b"top 30 by most recent turns" in admin_response.data
 		assert b"/admin/turns/" in admin_response.data
 		assert turn_detail_response.status_code == 200
 		assert b"CARIS Turn Detail" in turn_detail_response.data
+		assert b"Admin dashboard" in turn_detail_response.data
 		assert b"Turn Row" in turn_detail_response.data
 		assert b"Tool Calls" in turn_detail_response.data
-		assert b"Recurring Claims, Assumptions, Open Questions" in admin_response.data
+		assert b"Recurring Claims, Assumptions, Open Questions" not in admin_response.data
+		assert chat_page_response.status_code == 200
+		assert b"Admin dashboard" in chat_page_response.data
+		assert mark_read_response.status_code == 303
+		assert mark_read_response.headers["Location"] == "/admin"
+		assert b"Read escalations (1)" in read_admin_response.data
+		assert b"Mark as unread" in read_admin_response.data
 		assert seen_user_ids == [user.user_id]
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)

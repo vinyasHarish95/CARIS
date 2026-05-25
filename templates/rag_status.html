@@ -108,7 +108,11 @@
 	<main class="shell">
 		<header class="topbar">
 			<h1>RAG Status</h1>
-			<md-outlined-button href="{{ url_for('home') if user or not auth_enabled else url_for('index') }}">Home</md-outlined-button>
+			{% if user and user.role == "admin" %}
+				<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin dashboard</md-outlined-button>
+			{% else %}
+				<md-outlined-button href="{{ url_for('home') if user or not auth_enabled else url_for('index') }}">Home</md-outlined-button>
+			{% endif %}
 		</header>
 		<section class="panel">
 			<span class="status {{ 'status-ok' if status_payload.status == 'ok' else 'status-missing' }}">{{ status_payload.status }}</span>

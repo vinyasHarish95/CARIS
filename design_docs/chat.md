@@ -280,7 +280,7 @@ the most relevant external references:
 - **Structured model outputs** (strict JSON schema enforcement that the JSON
   tool contract in this doc relies on):
   <https://developers.openai.com/api/docs/guides/structured-outputs>
-- **Reasoning models** (the `reasoning.effort` "medium" setting used by the
+- **Reasoning models** (the `reasoning.effort` "low" setting used by the
   `user_facing` tier and the rationale for `commentary` vs `final_answer`
   message emission): <https://developers.openai.com/api/docs/guides/reasoning>
 - **Prompt guidance** (`phase` preservation requirement on multi-turn

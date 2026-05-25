@@ -155,7 +155,7 @@
 			section.innerHTML = `
 				<div class="pdf-page-header">
 					<strong>Page ${pageNumber}</strong>
-					<span class="page-render-state">Waiting to render</span>
+					<span class="page-render-state">Waiting</span>
 				</div>
 				<div class="pdf-canvas-wrap"></div>
 			`;
@@ -179,9 +179,9 @@
 			context.setTransform(outputScale, 0, 0, outputScale, 0, 0);
 			canvasWrap.appendChild(canvas);
 
-			headerStatus.textContent = "Rendering";
+			headerStatus.textContent = "Loading";
 			await page.render({ canvasContext: context, viewport }).promise;
-			headerStatus.textContent = "Rendered";
+			headerStatus.textContent = "Ready";
 		}
 
 		try {
@@ -189,7 +189,7 @@
 			if (targetPage < 1 || targetPage > pdf.numPages) {
 				throw new Error(`Cited page ${targetPage} is outside this PDF's ${pdf.numPages} pages.`);
 			}
-			status.textContent = `Loaded ${pdf.numPages} pages. Rendering cited page.`;
+			status.textContent = `Loaded ${pdf.numPages} pages. Loading cited page.`;
 			for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
 				viewer.appendChild(createPageShell(pageNumber));
 			}
@@ -202,7 +202,7 @@
 				const section = document.getElementById(`page-${pageNumber}`);
 				await renderPage(pdf, pageNumber, section);
 			}
-			status.textContent = "PDF rendered.";
+			status.textContent = "PDF loaded.";
 		} catch (error) {
 			status.className = "status status-error";
 			status.textContent = `Unable to load PDF: ${error.message}`;

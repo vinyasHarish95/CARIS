@@ -32,6 +32,12 @@ Pinned model names live in `config.py`; tier behavior lives in `backend/llm.py`.
 Changing either is a policy change and this file must be updated in the same
 change.
 
+`user_facing` generative calls also set OpenAI `service_tier` from
+`CARIS_OPENAI_SERVICE_TIER`. The default is `"default"`; allowed runtime values
+are `"default"`, `"priority"`, and `"auto"`. The knob is scoped to the
+patient-facing loop so offline RAG ingestion does not accidentally run at
+priority pricing. `rag_ingestion` always requests `"default"`.
+
 ## Required Responses Settings
 
 `backend.llm` must set these on every generative call:
@@ -43,6 +49,8 @@ change.
 - `text.verbosity: "medium"`.
 - Explicit call-site `max_output_tokens`; recommended values stay in
   `backend/llm.py`.
+- Explicit `service_tier`. `user_facing` reads `CARIS_OPENAI_SERVICE_TIER` and
+  defaults to `"default"`; `rag_ingestion` requests `"default"`.
 
 For models that support `temperature`, `backend.llm` sets `temperature: 0.0`.
 Current GPT-5.4 models accept it only when `reasoning.effort` is `"none"`;
@@ -95,11 +103,12 @@ turn record instead of recomputing it later.
 
 Usage records include input tokens, cached input tokens when reported, output
 tokens, total tokens, token-detail payloads, model name, and a local estimated
-USD cost. Pricing constants live in `values.py`; update them when model pricing
-changes. The OpenAI organization costs endpoint can be used for provider-side
-accounting, but CARIS still keeps local per-turn estimates so the admin
-dashboard can attribute cost by user, model, and turn without calling an
-external endpoint.
+USD cost. Usage records also include the requested and actual OpenAI
+`service_tier` values when reported. Pricing constants live in `values.py`;
+update them when model pricing changes. The OpenAI organization costs endpoint
+can be used for provider-side accounting, but CARIS still keeps local per-turn
+estimates so the admin dashboard can attribute cost by user, model, service
+tier, and turn without calling an external endpoint.
 
 Images are accounted for through the same token usage fields when they are sent
 to a generative model. CARIS also tracks response image count in observability
@@ -123,6 +132,8 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/guides/latest-model>
 - Prompt guidance and `phase`:
   <https://developers.openai.com/api/docs/guides/prompt-guidance>
+- Priority processing:
+  <https://developers.openai.com/api/docs/guides/priority-processing>
 - GPT-5.4 model reference:
   <https://developers.openai.com/api/docs/models/gpt-5.4>
 - GPT-5.4 mini model reference:

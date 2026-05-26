@@ -15,11 +15,12 @@ from backend.llm import (
 )
 
 
-def _fake_response(*, output_text=None, output=None, usage=None):
+def _fake_response(*, output_text=None, output=None, usage=None, service_tier=None):
 	return SimpleNamespace(
 		output_text=output_text,
 		output=list(output or ()),
 		usage=usage,
+		service_tier=service_tier,
 	)
 
 
@@ -99,6 +100,7 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 ) -> None:
 	response = _fake_response(
 		output_text='{"type":"z"}',
+		service_tier="default",
 		usage={
 			"input_tokens": 100,
 			"output_tokens": 20,
@@ -128,6 +130,10 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.output_token_details == {"reasoning_tokens": 5}
 	assert result.usage.estimated_cost_usd == pytest.approx(0.0005275)
 	assert result.usage.as_details()["reasoning_effort"] == "low"
+	assert result.usage.service_tier_requested == "default"
+	assert result.usage.service_tier_actual == "default"
+	assert result.usage.as_details()["service_tier_requested"] == "default"
+	assert result.usage.as_details()["service_tier_actual"] == "default"
 
 
 def test_generate_structured_llm_response_raises_when_no_output(monkeypatch) -> None:
@@ -276,6 +282,53 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 
 	assert calls[0].get("include") == ["reasoning.encrypted_content"]
 	assert "temperature" not in calls[0]
+	assert calls[0]["service_tier"] == "default"
+
+
+def test_user_facing_tier_honors_service_tier_env(monkeypatch) -> None:
+	response = _fake_response(
+		output_text='{"type":"z"}',
+		service_tier="priority",
+		usage={
+			"input_tokens": 1,
+			"output_tokens": 2,
+			"total_tokens": 3,
+		},
+	)
+	calls = _install_fake_client(monkeypatch, response)
+	monkeypatch.setenv("CARIS_OPENAI_SERVICE_TIER", "priority")
+
+	result = generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert calls[0]["service_tier"] == "priority"
+	assert result.usage is not None
+	assert result.usage.service_tier_requested == "priority"
+	assert result.usage.service_tier_actual == "priority"
+
+
+def test_invalid_service_tier_env_is_rejected(monkeypatch) -> None:
+	response = _fake_response(output_text='{"type":"z"}')
+	calls = _install_fake_client(monkeypatch, response)
+	monkeypatch.setenv("CARIS_OPENAI_SERVICE_TIER", "fast")
+
+	with pytest.raises(ValueError, match="CARIS_OPENAI_SERVICE_TIER"):
+		generate_structured_llm_response(
+			tier="user_facing",
+			instructions="sys",
+			input="hi",
+			schema={"type": "object"},
+			schema_name="t",
+			max_output_tokens=64,
+		)
+
+	assert calls == []
 
 
 def test_temperature_is_sent_for_non_5_4_models_that_support_it(monkeypatch) -> None:
@@ -370,6 +423,7 @@ def test_parse_strict_json_output_accepts_duplicates_rejects_distinct() -> None:
 def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
 	calls = _install_fake_client(monkeypatch, response)
+	monkeypatch.setenv("CARIS_OPENAI_SERVICE_TIER", "priority")
 
 	generate_structured_llm_response(
 		tier="rag_ingestion",
@@ -382,6 +436,7 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 
 	assert "include" not in calls[0]
 	assert calls[0]["temperature"] == 0.0
+	assert calls[0]["service_tier"] == "default"
 
 
 def test_generate_structured_llm_response_rag_ingestion_uses_mini_and_effort_none(

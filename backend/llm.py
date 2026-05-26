@@ -30,11 +30,18 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import json
 import logging
+import os
 import re
 from typing import Any, Literal
 
 from backend.openai_client import get_openai_client
-from config import RAG_INGESTION_LLM_MODEL, USER_FACING_LLM_MODEL
+from config import (
+	OPENAI_SERVICE_TIER_ALLOWED,
+	OPENAI_SERVICE_TIER_DEFAULT,
+	OPENAI_SERVICE_TIER_ENV,
+	RAG_INGESTION_LLM_MODEL,
+	USER_FACING_LLM_MODEL,
+)
 from values import OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS
 
 
@@ -61,6 +68,7 @@ class _LLMTierConfig:
 	model: str
 	reasoning_effort: str
 	include_encrypted_reasoning: bool
+	service_tier_env: str | None = None
 
 
 # Per OpenAI's reasoning guide: when `store=False` and the tier actually
@@ -72,11 +80,13 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 		model=RAG_INGESTION_LLM_MODEL,
 		reasoning_effort="none",
 		include_encrypted_reasoning=False,
+		service_tier_env=None,
 	),
 	"user_facing": _LLMTierConfig(
 		model=USER_FACING_LLM_MODEL,
 		reasoning_effort="low",
 		include_encrypted_reasoning=True,
+		service_tier_env=OPENAI_SERVICE_TIER_ENV,
 	),
 }
 
@@ -92,6 +102,8 @@ class LLMUsage:
 	output_tokens: int | None = None
 	total_tokens: int | None = None
 	estimated_cost_usd: float | None = None
+	service_tier_requested: str | None = None
+	service_tier_actual: str | None = None
 	input_token_details: dict[str, Any] = field(default_factory=dict)
 	output_token_details: dict[str, Any] = field(default_factory=dict)
 
@@ -104,6 +116,8 @@ class LLMUsage:
 			"output_tokens": self.output_tokens,
 			"total_tokens": self.total_tokens,
 			"estimated_cost_usd": self.estimated_cost_usd,
+			"service_tier_requested": self.service_tier_requested,
+			"service_tier_actual": self.service_tier_actual,
 			"input_token_details": self.input_token_details,
 			"output_token_details": self.output_token_details,
 			"pricing_source": "values.py",
@@ -245,11 +259,13 @@ def generate_structured_llm_response(
 
 	tier_config = _TIER_CONFIGS[tier]
 	client = get_openai_client()
+	service_tier = _service_tier_for_config(tier_config)
 	logger.debug(
-		"LLM structured call: tier=%s model=%s effort=%s schema=%s max_output_tokens=%s",
+		"LLM structured call: tier=%s model=%s effort=%s service_tier=%s schema=%s max_output_tokens=%s",
 		tier,
 		tier_config.model,
 		tier_config.reasoning_effort,
+		service_tier,
 		schema_name,
 		max_output_tokens,
 	)
@@ -268,6 +284,7 @@ def generate_structured_llm_response(
 			"verbosity": VERBOSITY,
 		},
 		"max_output_tokens": max_output_tokens,
+		"service_tier": service_tier,
 		"store": STORE_OUTPUTS_SERVER_SIDE,
 	}
 	if _supports_temperature(tier_config):
@@ -285,9 +302,10 @@ def generate_structured_llm_response(
 		# debugger.
 		full_body = _api_error_body(exc)
 		logger.error(
-			"OpenAI Responses API call failed: tier=%s model=%s schema=%s error=%s body=%s",
+			"OpenAI Responses API call failed: tier=%s model=%s service_tier=%s schema=%s error=%s body=%s",
 			tier,
 			tier_config.model,
+			service_tier,
 			schema_name,
 			type(exc).__name__,
 			full_body,
@@ -295,6 +313,7 @@ def generate_structured_llm_response(
 		_log_api_error_to_rag_logs(
 			tier=tier,
 			model=tier_config.model,
+			service_tier=service_tier,
 			schema_name=schema_name,
 			exc=exc,
 			full_body=full_body,
@@ -308,6 +327,7 @@ def generate_structured_llm_response(
 		response,
 		tier_config.model,
 		tier_config.reasoning_effort,
+		service_tier_requested=service_tier,
 	)
 	return LLMStructuredResponse(
 		output_text=output_text,
@@ -385,10 +405,26 @@ def _supports_temperature(tier_config: _LLMTierConfig) -> bool:
 	return True
 
 
+def _service_tier_for_config(tier_config: _LLMTierConfig) -> str:
+	if tier_config.service_tier_env is None:
+		return OPENAI_SERVICE_TIER_DEFAULT
+	raw_value = os.environ.get(tier_config.service_tier_env, OPENAI_SERVICE_TIER_DEFAULT)
+	service_tier = raw_value.strip().lower()
+	if not service_tier:
+		service_tier = OPENAI_SERVICE_TIER_DEFAULT
+	if service_tier not in OPENAI_SERVICE_TIER_ALLOWED:
+		allowed = ", ".join(OPENAI_SERVICE_TIER_ALLOWED)
+		raise ValueError(
+			f"{tier_config.service_tier_env} must be one of: {allowed}"
+		)
+	return service_tier
+
+
 def _log_api_error_to_rag_logs(
 	*,
 	tier: str,
 	model: str,
+	service_tier: str,
 	schema_name: str,
 	exc: Exception,
 	full_body: str,
@@ -402,6 +438,7 @@ def _log_api_error_to_rag_logs(
 			{
 				"tier": tier,
 				"model": model,
+				"service_tier": service_tier,
 				"schema_name": schema_name,
 				"exception_type": type(exc).__name__,
 				"exception_message": str(exc),
@@ -429,6 +466,8 @@ def _extract_usage(
 	response: Any,
 	model: str,
 	reasoning_effort: str | None,
+	*,
+	service_tier_requested: str | None,
 ) -> LLMUsage | None:
 	usage_obj = getattr(response, "usage", None)
 	if usage_obj is None:
@@ -474,6 +513,8 @@ def _extract_usage(
 		output_tokens=output_tokens,
 		total_tokens=total_tokens,
 		estimated_cost_usd=estimated_cost_usd,
+		service_tier_requested=service_tier_requested,
+		service_tier_actual=_optional_str(getattr(response, "service_tier", None)),
 		input_token_details=input_details,
 		output_token_details=output_details,
 	)
@@ -558,6 +599,10 @@ def _optional_int(value: Any) -> int | None:
 		except ValueError:
 			return None
 	return None
+
+
+def _optional_str(value: Any) -> str | None:
+	return value if isinstance(value, str) and value else None
 
 
 def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]]:

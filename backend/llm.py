@@ -96,7 +96,27 @@ class LLMUsage:
 	"""Token usage and local cost estimate for one generative LLM call."""
 
 	model: str
+	tier: str | None = None
+	schema_name: str | None = None
+	response_id: str | None = None
+	response_status: str | None = None
+	incomplete_details: dict[str, Any] | None = None
 	reasoning_effort: str | None = None
+	reasoning_effort_actual: str | None = None
+	reasoning_context_actual: str | None = None
+	max_output_tokens_requested: int | None = None
+	max_output_tokens_actual: int | None = None
+	temperature_requested: float | None = None
+	temperature_actual: float | None = None
+	top_p_requested: float | None = None
+	top_p_actual: float | None = None
+	text_verbosity_requested: str | None = None
+	text_verbosity_actual: str | None = None
+	text_format_type_requested: str | None = None
+	text_format_type_actual: str | None = None
+	truncation_actual: str | None = None
+	store_requested: bool | None = None
+	store_actual: bool | None = None
 	input_tokens: int | None = None
 	cached_input_tokens: int | None = None
 	output_tokens: int | None = None
@@ -109,8 +129,28 @@ class LLMUsage:
 
 	def as_details(self) -> dict[str, Any]:
 		return {
+			"tier": self.tier,
 			"model": self.model,
+			"schema_name": self.schema_name,
+			"response_id": self.response_id,
+			"response_status": self.response_status,
+			"incomplete_details": self.incomplete_details,
 			"reasoning_effort": self.reasoning_effort,
+			"reasoning_effort_actual": self.reasoning_effort_actual,
+			"reasoning_context_actual": self.reasoning_context_actual,
+			"max_output_tokens_requested": self.max_output_tokens_requested,
+			"max_output_tokens_actual": self.max_output_tokens_actual,
+			"temperature_requested": self.temperature_requested,
+			"temperature_actual": self.temperature_actual,
+			"top_p_requested": self.top_p_requested,
+			"top_p_actual": self.top_p_actual,
+			"text_verbosity_requested": self.text_verbosity_requested,
+			"text_verbosity_actual": self.text_verbosity_actual,
+			"text_format_type_requested": self.text_format_type_requested,
+			"text_format_type_actual": self.text_format_type_actual,
+			"truncation_actual": self.truncation_actual,
+			"store_requested": self.store_requested,
+			"store_actual": self.store_actual,
 			"input_tokens": self.input_tokens,
 			"cached_input_tokens": self.cached_input_tokens,
 			"output_tokens": self.output_tokens,
@@ -327,7 +367,15 @@ def generate_structured_llm_response(
 		response,
 		tier_config.model,
 		tier_config.reasoning_effort,
+		tier=tier,
+		schema_name=schema_name,
 		service_tier_requested=service_tier,
+		max_output_tokens_requested=max_output_tokens,
+		temperature_requested=_optional_float(create_kwargs.get("temperature")),
+		top_p_requested=_optional_float(create_kwargs.get("top_p")),
+		text_verbosity_requested=VERBOSITY,
+		text_format_type_requested="json_schema",
+		store_requested=STORE_OUTPUTS_SERVER_SIDE,
 	)
 	return LLMStructuredResponse(
 		output_text=output_text,
@@ -467,7 +515,15 @@ def _extract_usage(
 	model: str,
 	reasoning_effort: str | None,
 	*,
+	tier: str | None,
+	schema_name: str | None,
 	service_tier_requested: str | None,
+	max_output_tokens_requested: int | None,
+	temperature_requested: float | None,
+	top_p_requested: float | None,
+	text_verbosity_requested: str | None,
+	text_format_type_requested: str | None,
+	store_requested: bool | None,
 ) -> LLMUsage | None:
 	usage_obj = getattr(response, "usage", None)
 	if usage_obj is None:
@@ -475,6 +531,12 @@ def _extract_usage(
 	usage = _dump_mapping_like(usage_obj)
 	if not usage:
 		return None
+	reasoning_details = _dump_json_mapping(getattr(response, "reasoning", None))
+	text_details = _dump_json_mapping(getattr(response, "text", None))
+	text_format_details = _dump_json_mapping(text_details.get("format"))
+	incomplete_details = (
+		_dump_json_mapping(getattr(response, "incomplete_details", None)) or None
+	)
 	input_details = _details_dict(
 		usage.get("input_tokens_details")
 		or usage.get("input_token_details")
@@ -507,7 +569,29 @@ def _extract_usage(
 	)
 	return LLMUsage(
 		model=model,
+		tier=tier,
+		schema_name=schema_name,
+		response_id=_optional_str(getattr(response, "id", None)),
+		response_status=_optional_str(getattr(response, "status", None)),
+		incomplete_details=incomplete_details,
 		reasoning_effort=reasoning_effort,
+		reasoning_effort_actual=_optional_str(reasoning_details.get("effort")),
+		reasoning_context_actual=_optional_str(reasoning_details.get("context")),
+		max_output_tokens_requested=max_output_tokens_requested,
+		max_output_tokens_actual=_optional_int(
+			getattr(response, "max_output_tokens", None)
+		),
+		temperature_requested=temperature_requested,
+		temperature_actual=_optional_float(getattr(response, "temperature", None)),
+		top_p_requested=top_p_requested,
+		top_p_actual=_optional_float(getattr(response, "top_p", None)),
+		text_verbosity_requested=text_verbosity_requested,
+		text_verbosity_actual=_optional_str(text_details.get("verbosity")),
+		text_format_type_requested=text_format_type_requested,
+		text_format_type_actual=_optional_str(text_format_details.get("type")),
+		truncation_actual=_optional_str(getattr(response, "truncation", None)),
+		store_requested=store_requested,
+		store_actual=_optional_bool(getattr(response, "store", None)),
 		input_tokens=input_tokens,
 		cached_input_tokens=cached_input_tokens,
 		output_tokens=output_tokens,
@@ -541,6 +625,27 @@ def _dump_mapping_like(value: Any) -> dict[str, Any]:
 		if hasattr(value, key):
 			result[key] = getattr(value, key)
 	return result
+
+
+def _dump_json_mapping(value: Any) -> dict[str, Any]:
+	if value is None:
+		return {}
+	if isinstance(value, Mapping):
+		return dict(value)
+	dump = getattr(value, "model_dump", None)
+	if not callable(dump):
+		return {}
+	for kwargs in (
+		{"mode": "json", "exclude_none": True},
+		{"exclude_none": True},
+		{},
+	):
+		try:
+			dumped = dump(**kwargs)
+		except TypeError:
+			continue
+		return dict(dumped) if isinstance(dumped, Mapping) else {}
+	return {}
 
 
 def _details_dict(value: Any) -> dict[str, Any]:
@@ -601,8 +706,25 @@ def _optional_int(value: Any) -> int | None:
 	return None
 
 
+def _optional_float(value: Any) -> float | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int | float):
+		return float(value)
+	if isinstance(value, str) and value.strip():
+		try:
+			return float(value)
+		except ValueError:
+			return None
+	return None
+
+
 def _optional_str(value: Any) -> str | None:
 	return value if isinstance(value, str) and value else None
+
+
+def _optional_bool(value: Any) -> bool | None:
+	return value if isinstance(value, bool) else None
 
 
 def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]]:

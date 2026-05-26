@@ -28,6 +28,9 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
    - input tokens, cached input tokens when reported, output tokens, and total tokens
    - model name used by each call
    - reasoning effort used by each call when applicable
+   - request and response metadata that can affect output shape, including
+     `max_output_tokens`, `temperature`, `top_p`, text verbosity, truncation,
+     response status, incomplete details, service tier, and `store`
    - local estimated cost in USD using `values.py` pricing constants
    - response image count, because image inputs/outputs are accounted for as tokens by the model provider when they are part of a generative call
 
@@ -158,8 +161,28 @@ dashboard-consumed payload includes:
 	"llm_usage": {
 		"calls": [
 			{
+				"tier": "user_facing",
 				"model": "gpt-5.4-2026-03-05",
+				"schema_name": "simple_chat_tool",
+				"response_id": "resp_...",
+				"response_status": "completed",
+				"incomplete_details": null,
 				"reasoning_effort": "low",
+				"reasoning_effort_actual": "low",
+				"reasoning_context_actual": "current_turn",
+				"max_output_tokens_requested": 8192,
+				"max_output_tokens_actual": 8192,
+				"temperature_requested": null,
+				"temperature_actual": 1.0,
+				"top_p_requested": null,
+				"top_p_actual": 0.98,
+				"text_verbosity_requested": "medium",
+				"text_verbosity_actual": "medium",
+				"text_format_type_requested": "json_schema",
+				"text_format_type_actual": "json_schema",
+				"truncation_actual": "disabled",
+				"store_requested": false,
+				"store_actual": false,
 				"input_tokens": 0,
 				"cached_input_tokens": 0,
 				"output_tokens": 0,
@@ -167,11 +190,17 @@ dashboard-consumed payload includes:
 				"estimated_cost_usd": 0.0,
 				"service_tier_requested": "default",
 				"service_tier_actual": "default",
+				"input_token_details": {
+					"cached_tokens": 0
+				},
+				"output_token_details": {
+					"reasoning_tokens": 0
+				},
 				"pricing_source": "values.py"
 			}
 		],
 		"total": {
-			"call_count": 0,
+			"call_count": 1,
 			"input_tokens": 0,
 			"cached_input_tokens": 0,
 			"output_tokens": 0,

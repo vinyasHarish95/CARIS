@@ -15,12 +15,20 @@ from backend.llm import (
 )
 
 
-def _fake_response(*, output_text=None, output=None, usage=None, service_tier=None):
+def _fake_response(
+	*,
+	output_text=None,
+	output=None,
+	usage=None,
+	service_tier=None,
+	**attrs,
+):
 	return SimpleNamespace(
 		output_text=output_text,
 		output=list(output or ()),
 		usage=usage,
 		service_tier=service_tier,
+		**attrs,
 	)
 
 
@@ -100,7 +108,26 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 ) -> None:
 	response = _fake_response(
 		output_text='{"type":"z"}',
+		id="resp_123",
+		status="completed",
+		incomplete_details=None,
+		max_output_tokens=64,
+		temperature=1.0,
+		top_p=0.98,
+		text={
+			"format": {
+				"type": "json_schema",
+				"name": "t",
+			},
+			"verbosity": "medium",
+		},
+		reasoning={
+			"context": "current_turn",
+			"effort": "low",
+		},
 		service_tier="default",
+		store=False,
+		truncation="disabled",
 		usage={
 			"input_tokens": 100,
 			"output_tokens": 20,
@@ -121,8 +148,28 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	)
 
 	assert result.usage is not None
+	assert result.usage.tier == "user_facing"
 	assert result.usage.model == "gpt-5.4-2026-03-05"
+	assert result.usage.schema_name == "t"
+	assert result.usage.response_id == "resp_123"
+	assert result.usage.response_status == "completed"
+	assert result.usage.incomplete_details is None
 	assert result.usage.reasoning_effort == "low"
+	assert result.usage.reasoning_effort_actual == "low"
+	assert result.usage.reasoning_context_actual == "current_turn"
+	assert result.usage.max_output_tokens_requested == 64
+	assert result.usage.max_output_tokens_actual == 64
+	assert result.usage.temperature_requested is None
+	assert result.usage.temperature_actual == 1.0
+	assert result.usage.top_p_requested is None
+	assert result.usage.top_p_actual == 0.98
+	assert result.usage.text_verbosity_requested == "medium"
+	assert result.usage.text_verbosity_actual == "medium"
+	assert result.usage.text_format_type_requested == "json_schema"
+	assert result.usage.text_format_type_actual == "json_schema"
+	assert result.usage.truncation_actual == "disabled"
+	assert result.usage.store_requested is False
+	assert result.usage.store_actual is False
 	assert result.usage.input_tokens == 100
 	assert result.usage.cached_input_tokens == 10
 	assert result.usage.output_tokens == 20
@@ -130,6 +177,9 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.output_token_details == {"reasoning_tokens": 5}
 	assert result.usage.estimated_cost_usd == pytest.approx(0.0005275)
 	assert result.usage.as_details()["reasoning_effort"] == "low"
+	assert result.usage.as_details()["temperature_requested"] is None
+	assert result.usage.as_details()["temperature_actual"] == 1.0
+	assert result.usage.as_details()["top_p_actual"] == 0.98
 	assert result.usage.service_tier_requested == "default"
 	assert result.usage.service_tier_actual == "default"
 	assert result.usage.as_details()["service_tier_requested"] == "default"
@@ -421,11 +471,18 @@ def test_parse_strict_json_output_accepts_duplicates_rejects_distinct() -> None:
 
 
 def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) -> None:
-	response = _fake_response(output_text='{"type":"z"}')
+	response = _fake_response(
+		output_text='{"type":"z"}',
+		max_output_tokens=64,
+		temperature=0.0,
+		top_p=0.98,
+		reasoning={"effort": "none", "context": "current_turn"},
+		usage={"input_tokens": 1, "output_tokens": 2, "total_tokens": 3},
+	)
 	calls = _install_fake_client(monkeypatch, response)
 	monkeypatch.setenv("CARIS_OPENAI_SERVICE_TIER", "priority")
 
-	generate_structured_llm_response(
+	result = generate_structured_llm_response(
 		tier="rag_ingestion",
 		instructions="sys",
 		input="hi",
@@ -437,6 +494,13 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 	assert "include" not in calls[0]
 	assert calls[0]["temperature"] == 0.0
 	assert calls[0]["service_tier"] == "default"
+	assert result.usage is not None
+	assert result.usage.temperature_requested == 0.0
+	assert result.usage.temperature_actual == 0.0
+	assert result.usage.top_p_requested is None
+	assert result.usage.top_p_actual == 0.98
+	assert result.usage.reasoning_effort == "none"
+	assert result.usage.reasoning_effort_actual == "none"
 
 
 def test_generate_structured_llm_response_rag_ingestion_uses_mini_and_effort_none(

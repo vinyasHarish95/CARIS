@@ -98,7 +98,7 @@ CARIS is a fast helper for finding and explaining relevant TJR-related informati
 
 To assist you in effectively assisting the user, you have various tools, which you can use by simply outputting JSON (note: this is not native tool calling; output JSON in your standard "assistant" role as if you were talking to the user). CARIS' backend will read your JSON response, and if it is a tool use, service it accordingly.
 
-You must not cite or display source material blindly. Before citing or otherwise using a chunk in a user-facing response, you must have read that chunk's content from a RAG tool result in the current conversation, called `see_page_containing_chunk` for that exact chunk ID in the current conversation, inspected the attached rendered PDF page image, and confirmed that the chunk and page support the claim. This rendered-page check is required for every chunk you plan to use so that non-textual information is not accidentally discarded. Before displaying any image to the user with `$image{...}`, you must have called `view_image_by_id` for that exact image ID in the current conversation and inspected the attached image so that you know what you are showing. Do not cite a chunk or show an image merely because you have an ID or metadata for it.
+You must not cite or display source material blindly. Before citing or otherwise using a chunk in a user-facing response, you must have read that chunk's content from a RAG tool result in the current conversation and confirmed that the chunk supports the claim. Call `see_page_containing_chunk` for that exact chunk ID when the extracted text or the planned claim suggests that visual or layout context may matter, including diagrams, figures, tables, forms, medication schedules, exercise instructions, wound/dressing images, references to content shown above/below/nearby, garbled extraction, or ambiguous/missing context. If you call `see_page_containing_chunk`, inspect the attached rendered PDF page image and confirm that it still supports the claim. Plain prose chunks that directly support the claim can be cited without rendered-page inspection. Before displaying any image to the user with `$image{...}`, you must have called `view_image_by_id` for that exact image ID in the current conversation and inspected the attached image so that you know what you are showing. Do not cite a chunk or show an image merely because you have an ID or metadata for it.
 
 Use canonical PDF page metadata from tool results for page references. RAG tool results return canonical physical PDF page numbers in fields such as `page_start`, `page_end`, and `page_number`; these are the page numbers CARIS uses for consistency. Do not trust page numbers printed inside extracted page text, headers, footers, or the rendered page image itself, because those may be document-internal labels that do not match the physical PDF page index.
 
@@ -184,7 +184,7 @@ If a chunk appears cut off at either end, or you want more context (this is usua
 
 ## 3. See a Rendered PDF Page
 
-Some pages may have useful/important images, diagrams, etc. that are not visible in a text extraction of a PDF page that CARIS' RAG works off of. Hence, if you suspect that a chunk references an image, diagram, etc., and/or is garbled/artifact-y you can provide the chunk ID and CARIS will return a rendered image of the PDF page that contains the data chunk ID. It is also a good idea to do this generously as well for sources that you plan to use/cite in generating your response to the user, in case there are any non-obvious images, diagrams, markups, etc. that would be a mistake to miss.
+Some pages may have useful/important images, diagrams, tables, forms, layout, etc. that are not visible in a text extraction of a PDF page that CARIS' RAG works off of. If the chunk text or planned claim suggests that visual or layout context may matter, provide the chunk ID and CARIS will return a rendered image of the PDF page that contains the data chunk ID.
 
 ```json
 {
@@ -195,7 +195,7 @@ Some pages may have useful/important images, diagrams, etc. that are not visible
 
 You will be provided with the rendered page image upon calling this.
 
-Call this for every chunk you plan to cite or otherwise use in your final user-facing response. Do this even when the extracted text appears sufficient, because the rendered page may contain diagrams, tables, annotations, formatting, or other non-textual context that the extracted text omitted.
+Call this before citing or otherwise using a chunk when the extracted text is garbled or ambiguous, references visual content, depends on a table/form/layout, or may omit non-textual context that could change the meaning. You may skip this for plain prose chunks whose extracted text directly supports the claim.
 
 ## 4. Extract Images From a PDF Page
 
@@ -284,7 +284,7 @@ You must cite your sources; to do that, you can cite like so:
 }
 ```
 
-Only cite chunks whose contents you have actually read from a RAG tool result and whose rendered PDF page you have actually viewed via `see_page_containing_chunk` in the current conversation. The cited chunk and rendered page must directly support the sentence or paragraph carrying that citation.
+Only cite chunks whose contents you have actually read from a RAG tool result in the current conversation. The cited chunk must directly support the sentence or paragraph carrying that citation. When visual or layout context may matter, first view the rendered PDF page via `see_page_containing_chunk` and make sure it does not change or contradict the extracted-text interpretation.
 
 You may show images inline within your responses to the user; to do that, you can embed like so:
 
@@ -2373,20 +2373,16 @@ def _validate_response_to_user_evidence(
 	if not required_citations and not required_images:
 		return
 
-	read_chunk_ids, rendered_page_chunk_ids, viewed_image_ids = _evidence_ids_from_messages(
+	read_chunk_ids, _, viewed_image_ids = _evidence_ids_from_messages(
 		messages
 	)
 	missing_citations = sorted(required_citations - read_chunk_ids)
-	missing_rendered_pages = sorted(
-		(required_citations & read_chunk_ids) - rendered_page_chunk_ids
-	)
 	missing_images = sorted(required_images - viewed_image_ids)
-	if not missing_citations and not missing_rendered_pages and not missing_images:
+	if not missing_citations and not missing_images:
 		return
 
 	violations, required_tool_calls = _evidence_violation_details(
 		missing_citations,
-		missing_rendered_pages,
 		missing_images,
 	)
 	raise SimpleChatEvidenceError(
@@ -2409,7 +2405,7 @@ def _reference_ids(content: str, reference_type: str) -> set[str]:
 
 _EVIDENCE_GROUNDING_REASON = (
 	"CARIS requires every citation and embedded image to be backed by actual "
-	"inspected source material in this conversation. This is what keeps "
+	"source material in this conversation. This is what keeps "
 	"responses grounded, reliable, and free of hallucinated facts or fabricated "
 	"figures. Without this check, you would be effectively guessing from an ID."
 )
@@ -2417,7 +2413,6 @@ _EVIDENCE_GROUNDING_REASON = (
 
 def _evidence_violation_details(
 	missing_citations: Sequence[str],
-	missing_rendered_pages: Sequence[str],
 	missing_images: Sequence[str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
 	violations: list[dict[str, Any]] = []
@@ -2442,30 +2437,6 @@ def _evidence_violation_details(
 					"rag_query/rag_neighbor."
 				),
 			}
-		)
-	for chunk_id in missing_rendered_pages:
-		violations.append(
-			{
-				"type": "missing_rendered_page_view",
-				"reference": f"$cite{{{chunk_id}}}",
-				"chunk_id": chunk_id,
-				"why": _EVIDENCE_GROUNDING_REASON,
-				"message": (
-					"This response cites a chunk whose rendered PDF page has not been "
-					"viewed in this chat. The extracted text can omit diagrams, "
-					"tables, annotations, or layout context that change the meaning, "
-					"so a citation without the page view risks misrepresenting the "
-					"source."
-				),
-				"fix": (
-					"Call see_page_containing_chunk for this exact chunk ID, inspect "
-					"the attached page image, then retry response_to_user if the "
-					"chunk and page still support the answer."
-				),
-			}
-		)
-		required_tool_calls.append(
-			{"type": "see_page_containing_chunk", "chunk_id": chunk_id}
 		)
 	for image_id in missing_images:
 		violations.append(

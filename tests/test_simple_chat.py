@@ -256,13 +256,13 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "The `\"query\"` can be in three different forms" in SYSTEM_PROMPT
 	assert "Ten initial retrievals is a good recommended count" in SYSTEM_PROMPT
 	assert "do not request any overlapping ranges" in SYSTEM_PROMPT
-	assert "It is also a good idea to do this generously" in SYSTEM_PROMPT
+	assert "If the chunk text or planned claim suggests" in SYSTEM_PROMPT
 	assert "This is used in conjunction with (5) below" in SYSTEM_PROMPT
 	assert "must not cite or display source material blindly" in SYSTEM_PROMPT
 	assert "called `view_image_by_id` for that exact image ID" in SYSTEM_PROMPT
 	assert "Only cite chunks whose contents you have actually read" in SYSTEM_PROMPT
-	assert "rendered-page check is required for every chunk" in SYSTEM_PROMPT
-	assert "Call this for every chunk you plan to cite" in SYSTEM_PROMPT
+	assert "Plain prose chunks that directly support the claim can be cited" in SYSTEM_PROMPT
+	assert "You may skip this for plain prose chunks" in SYSTEM_PROMPT
 	assert "Be proactive with image inspection" in SYSTEM_PROMPT
 	assert (
 		"Do not tell the user that you cannot reliably describe an image"
@@ -752,9 +752,8 @@ def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> No
 	assert "required_tool_calls" in error_payload
 
 
-def test_simple_chat_rejects_citation_before_rendered_page_view(
+def test_simple_chat_allows_citation_after_chunk_read_without_rendered_page_view(
 	monkeypatch,
-	caplog,
 ) -> None:
 	monkeypatch.setattr(
 		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
@@ -776,36 +775,24 @@ def test_simple_chat_rejects_citation_before_rendered_page_view(
 					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
 				}
 			),
-			json.dumps({"type": "see_page_containing_chunk", "chunk_id": chunk_id}),
-			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
-				}
-			),
 		]
 	)
 	dispatcher = SimpleChatToolDispatcher(
 		rag_query=lambda query, n_res: [_retrieved_chunk(chunk_id)],
-		page_renderer=lambda requested_id: PdfRenderedPage(
-			source=_source(requested_id),
-			image=_image("pdfpage_" + requested_id),
-		),
 	)
 	service = SimpleChatService(
 		dispatcher=dispatcher,
 		llm_responder=lambda messages: next(responses),
 	)
 
-	with caplog.at_level(logging.INFO, logger="backend.simple_chat"):
-		result = service.handle_user_message("test-chat", "What about urgent symptoms?")
+	result = service.handle_user_message("test-chat", "What about urgent symptoms?")
 	chat = service.get_or_create_chat("test-chat")
 
 	assert (
 		result.response
 		== f"Call your care team for urgent symptoms $cite{{{chunk_id}}}."
 	)
-	assert result.tool_iterations == 4
+	assert result.tool_iterations == 2
 	error_payloads = [
 		json.loads(message["content"])
 		for message in chat.messages
@@ -813,16 +800,10 @@ def test_simple_chat_rejects_citation_before_rendered_page_view(
 		and isinstance(message["content"], str)
 		and "SimpleChatEvidenceError" in message["content"]
 	]
-	assert error_payloads
-	assert error_payloads[0]["violations"][0]["type"] == "missing_rendered_page_view"
-	assert error_payloads[0]["required_tool_calls"] == [
-		{"type": "see_page_containing_chunk", "chunk_id": chunk_id}
-	]
-	assert "violations=" in caplog.text
-	assert "required_tool_calls=" in caplog.text
+	assert error_payloads == []
 
 
-def test_simple_chat_allows_citation_after_chunk_read_and_page_view(
+def test_simple_chat_allows_citation_after_chunk_read_and_optional_page_view(
 	monkeypatch,
 ) -> None:
 	monkeypatch.setattr(

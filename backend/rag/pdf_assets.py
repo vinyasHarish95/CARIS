@@ -5,21 +5,27 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from io import BytesIO
+import base64
+import hashlib
 import logging
 import mimetypes
 from pathlib import Path
 import re
 import threading
 import time
+from typing import Literal
 
 from psycopg import sql
+from psycopg.types.json import Jsonb
 
 from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
 from backend.rag.logs import try_write_rag_log
 from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR
+from version import CARIS_VERSION
 
 
 DEFAULT_PAGE_RENDER_SCALE: float = 2.0
+PDF_VISUAL_ASSET_GENERATOR_SLUG: str = "caris/pdf-visual-asset-data-url-v1"
 _CHUNK_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _IMAGE_ID_RE = re.compile(r"^(?:pdfpage_[0-9a-f]{64}|pdfimg_[0-9a-f]{64}_[0-9]+)$")
 # pypdfium2 / PDFium is not safe to use concurrently on the same document, but
@@ -91,6 +97,17 @@ class PdfImageAsset:
 class PdfRenderedPage:
 	source: PdfChunkPageSource
 	image: PdfImageAsset
+
+
+@dataclass(frozen=True)
+class PdfVisualAsset:
+	asset_id: str
+	asset_kind: Literal["rendered_page", "extracted_image"]
+	image: PdfImageAsset
+	data_url: str
+	data_hash: str
+	data_url_hash: str
+	generator_slug: str = PDF_VISUAL_ASSET_GENERATOR_SLUG
 
 
 def load_chunk_page_source(
@@ -277,6 +294,288 @@ def get_pdf_image_by_id(
 	raise UnknownPdfImageIdError(f"Unknown PDF image id: {image_id}")
 
 
+def build_pdf_visual_asset(image: PdfImageAsset) -> PdfVisualAsset:
+	"""Build the display-compatible data URL form used for LLM image input."""
+	display_image = _display_compatible_image(image)
+	data_url = _image_data_url(display_image.mime_type, display_image.data)
+	return PdfVisualAsset(
+		asset_id=display_image.image_id,
+		asset_kind=_asset_kind_for_image_id(display_image.image_id),
+		image=display_image,
+		data_url=data_url,
+		data_hash=_sha3_bytes(display_image.data),
+		data_url_hash=_sha3_text(data_url),
+	)
+
+
+def get_or_create_pdf_visual_asset(
+	image_id: str,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+	rag_docs_dir: str | Path = DEFAULT_RAG_DOCS_DIR,
+	image_loader=None,
+) -> PdfVisualAsset:
+	"""Load a persisted visual asset or regenerate and persist it deterministically."""
+	try:
+		existing = load_pdf_visual_asset(image_id, tables, rag_docs_dir)
+	except Exception as exc:
+		logger.debug("Unable to load persisted PDF visual asset; regenerating", exc_info=True)
+		_log_pdf_visual_asset_event(
+			"WARNING",
+			"pdf_visual_asset.load_failed",
+			image_id,
+			tables,
+			exc,
+		)
+		existing = None
+	if existing is not None:
+		return existing
+
+	loader = image_loader or (
+		lambda requested_id: get_pdf_image_by_id(
+			requested_id,
+			tables=tables,
+			rag_docs_dir=rag_docs_dir,
+		)
+	)
+	try:
+		image = loader(image_id)
+	except Exception as exc:
+		_log_pdf_visual_asset_event(
+			"WARNING",
+			"pdf_visual_asset.regenerate_failed",
+			image_id,
+			tables,
+			exc,
+		)
+		raise
+	asset = build_pdf_visual_asset(image)
+	if asset.asset_id != image_id:
+		raise UnknownPdfImageIdError("PDF visual asset loader returned a different image")
+	try:
+		store_pdf_visual_asset(asset, tables)
+	except Exception as exc:
+		logger.debug("Unable to store regenerated PDF visual asset", exc_info=True)
+		_log_pdf_visual_asset_event(
+			"WARNING",
+			"pdf_visual_asset.store_failed",
+			image_id,
+			tables,
+			exc,
+		)
+	return asset
+
+
+def persist_pdf_visual_asset(
+	image: PdfImageAsset,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+) -> PdfVisualAsset:
+	"""Build and opportunistically persist a visual asset without blocking chat."""
+	asset = build_pdf_visual_asset(image)
+	try:
+		store_pdf_visual_asset(asset, tables)
+	except Exception as exc:
+		logger.debug("Unable to persist PDF visual asset", exc_info=True)
+		_log_pdf_visual_asset_event(
+			"WARNING",
+			"pdf_visual_asset.store_failed",
+			asset.asset_id,
+			tables,
+			exc,
+		)
+	return asset
+
+
+def load_pdf_visual_asset(
+	asset_id: str,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+	rag_docs_dir: str | Path = DEFAULT_RAG_DOCS_DIR,
+) -> PdfVisualAsset | None:
+	if not isinstance(asset_id, str) or not _IMAGE_ID_RE.fullmatch(asset_id):
+		raise UnknownPdfImageIdError("Invalid PDF visual asset id")
+
+	tables.validate()
+	with connect_rag() as conn:
+		with conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						asset_id,
+						source_doc_id,
+						source_dc_id,
+						asset_kind,
+						image_index,
+						page_number,
+						page_start,
+						page_end,
+						document_name,
+						filename,
+						name,
+						mime_type,
+						width,
+						height,
+						data,
+						data_hash,
+						data_url,
+						data_url_hash,
+						generator_slug
+					FROM {}
+					WHERE asset_id = %s
+					"""
+				).format(sql.Identifier(tables.pdf_visual_assets)),
+				(asset_id,),
+			).fetchone()
+	if row is None:
+		return None
+
+	data = bytes(row[14])
+	data_hash = row[15]
+	data_url = row[16]
+	data_url_hash = row[17]
+	actual_data_hash = _sha3_bytes(data)
+	actual_data_url_hash = _sha3_text(data_url)
+	if actual_data_hash != data_hash or actual_data_url_hash != data_url_hash:
+		_log_pdf_visual_asset_event(
+			"ERROR",
+			"pdf_visual_asset.hash_mismatch",
+			asset_id,
+			tables,
+			details={
+				"stored_data_hash": data_hash,
+				"actual_data_hash": actual_data_hash,
+				"stored_data_url_hash": data_url_hash,
+				"actual_data_url_hash": actual_data_url_hash,
+			},
+		)
+		return None
+
+	source = PdfChunkPageSource(
+		chunk_id=row[2],
+		document_id=row[1],
+		document_name=row[8],
+		filename=row[9],
+		page_start=int(row[6]),
+		page_end=int(row[7]),
+		page_number=int(row[5]),
+		chunk_content="",
+		source_path=Path(rag_docs_dir) / row[9],
+	)
+	image = PdfImageAsset(
+		image_id=row[0],
+		source=source,
+		image_index=int(row[4]),
+		name=row[10],
+		mime_type=row[11],
+		data=data,
+		width=int(row[12]) if row[12] is not None else None,
+		height=int(row[13]) if row[13] is not None else None,
+	)
+	return PdfVisualAsset(
+		asset_id=row[0],
+		asset_kind=row[3],
+		image=image,
+		data_hash=data_hash,
+		data_url=data_url,
+		data_url_hash=data_url_hash,
+		generator_slug=row[18],
+	)
+
+
+def store_pdf_visual_asset(
+	asset: PdfVisualAsset,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+) -> None:
+	"""Persist a derived visual asset so persisted chats can be replayed fully."""
+	tables.validate()
+	image = asset.image
+	source = image.source
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						asset_id,
+						source_doc_id,
+						source_dc_id,
+						asset_kind,
+						image_index,
+						page_number,
+						page_start,
+						page_end,
+						document_name,
+						filename,
+						name,
+						mime_type,
+						width,
+						height,
+						data,
+						data_hash,
+						data_url,
+						data_url_hash,
+						generator_slug,
+						details,
+						caris_version
+					)
+					VALUES (
+						%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+						%s, %s, %s, %s, %s, %s, %s
+					)
+					ON CONFLICT (asset_id) DO UPDATE
+					SET source_doc_id = EXCLUDED.source_doc_id,
+						source_dc_id = EXCLUDED.source_dc_id,
+						asset_kind = EXCLUDED.asset_kind,
+						image_index = EXCLUDED.image_index,
+						page_number = EXCLUDED.page_number,
+						page_start = EXCLUDED.page_start,
+						page_end = EXCLUDED.page_end,
+						document_name = EXCLUDED.document_name,
+						filename = EXCLUDED.filename,
+						name = EXCLUDED.name,
+						mime_type = EXCLUDED.mime_type,
+						width = EXCLUDED.width,
+						height = EXCLUDED.height,
+						data = EXCLUDED.data,
+						data_hash = EXCLUDED.data_hash,
+						data_url = EXCLUDED.data_url,
+						data_url_hash = EXCLUDED.data_url_hash,
+						generator_slug = EXCLUDED.generator_slug,
+						details = EXCLUDED.details,
+						updated_at = now(),
+						caris_version = EXCLUDED.caris_version
+					"""
+				).format(sql.Identifier(tables.pdf_visual_assets)),
+				(
+					asset.asset_id,
+					source.document_id,
+					source.chunk_id,
+					asset.asset_kind,
+					image.image_index,
+					source.page_number,
+					source.page_start,
+					source.page_end,
+					source.document_name,
+					source.filename,
+					image.name,
+					image.mime_type,
+					image.width,
+					image.height,
+					image.data,
+					asset.data_hash,
+					asset.data_url,
+					asset.data_url_hash,
+					asset.generator_slug,
+					Jsonb(
+						{
+							"source_path_name": source.source_path.name,
+							"caris_version": CARIS_VERSION,
+						}
+					),
+					CARIS_VERSION,
+				),
+			)
+
+
 def _require_chunk_source(
 	chunk_id: str,
 	tables: RagTableNames,
@@ -286,6 +585,63 @@ def _require_chunk_source(
 	if source is None:
 		raise ChunkPageSourceMissingError(f"Unknown RAG chunk id: {chunk_id}")
 	return source
+
+
+def _display_compatible_image(image: PdfImageAsset) -> PdfImageAsset:
+	if image.mime_type in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+		return image
+	from PIL import Image
+
+	with Image.open(BytesIO(image.data)) as pil_image:
+		output = BytesIO()
+		pil_image.save(output, format="PNG")
+		return PdfImageAsset(
+			image_id=image.image_id,
+			source=image.source,
+			image_index=image.image_index,
+			name=f"{Path(image.name).stem}.png" if image.name else "image.png",
+			mime_type="image/png",
+			data=output.getvalue(),
+			width=image.width,
+			height=image.height,
+		)
+
+
+def _image_data_url(mime_type: str, data: bytes) -> str:
+	return f"data:{mime_type};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def _asset_kind_for_image_id(
+	image_id: str,
+) -> Literal["rendered_page", "extracted_image"]:
+	if image_id.startswith("pdfpage_"):
+		return "rendered_page"
+	return "extracted_image"
+
+
+def _log_pdf_visual_asset_event(
+	level: Literal["DEBUG", "INFO", "WARNING", "ERROR"],
+	event: str,
+	image_id: str,
+	tables: RagTableNames,
+	exc: Exception | None = None,
+	details: Mapping[str, object] | None = None,
+) -> None:
+	payload: dict[str, object] = {"image_id": image_id}
+	if exc is not None:
+		payload["error_type"] = type(exc).__name__
+		payload["error_message"] = str(exc)
+	if details:
+		payload.update(details)
+	try_write_rag_log(level, event, payload, tables=tables, source=__name__)
+
+
+def _sha3_bytes(data: bytes) -> str:
+	return hashlib.sha3_256(data).hexdigest()
+
+
+def _sha3_text(text: str) -> str:
+	return hashlib.sha3_256(text.encode("utf-8")).hexdigest()
 
 
 def _extract_images_with_pypdf(source: PdfChunkPageSource) -> tuple[PdfImageAsset, ...]:

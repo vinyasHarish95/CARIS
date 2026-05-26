@@ -57,10 +57,14 @@ CREATE TABLE simple_chat_visible_messages (
 `simple_chats.model_messages` stores the replayable Responses input history
 needed to continue the conversation after restart. Rendered PDF pages and
 extracted image bytes are not persisted in this JSON payload; persisted replay
-keeps the text/metadata tool result and marks that image bytes should be
-re-requested if visual inspection is needed after restart. This avoids turning
-the chat table into a binary artifact store while preserving the visible
-transcript and enough context for follow-up source checks.
+keeps the text/metadata tool result and marks that image bytes were omitted from
+the chat row. Before each LLM call, SimpleChat rehydrates every such omitted
+visual by loading or regenerating the deterministic asset from
+`pdf_visual_assets` / `rag_docs/` and reattaching the `input_image` part. This
+keeps chat rows lean without making restarted conversations visually lossy. If
+the source PDF and any persisted derived asset are unavailable, CARIS supplies a
+structured missing-visual notice to the LLM so the conversation can continue
+without pretending the image was inspected.
 
 ---
 

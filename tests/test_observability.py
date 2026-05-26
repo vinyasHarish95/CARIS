@@ -29,6 +29,7 @@ TEST_TABLES = RagTableNames(
 	documents="test_obs_rag_documents",
 	document_chunks="test_obs_rag_document_chunks",
 	document_chunk_embeddings="test_obs_rag_document_chunk_embeddings",
+	pdf_visual_assets="test_obs_pdf_visual_assets",
 	rag_logs="test_obs_rag_logs",
 )
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(

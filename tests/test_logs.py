@@ -20,6 +20,7 @@ TEST_TABLES = RagTableNames(
 	documents="test_logs_documents",
 	document_chunks="test_logs_document_chunks",
 	document_chunk_embeddings="test_logs_document_chunk_embeddings",
+	pdf_visual_assets="test_logs_pdf_visual_assets",
 	rag_logs="test_logs_rag_logs",
 )
 

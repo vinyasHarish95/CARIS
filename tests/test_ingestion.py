@@ -33,6 +33,7 @@ TEST_TABLES = RagTableNames(
 	documents="test_ingestion_documents",
 	document_chunks="test_ingestion_document_chunks",
 	document_chunk_embeddings="test_ingestion_document_chunk_embeddings",
+	pdf_visual_assets="test_ingestion_pdf_visual_assets",
 	rag_logs="test_ingestion_logs",
 )
 

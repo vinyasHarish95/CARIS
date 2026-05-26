@@ -6,7 +6,6 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import base64
 import json
 import logging
 from queue import Queue
@@ -59,15 +58,17 @@ from backend.rag import (
 	find_similar_chunks,
 	get_pdf_image_by_id,
 	get_neighbor_chunk,
+	get_or_create_pdf_visual_asset,
 	hash_text,
 	load_chunk_page_source,
 	load_manifest,
 	new_rag_id,
+	persist_pdf_visual_asset,
 	render_page_containing_chunk,
 	try_write_rag_log,
 	user_input_log_details,
 )
-from backend.rag.pdf_assets import PdfImageAsset, PdfRenderedPage
+from backend.rag.pdf_assets import PdfImageAsset, PdfRenderedPage, PdfVisualAsset
 from constants import MAX_RAG_RESULTS
 from version import CARIS_VERSION
 
@@ -964,11 +965,124 @@ def _annotate_persisted_tool_image_part(part: dict[str, Any]) -> dict[str, Any]:
 	}:
 		return part
 	payload["persisted_image_replay"] = (
-		"Image bytes are not stored in persisted chat state; call the relevant "
-		"image/page tool again if visual inspection is needed after a restart."
+		"Image bytes are omitted from persisted chat JSON and restored from "
+		"pdf_visual_assets/rag_docs before LLM replay."
 	)
 	part["text"] = _json_text(payload)
 	return part
+
+
+def _rehydrate_persisted_image_replays(
+	messages: Sequence[dict[str, Any]],
+	visual_asset_loader: Callable[[str], PdfVisualAsset],
+	tables: RagTableNames | None = None,
+) -> list[dict[str, Any]]:
+	rehydrated: list[dict[str, Any]] = []
+	for message in messages:
+		copy = dict(message)
+		content = copy.get("content")
+		if isinstance(content, list):
+			copy["content"] = _rehydrate_content_parts(
+				content,
+				visual_asset_loader,
+				tables,
+			)
+		rehydrated.append(copy)
+	return rehydrated
+
+
+def _rehydrate_content_parts(
+	parts: Sequence[Any],
+	visual_asset_loader: Callable[[str], PdfVisualAsset],
+	tables: RagTableNames | None,
+) -> list[dict[str, Any]]:
+	rehydrated: list[dict[str, Any]] = []
+	for part in parts:
+		if not isinstance(part, Mapping):
+			continue
+		if part.get("type") != "input_text":
+			rehydrated.append(dict(part))
+			continue
+		payload = _parse_json_maybe(part.get("text"))
+		if not isinstance(payload, dict) or "persisted_image_replay" not in payload:
+			rehydrated.append(dict(part))
+			continue
+		rehydrated.extend(
+			_rehydrated_image_tool_parts(payload, visual_asset_loader, tables)
+		)
+	return rehydrated
+
+
+def _rehydrated_image_tool_parts(
+	payload: dict[str, Any],
+	visual_asset_loader: Callable[[str], PdfVisualAsset],
+	tables: RagTableNames | None,
+) -> list[dict[str, Any]]:
+	image_id = _image_id_from_tool_payload(payload)
+	if image_id is None:
+		return [
+			{
+				"type": "input_text",
+				"text": _json_text(_unavailable_visual_asset_payload(payload, None)),
+			}
+		]
+	try:
+		visual_asset = visual_asset_loader(image_id)
+	except Exception as exc:
+		logger.warning(
+			"Unable to rehydrate persisted PDF visual asset: image_id=%s error=%s",
+			image_id,
+			type(exc).__name__,
+		)
+		if tables is not None:
+			try_write_rag_log(
+				"WARNING",
+				"simple_chat.pdf_visual_asset_rehydrate_failed",
+				{
+					"image_id": image_id,
+					"error_type": type(exc).__name__,
+					"error_message": str(exc),
+				},
+				tables=tables,
+				source=__name__,
+			)
+		return [
+			{
+				"type": "input_text",
+				"text": _json_text(_unavailable_visual_asset_payload(payload, image_id)),
+			}
+		]
+
+	clean_payload = json.loads(json.dumps(payload, default=str))
+	clean_payload.pop("persisted_image_replay", None)
+	return _image_model_content(clean_payload, visual_asset)
+
+
+def _image_id_from_tool_payload(payload: Mapping[str, Any]) -> str | None:
+	image = payload.get("image")
+	if isinstance(image, Mapping):
+		image_id = image.get("image_id")
+		if isinstance(image_id, str) and image_id.strip():
+			return image_id.strip()
+	return None
+
+
+def _unavailable_visual_asset_payload(
+	payload: Mapping[str, Any],
+	image_id: str | None,
+) -> dict[str, Any]:
+	return {
+		"type": "pdf_visual_asset_unavailable",
+		"original_tool_result_type": payload.get("type"),
+		"image_id": image_id,
+		"chunk_id": payload.get("chunk_id"),
+		"source": payload.get("source") or payload.get("page"),
+		"message": (
+			"A previously available PDF page/image could not be restored from "
+			"persisted chat state. Continue the conversation, but do not treat "
+			"this missing visual as inspected evidence."
+		),
+	}
 
 
 def _persistable_visible_messages(
@@ -1116,6 +1230,7 @@ class SimpleChatToolDispatcher:
 		page_image_extractor: Callable[[str], tuple[PdfImageAsset, ...]]
 		| None = None,
 		image_loader: Callable[[str], PdfImageAsset] | None = None,
+		visual_asset_loader: Callable[[str], PdfVisualAsset] | None = None,
 	) -> None:
 		self.tables = tables
 		self.rag_docs_dir = rag_docs_dir
@@ -1146,6 +1261,14 @@ class SimpleChatToolDispatcher:
 				image_id,
 				tables=self.tables,
 				rag_docs_dir=self.rag_docs_dir,
+			)
+		)
+		self.visual_asset_loader = visual_asset_loader or (
+			lambda image_id: get_or_create_pdf_visual_asset(
+				image_id,
+				tables=self.tables,
+				rag_docs_dir=self.rag_docs_dir,
+				image_loader=self.image_loader,
 			)
 		)
 
@@ -1330,16 +1453,17 @@ class SimpleChatToolDispatcher:
 	def _dispatch_see_page(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
 		chunk_id = _required_str(request_data, "chunk_id")
 		rendered_page = self.page_renderer(chunk_id)
+		visual_asset = persist_pdf_visual_asset(rendered_page.image, self.tables)
 		payload = {
 			"type": "see_page_containing_chunk_result",
 			"chunk_id": chunk_id,
-			"page": _image_source_payload(rendered_page.image),
-			"image": _image_metadata_payload(rendered_page.image),
+			"page": _image_source_payload(visual_asset.image),
+			"image": _image_metadata_payload(visual_asset.image),
 			"note": "The rendered page image is attached to this backend tool result.",
 		}
 		return ToolDispatchResult(
 			terminal=False,
-			model_content=_image_model_content(payload, rendered_page.image),
+			model_content=_image_model_content(payload, visual_asset),
 		)
 
 	def _dispatch_image_ids(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
@@ -1361,15 +1485,16 @@ class SimpleChatToolDispatcher:
 	def _dispatch_view_image(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
 		image_id = _required_str(request_data, "image_id")
 		image = self.image_loader(image_id)
+		visual_asset = persist_pdf_visual_asset(image, self.tables)
 		payload = {
 			"type": "view_image_by_id_result",
-			"image": _image_metadata_payload(image),
-			"source": _image_source_payload(image),
+			"image": _image_metadata_payload(visual_asset.image),
+			"source": _image_source_payload(visual_asset.image),
 			"note": "The requested image is attached to this backend tool result.",
 		}
 		return ToolDispatchResult(
 			terminal=False,
-			model_content=_image_model_content(payload, image),
+			model_content=_image_model_content(payload, visual_asset),
 		)
 
 	def _dispatch_response_to_user(
@@ -1380,6 +1505,12 @@ class SimpleChatToolDispatcher:
 		if not content.strip():
 			raise SimpleChatToolInputError("response content must be non-empty")
 		return ToolDispatchResult(terminal=True, visible_response=content)
+
+	def get_visual_asset(self, image_id: str) -> PdfVisualAsset:
+		return self.visual_asset_loader(image_id)
+
+	def get_image_asset(self, image_id: str) -> PdfImageAsset:
+		return self.get_visual_asset(image_id).image
 
 
 class SimpleChatService:
@@ -1493,6 +1624,11 @@ class SimpleChatService:
 		try:
 			for iteration in range(1, MAX_SIMPLE_CHAT_TOOL_ITERATIONS + 1):
 				last_iteration = iteration
+				model_messages = _rehydrate_persisted_image_replays(
+					model_messages,
+					self.dispatcher.get_visual_asset,
+					self.dispatcher.tables,
+				)
 				logger.info(
 					"Starting SimpleChat LLM call: chat_hash=%s iteration=%s model_messages=%s",
 					chat_hash,
@@ -1817,7 +1953,7 @@ class SimpleChatService:
 		)
 
 	def get_image_asset(self, image_id: str) -> PdfImageAsset:
-		return self.dispatcher.image_loader(image_id)
+		return self.dispatcher.get_image_asset(image_id)
 
 	def render_visible_parts(self, content: str) -> list[dict[str, Any]]:
 		return render_visible_chat_parts(content, self.get_image_asset)
@@ -2908,13 +3044,11 @@ def _image_source_payload(image: PdfImageAsset) -> dict[str, Any]:
 
 def _image_model_content(
 	payload: Mapping[str, Any],
-	image: PdfImageAsset,
+	visual_asset: PdfVisualAsset,
 ) -> list[dict[str, str]]:
-	mime_type, data = _display_compatible_image_bytes(image)
-	data_url = f"data:{mime_type};base64,{base64.b64encode(data).decode('ascii')}"
 	return [
 		{"type": "input_text", "text": _json_text(payload)},
-		{"type": "input_image", "image_url": data_url},
+		{"type": "input_image", "image_url": visual_asset.data_url},
 	]
 
 

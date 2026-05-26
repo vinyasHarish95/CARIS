@@ -46,6 +46,7 @@ class RagTableNames:
 	documents: str = "documents"
 	document_chunks: str = "document_chunks"
 	document_chunk_embeddings: str = "document_chunk_embeddings"
+	pdf_visual_assets: str = "pdf_visual_assets"
 	rag_logs: str = "rag_logs"
 
 	def validate(self) -> None:
@@ -53,6 +54,7 @@ class RagTableNames:
 			self.documents,
 			self.document_chunks,
 			self.document_chunk_embeddings,
+			self.pdf_visual_assets,
 			self.rag_logs,
 		):
 			if not _IDENTIFIER_RE.fullmatch(table_name):
@@ -180,10 +182,11 @@ def connect_rag() -> Iterator[Connection]:
 def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 	tables.validate()
 	logger.info(
-		"Initializing RAG schema: documents=%s chunks=%s embeddings=%s logs=%s",
+		"Initializing RAG schema: documents=%s chunks=%s embeddings=%s visual_assets=%s logs=%s",
 		tables.documents,
 		tables.document_chunks,
 		tables.document_chunk_embeddings,
+		tables.pdf_visual_assets,
 		tables.rag_logs,
 	)
 	with connect_rag() as conn:
@@ -194,6 +197,7 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 				conn.execute(migration_sql)
 			conn.execute(_create_document_chunks_table_sql(tables))
 			conn.execute(_create_document_chunk_embeddings_table_sql(tables))
+			conn.execute(_create_pdf_visual_assets_table_sql(tables))
 			conn.execute(_create_rag_logs_table_sql(tables))
 			for index_sql in _create_rag_index_sql(tables):
 				conn.execute(index_sql)
@@ -391,10 +395,11 @@ def insert_prepared_rag_document(
 def drop_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 	tables.validate()
 	logger.debug(
-		"Dropping RAG schema if it exists: documents=%s chunks=%s embeddings=%s logs=%s",
+		"Dropping RAG schema if it exists: documents=%s chunks=%s embeddings=%s visual_assets=%s logs=%s",
 		tables.documents,
 		tables.document_chunks,
 		tables.document_chunk_embeddings,
+		tables.pdf_visual_assets,
 		tables.rag_logs,
 	)
 	with connect_rag() as conn:
@@ -407,6 +412,11 @@ def drop_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 			conn.execute(
 				sql.SQL("DROP TABLE IF EXISTS {}").format(
 					sql.Identifier(tables.document_chunk_embeddings)
+				)
+			)
+			conn.execute(
+				sql.SQL("DROP TABLE IF EXISTS {}").format(
+					sql.Identifier(tables.pdf_visual_assets)
 				)
 			)
 			conn.execute(
@@ -464,12 +474,18 @@ def rag_schema_exists(tables: RagTableNames = DEFAULT_RAG_TABLES) -> bool:
 		with conn.transaction():
 			rows = conn.execute(
 				"""
-				SELECT to_regclass(%s), to_regclass(%s), to_regclass(%s), to_regclass(%s)
+				SELECT
+					to_regclass(%s),
+					to_regclass(%s),
+					to_regclass(%s),
+					to_regclass(%s),
+					to_regclass(%s)
 				""",
 				(
 					tables.documents,
 					tables.document_chunks,
 					tables.document_chunk_embeddings,
+					tables.pdf_visual_assets,
 					tables.rag_logs,
 				),
 			).fetchone()
@@ -1339,6 +1355,48 @@ def _create_document_chunk_embeddings_table_sql(tables: RagTableNames) -> sql.Co
 	)
 
 
+def _create_pdf_visual_assets_table_sql(tables: RagTableNames) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			asset_id text PRIMARY KEY CHECK (
+				asset_id ~ '^(pdfpage_[0-9a-f]{{64}}|pdfimg_[0-9a-f]{{64}}_[0-9]+)$'
+			),
+			source_doc_id char(64) NOT NULL REFERENCES {}(doc_id)
+				ON DELETE CASCADE,
+			source_dc_id char(64) NOT NULL REFERENCES {}(dc_id)
+				ON DELETE CASCADE,
+			asset_kind text NOT NULL CHECK (
+				asset_kind IN ('rendered_page', 'extracted_image')
+			),
+			image_index integer NOT NULL CHECK (image_index >= 0),
+			page_number integer NOT NULL CHECK (page_number >= 1),
+			page_start integer NOT NULL CHECK (page_start >= 1),
+			page_end integer NOT NULL CHECK (page_end >= page_start),
+			document_name text NOT NULL CHECK (length(btrim(document_name)) > 0),
+			filename text NOT NULL CHECK (length(btrim(filename)) > 0),
+			name text NOT NULL CHECK (length(btrim(name)) > 0),
+			mime_type text NOT NULL CHECK (length(btrim(mime_type)) > 0),
+			width integer CHECK (width IS NULL OR width >= 0),
+			height integer CHECK (height IS NULL OR height >= 0),
+			data bytea NOT NULL,
+			data_hash char(64) NOT NULL,
+			data_url text NOT NULL CHECK (length(btrim(data_url)) > 0),
+			data_url_hash char(64) NOT NULL,
+			generator_slug text NOT NULL CHECK (length(btrim(generator_slug)) > 0),
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.pdf_visual_assets),
+		sql.Identifier(tables.documents),
+		sql.Identifier(tables.document_chunks),
+	)
+
+
 def _create_rag_logs_table_sql(tables: RagTableNames) -> sql.Composed:
 	return sql.SQL(
 		"""
@@ -1384,6 +1442,22 @@ def _create_rag_index_sql(tables: RagTableNames) -> tuple[sql.Composed, ...]:
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (source_dc_id)").format(
 			sql.Identifier(f"{tables.document_chunk_embeddings}_source_dc_id_idx"),
 			sql.Identifier(tables.document_chunk_embeddings),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (source_dc_id)").format(
+			sql.Identifier(f"{tables.pdf_visual_assets}_source_dc_id_idx"),
+			sql.Identifier(tables.pdf_visual_assets),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (source_doc_id)").format(
+			sql.Identifier(f"{tables.pdf_visual_assets}_source_doc_id_idx"),
+			sql.Identifier(tables.pdf_visual_assets),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (asset_kind)").format(
+			sql.Identifier(f"{tables.pdf_visual_assets}_asset_kind_idx"),
+			sql.Identifier(tables.pdf_visual_assets),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (updated_at)").format(
+			sql.Identifier(f"{tables.pdf_visual_assets}_updated_at_idx"),
+			sql.Identifier(tables.pdf_visual_assets),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
 			sql.Identifier(f"{tables.rag_logs}_created_at_idx"),

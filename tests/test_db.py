@@ -22,6 +22,7 @@ TEST_TABLES = RagTableNames(
 	documents="test_rag_documents",
 	document_chunks="test_rag_document_chunks",
 	document_chunk_embeddings="test_rag_document_chunk_embeddings",
+	pdf_visual_assets="test_rag_pdf_visual_assets",
 	rag_logs="test_rag_logs",
 )
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
@@ -281,6 +282,10 @@ def test_initialize_rag_schema_creates_supporting_indexes() -> None:
 			f"{TEST_TABLES.documents}_active_filename_idx",
 			f"{TEST_TABLES.documents}_deleted_at_idx",
 			f"{TEST_TABLES.document_chunk_embeddings}_source_dc_id_idx",
+			f"{TEST_TABLES.pdf_visual_assets}_source_dc_id_idx",
+			f"{TEST_TABLES.pdf_visual_assets}_source_doc_id_idx",
+			f"{TEST_TABLES.pdf_visual_assets}_asset_kind_idx",
+			f"{TEST_TABLES.pdf_visual_assets}_updated_at_idx",
 			f"{TEST_TABLES.rag_logs}_created_at_idx",
 		}
 

@@ -9,6 +9,7 @@ import uuid
 
 import pytest
 import backend.simple_chat as simple_chat_module
+from psycopg import sql
 from backend.entrypoint import create_app
 from backend.auth import create_user
 from backend.rag import (
@@ -17,9 +18,13 @@ from backend.rag import (
 	RetrievedChunk,
 	RetrievedDocument,
 	RetrievedDocumentChunk,
+	build_pdf_visual_asset,
+	connect_rag,
 	drop_observability_schema,
 	drop_rag_schema,
 	initialize_observability_schema,
+	load_pdf_visual_asset,
+	persist_pdf_visual_asset,
 )
 from backend.rag.pdf_assets import PdfChunkPageSource, PdfImageAsset, PdfRenderedPage
 from backend.simple_chat import (
@@ -39,6 +44,7 @@ TEST_TABLES = RagTableNames(
 	documents="test_simple_chat_rag_documents",
 	document_chunks="test_simple_chat_rag_document_chunks",
 	document_chunk_embeddings="test_simple_chat_rag_document_chunk_embeddings",
+	pdf_visual_assets="test_simple_chat_pdf_visual_assets",
 	rag_logs="test_simple_chat_rag_logs",
 )
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
@@ -469,6 +475,168 @@ def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() ->
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
+
+
+def test_pdf_visual_asset_store_round_trips_display_data_url() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		image = _image()
+		with connect_rag() as conn:
+			with conn.transaction():
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (
+							doc_id,
+							emb_mod_slug,
+							extractor_slug,
+							name,
+							filename,
+							content_hash,
+							extracted_text_hash
+						)
+						VALUES (%s, %s, %s, %s, %s, %s, %s)
+						"""
+					).format(sql.Identifier(TEST_TABLES.documents)),
+					(
+						image.source.document_id,
+						"openai/text-embedding-3-large",
+						"pdfminer.six==20260107",
+						image.source.document_name,
+						image.source.filename,
+						"c" * 64,
+						"d" * 64,
+					),
+				)
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (
+							dc_id,
+							source_doc_id,
+							chunk_idx,
+							content,
+							content_hash,
+							page_start,
+							page_end
+						)
+						VALUES (%s, %s, %s, %s, %s, %s, %s)
+						"""
+					).format(sql.Identifier(TEST_TABLES.document_chunks)),
+					(
+						image.source.chunk_id,
+						image.source.document_id,
+						0,
+						"content",
+						"e" * 64,
+						image.source.page_start,
+						image.source.page_end,
+					),
+				)
+
+		asset = persist_pdf_visual_asset(image, TEST_TABLES)
+		loaded = load_pdf_visual_asset(image.image_id, TEST_TABLES)
+
+		assert loaded is not None
+		assert loaded.asset_id == asset.asset_id
+		assert loaded.data_hash == asset.data_hash
+		assert loaded.data_url == asset.data_url
+		assert loaded.image.data == image.data
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_simple_chat_rehydrates_persisted_image_bytes_before_llm_call() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		image = _image()
+		image_payload = {
+			"type": "view_image_by_id_result",
+			"image": {
+				"image_id": image.image_id,
+				"name": image.name,
+				"mime_type": image.mime_type,
+				"source": {"chunk_id": image.source.chunk_id},
+			},
+			"note": "The requested image is attached to this backend tool result.",
+		}
+		store = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES)
+		chat = store.get_or_create("rehydrate-chat", user.user_id)
+		with chat.lock:
+			chat.messages = [
+				{"role": "user", "content": "Show me the image."},
+				{
+					"role": "user",
+					"content": [
+						{"type": "input_text", "text": json.dumps(image_payload)},
+						{"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+					],
+				},
+			]
+			chat.visible_messages = [{"role": "user", "content": "Show me the image."}]
+			snapshot = simple_chat_module._snapshot_chat_for_save(chat)  # noqa: SLF001
+		store.save(snapshot)
+
+		seen_messages = []
+		service = SimpleChatService(
+			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
+			dispatcher=SimpleChatToolDispatcher(
+				visual_asset_loader=lambda image_id: build_pdf_visual_asset(image)
+			),
+			llm_responder=lambda messages: (
+				seen_messages.append(list(messages))
+				or json.dumps({"type": "response_to_user", "content": "Done."})
+			),
+		)
+
+		result = service.handle_user_message("rehydrate-chat", "Continue.", user.user_id)
+
+		assert result.response == "Done."
+		historical_tool_result = seen_messages[0][1]["content"]
+		assert historical_tool_result[0]["type"] == "input_text"
+		assert historical_tool_result[1]["type"] == "input_image"
+		assert historical_tool_result[1]["image_url"].startswith(
+			"data:image/png;base64,"
+		)
+		assert "persisted_image_replay" not in historical_tool_result[0]["text"]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_simple_chat_replaces_unavailable_persisted_image_with_structured_notice() -> None:
+	image_payload = {
+		"type": "view_image_by_id_result",
+		"image": {"image_id": "pdfimg_" + "a" * 64 + "_0"},
+		"persisted_image_replay": "image omitted",
+	}
+	messages = [
+		{
+			"role": "user",
+			"content": [{"type": "input_text", "text": json.dumps(image_payload)}],
+		}
+	]
+
+	rehydrated = simple_chat_module._rehydrate_persisted_image_replays(  # noqa: SLF001
+		messages,
+		lambda image_id: (_ for _ in ()).throw(RuntimeError("source gone")),
+	)
+
+	payload = json.loads(rehydrated[0]["content"][0]["text"])
+	assert payload["type"] == "pdf_visual_asset_unavailable"
+	assert payload["image_id"] == "pdfimg_" + "a" * 64 + "_0"
+	assert "input_image" not in [part["type"] for part in rehydrated[0]["content"]]
 
 
 def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None:

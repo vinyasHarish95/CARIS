@@ -98,6 +98,30 @@ class RagLog:
 	source: str
 	run_id: str | None
 	details: dict # persisted as jsonb
+
+
+@dataclass
+class PdfVisualAsset:
+	asset_id: str # e.g. "pdfpage_<chunk_id>" or "pdfimg_<chunk_id>_<idx>"
+	source_doc_id: str # REFERENCES Document.doc_id; ON DELETE CASCADE
+	source_dc_id: str # REFERENCES DocumentChunk.dc_id; ON DELETE CASCADE
+	asset_kind: Literal["rendered_page", "extracted_image"]
+	image_index: int
+	page_number: int
+	page_start: int
+	page_end: int
+	document_name: str
+	filename: str
+	name: str
+	mime_type: str
+	width: int | None
+	height: int | None
+	data: bytes # display-compatible image bytes
+	data_hash: str # sha3_256 of display-compatible image bytes
+	data_url: str # model-facing data URL
+	data_url_hash: str # sha3_256 of the model-facing data URL
+	generator_slug: str
+	details: dict # persisted as jsonb
 ```
 
 ---
@@ -164,6 +188,45 @@ CREATE TABLE document_chunk_embeddings (
 );
 ```
 
+Table: `pdf_visual_assets`
+
+`pdf_visual_assets` is an explicit approved exception to the no-cache policy.
+It stores deterministic derived PDF visual assets so persisted chats can be
+replayed with full visual fidelity without storing base64 image payloads inside
+`simple_chats.model_messages`. The table is keyed by deterministic asset IDs,
+has strong source FKs, and cascades on hard deletes so it does not grow
+unbounded.
+
+```sql
+CREATE TABLE pdf_visual_assets (
+	asset_id text PRIMARY KEY CHECK (
+		asset_id ~ '^(pdfpage_[0-9a-f]{64}|pdfimg_[0-9a-f]{64}_[0-9]+)$'
+	),
+	source_doc_id char(64) NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+	source_dc_id char(64) NOT NULL REFERENCES document_chunks(dc_id) ON DELETE CASCADE,
+	asset_kind text NOT NULL CHECK (asset_kind IN ('rendered_page', 'extracted_image')),
+	image_index integer NOT NULL CHECK (image_index >= 0),
+	page_number integer NOT NULL CHECK (page_number >= 1),
+	page_start integer NOT NULL CHECK (page_start >= 1),
+	page_end integer NOT NULL CHECK (page_end >= page_start),
+	document_name text NOT NULL CHECK (length(btrim(document_name)) > 0),
+	filename text NOT NULL CHECK (length(btrim(filename)) > 0),
+	name text NOT NULL CHECK (length(btrim(name)) > 0),
+	mime_type text NOT NULL CHECK (length(btrim(mime_type)) > 0),
+	width integer CHECK (width IS NULL OR width >= 0),
+	height integer CHECK (height IS NULL OR height >= 0),
+	data bytea NOT NULL,
+	data_hash char(64) NOT NULL,
+	data_url text NOT NULL CHECK (length(btrim(data_url)) > 0),
+	data_url_hash char(64) NOT NULL,
+	generator_slug text NOT NULL CHECK (length(btrim(generator_slug)) > 0),
+	details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0)
+);
+```
+
 Table: `rag_logs`
 
 ```sql
@@ -190,6 +253,14 @@ CREATE INDEX IF NOT EXISTS documents_active_filename_idx
 CREATE INDEX IF NOT EXISTS documents_deleted_at_idx ON documents (deleted_at);
 CREATE INDEX IF NOT EXISTS document_chunk_embeddings_source_dc_id_idx
 	ON document_chunk_embeddings (source_dc_id);
+CREATE INDEX IF NOT EXISTS pdf_visual_assets_source_dc_id_idx
+	ON pdf_visual_assets (source_dc_id);
+CREATE INDEX IF NOT EXISTS pdf_visual_assets_source_doc_id_idx
+	ON pdf_visual_assets (source_doc_id);
+CREATE INDEX IF NOT EXISTS pdf_visual_assets_asset_kind_idx
+	ON pdf_visual_assets (asset_kind);
+CREATE INDEX IF NOT EXISTS pdf_visual_assets_updated_at_idx
+	ON pdf_visual_assets (updated_at);
 CREATE INDEX IF NOT EXISTS rag_logs_created_at_idx ON rag_logs (created_at);
 ```
 

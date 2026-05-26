@@ -89,7 +89,7 @@
 			box-shadow: 0 1px 3px rgba(23, 33, 31, 0.06);
 			display: grid;
 			gap: 10px;
-			margin-bottom: 18px;
+			margin: 12px 0 0;
 			padding: 12px 14px;
 		}
 		.job-progress[hidden] {
@@ -299,10 +299,6 @@
 		{% if error %}
 			<div class="error-alert">{{ error }}</div>
 		{% endif %}
-		<section class="job-progress" role="status" aria-live="polite" {{ "" if active_job_id else "hidden" }}>
-			<md-linear-progress indeterminate></md-linear-progress>
-			<div class="job-status-text">{{ active_status_message or "Working on your response..." }}</div>
-		</section>
 		<section class="message-list" data-chat-id="{{ chat_id }}" data-active-job-id="{{ active_job_id or '' }}">
 			{% for message in messages %}
 				<article class="message message-{{ message.role }}">
@@ -324,6 +320,10 @@
 				rows="4"
 				required>
 			</md-outlined-text-field>
+			<section class="job-progress" role="status" aria-live="polite" {{ "" if active_job_id else "hidden" }}>
+				<md-linear-progress indeterminate></md-linear-progress>
+				<div class="job-status-text">{{ active_status_message or "Working on your response..." }}</div>
+			</section>
 			<div class="composer-actions">
 				<md-filled-button type="submit">Send</md-filled-button>
 			</div>
@@ -339,6 +339,14 @@
 			gfm: true,
 			breaks: false
 		});
+
+		const POLL_INTERVAL_MS = 100;
+		const POLL_RETRY_INTERVAL_MS = 1000;
+		const MAX_CONSECUTIVE_POLL_ERRORS = 5;
+
+		function delay(ms) {
+			return new Promise((resolve) => setTimeout(resolve, ms));
+		}
 
 		function escapeHtml(value) {
 			const span = document.createElement("span");
@@ -434,26 +442,62 @@
 			panel.hidden = !visible;
 		}
 
-		async function pollJob(pollUrl, submitButton) {
-			let lastPayload = null;
-			while (true) {
-				const response = await fetch(pollUrl, { headers: { "Accept": "application/json" } });
-				const payload = await response.json();
-				lastPayload = payload;
-				setJobProgress(payload.status_message, true);
-				if (payload.status === "finished" || payload.status === "failed") {
-					if (payload.rendered_messages) {
-						replaceRenderedMessages(payload.rendered_messages);
-					}
-					setJobProgress(payload.status_message, false);
-					if (payload.status === "failed" && payload.error) {
-						throw new Error(payload.error);
-					}
-					return payload;
-				}
-				await new Promise((resolve) => setTimeout(resolve, 1000));
+		function setComposerBusy(submitButton, busy, label = "Send") {
+			const form = submitButton?.closest("form");
+			if (form) {
+				form.dataset.busy = busy ? "true" : "false";
 			}
-			return lastPayload;
+			if (submitButton) {
+				submitButton.disabled = busy;
+				submitButton.textContent = busy ? label : "Send";
+			}
+		}
+
+		async function fetchJobPayload(pollUrl) {
+			const response = await fetch(pollUrl, { headers: { "Accept": "application/json" } });
+			const payload = await response.json();
+			if (!response.ok) {
+				throw new Error(payload.error || `Status check failed with HTTP ${response.status}.`);
+			}
+			return payload;
+		}
+
+		async function pollJob(pollUrl, submitButton) {
+			let consecutiveErrors = 0;
+			setComposerBusy(submitButton, true, "Sending");
+			try {
+				while (true) {
+					let payload = null;
+					try {
+						payload = await fetchJobPayload(pollUrl);
+						consecutiveErrors = 0;
+					} catch (error) {
+						consecutiveErrors += 1;
+						if (consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+							throw new Error(
+								`Unable to check response status after ${consecutiveErrors} attempts. Please refresh the page.`
+							);
+						}
+						setJobProgress("Connection issue while checking status. Retrying...", true);
+						await delay(POLL_RETRY_INTERVAL_MS);
+						continue;
+					}
+					setJobProgress(payload.status_message, true);
+					if (payload.status === "finished" || payload.status === "failed") {
+						if (payload.rendered_messages) {
+							replaceRenderedMessages(payload.rendered_messages);
+						}
+						setJobProgress(payload.status_message, false);
+						if (payload.status === "failed" && payload.error) {
+							throw new Error(payload.error);
+						}
+						return payload;
+					}
+					await delay(POLL_INTERVAL_MS);
+				}
+			} finally {
+				setComposerBusy(submitButton, false);
+			}
 		}
 
 		hydrateServerMessages();
@@ -470,14 +514,14 @@
 			const form = event.currentTarget;
 			const field = form.querySelector("md-outlined-text-field[name='message']");
 			const submitButton = form.querySelector("md-filled-button[type='submit']");
+			if (form.dataset.busy === "true") {
+				return;
+			}
 			const message = field?.value ?? "";
 			if (!String(message).trim()) {
 				return;
 			}
-			if (submitButton) {
-				submitButton.disabled = true;
-				submitButton.textContent = "Sending";
-			}
+			setComposerBusy(submitButton, true, "Sending");
 			try {
 				const response = await fetch(location.pathname, {
 					method: "POST",
@@ -506,10 +550,7 @@
 					list.prepend(alert);
 				}
 			} finally {
-				if (submitButton) {
-					submitButton.disabled = false;
-					submitButton.textContent = "Send";
-				}
+				setComposerBusy(submitButton, false);
 			}
 		});
 	</script>

@@ -24,9 +24,20 @@ import paramiko
 APP_USER = "flaskapp"
 APP_MODULE = "backend.entrypoint"
 PROCESS_PATTERN = r"backend[.]entrypoint"
-PROTECTED_TOP_LEVEL_NAMES = {".env", ".venv"}
+PROTECTED_TOP_LEVEL_NAMES = {".env", ".local", ".venv"}
 SKIP_ZIP_NAMES = {"__MACOSX", ".DS_Store"}
 DEPLOY_INTERNAL_PREFIXES = (".deploy_stage_", ".deploy_backup_")
+UV_INSTALL_URL = "https://astral.sh/uv/install.sh"
+UV_LOOKUP_SCRIPT = """
+uv_bin=$(command -v uv || true)
+if [ -z "$uv_bin" ] && [ -x "$HOME/.local/bin/uv" ]; then
+    uv_bin="$HOME/.local/bin/uv"
+fi
+if [ -z "$uv_bin" ]; then
+    echo "uv is not installed. Run the menu's uv install/check option first." >&2
+    exit 1
+fi
+"""
 
 CONNECT_TIMEOUT_SECONDS = 15
 AUTH_TIMEOUT_SECONDS = 20
@@ -142,7 +153,7 @@ def validate_deploy_zip(zip_path):
             payload_prefix, file_entries = _payload_file_entries(zf)
 
             required_paths = (
-                "requirements.txt",
+                "pyproject.toml",
                 "backend/entrypoint.py",
                 "rag_docs/manifest.json",
             )
@@ -765,9 +776,10 @@ def start_server(ssh):
 
     start_cmd = f"""
 cd ~
-test -x .venv/bin/python
+test -f pyproject.toml
+{UV_LOOKUP_SCRIPT}
 log_start=$(wc -l < server.log 2>/dev/null || echo 0)
-nohup .venv/bin/python -m {q(APP_MODULE)} >> server.log 2>&1 < /dev/null &
+nohup "$uv_bin" run python -m {q(APP_MODULE)} >> server.log 2>&1 < /dev/null &
 pid=$!
 echo "$pid" > server.pid
 
@@ -934,7 +946,7 @@ def system_stats(ssh):
 
 
 def clean_directory(ssh):
-    print("Cleaning flaskapp home directory (keeping .env and .venv)...")
+    print("Cleaning flaskapp home directory (keeping .env, .local, and .venv)...")
 
     clean_cmd = """
 cd ~
@@ -947,6 +959,7 @@ fi
 
 find "$home" -mindepth 1 -maxdepth 1 \
     ! -name ".env" \
+    ! -name ".local" \
     ! -name ".venv" \
     -exec rm -rf -- {} +
 """
@@ -1008,7 +1021,7 @@ stage_name = sys.argv[2]
 home = Path.home().resolve()
 work = home / (".deploy_extract_" + str(os.getpid()))
 stage = (home / stage_name).resolve()
-protected_names = {{".env", ".venv"}}
+protected_names = {{".env", ".local", ".venv"}}
 skip_names = {{"__MACOSX", ".DS_Store"}}
 reserved_prefixes = (".deploy_stage_", ".deploy_backup_")
 
@@ -1147,7 +1160,7 @@ from pathlib import Path
 stage_name = sys.argv[1]
 backup_name = sys.argv[2]
 home = Path.home().resolve()
-protected_names = {{".env", ".venv"}}
+protected_names = {{".env", ".local", ".venv"}}
 reserved_prefixes = (".deploy_stage_", ".deploy_backup_")
 
 def checked_child(name, prefix):
@@ -1285,7 +1298,7 @@ from pathlib import Path
 
 backup_name = sys.argv[1]
 home = Path.home().resolve()
-protected_names = {{".env", ".venv"}}
+protected_names = {{".env", ".local", ".venv"}}
 
 if not backup_name.startswith(".deploy_backup_") or "/" in backup_name or chr(92) in backup_name:
     raise RuntimeError(f"unsafe backup directory name: {{backup_name!r}}")
@@ -1351,46 +1364,40 @@ def upload_and_extract(ssh):
     return True
 
 
-def init_venv(ssh):
-    print("Initializing virtual environment...")
+def ensure_uv(ssh):
+    print("Ensuring uv is installed...")
 
-    cmd = """
+    cmd = f"""
 cd ~
 
-if [ ! -x .venv/bin/python ]; then
-    python3 -m venv .venv
+uv_bin=$(command -v uv || true)
+if [ -z "$uv_bin" ] && [ -x "$HOME/.local/bin/uv" ]; then
+    uv_bin="$HOME/.local/bin/uv"
 fi
 
-.venv/bin/python -m pip install --upgrade pip setuptools wheel
+if [ -n "$uv_bin" ]; then
+    "$uv_bin" --version
+    exit 0
+fi
+
+mkdir -p "$HOME/.local/bin"
+
+if command -v curl >/dev/null; then
+    curl -LsSf {q(UV_INSTALL_URL)} | env UV_UNMANAGED_INSTALL="$HOME/.local/bin" sh
+elif command -v wget >/dev/null; then
+    wget -qO- {q(UV_INSTALL_URL)} | env UV_UNMANAGED_INSTALL="$HOME/.local/bin" sh
+else
+    echo "Neither curl nor wget is available to install uv." >&2
+    exit 1
+fi
+
+"$HOME/.local/bin/uv" --version
 """
 
     success = run_as_flaskapp(ssh, cmd, timeout=LONG_COMMAND_TIMEOUT_SECONDS)
 
     if success:
-        print("Virtual environment is ready.")
-
-    return success
-
-
-def update_dependencies(ssh):
-    print("Updating dependencies...")
-
-    cmd = """
-cd ~
-
-if [ ! -x .venv/bin/python ]; then
-    python3 -m venv .venv
-fi
-
-test -f requirements.txt
-.venv/bin/python -m pip install --upgrade pip setuptools wheel
-.venv/bin/python -m pip install -r requirements.txt
-"""
-
-    success = run_as_flaskapp(ssh, cmd, timeout=LONG_COMMAND_TIMEOUT_SECONDS)
-
-    if success:
-        print("Dependencies installed successfully.")
+        print("uv is ready.")
 
     return success
 
@@ -1417,9 +1424,8 @@ def full_deploy(ssh):
 
     deploy_ok = False
 
-    if init_venv(ssh):
-        if update_dependencies(ssh):
-            deploy_ok = start_server(ssh)
+    if ensure_uv(ssh):
+        deploy_ok = start_server(ssh)
 
     if deploy_ok:
         print(f"Full deploy complete. Previous release backup: {backup_name}")
@@ -1496,15 +1502,14 @@ def main():
             print("4. Restart Server")
             print("5. View Logs (last 50 lines)")
             print("6. System Stats (RAM/CPU/Disk)")
-            print("7. Initialize Virtual Env (.venv)")
-            print("8. Update Dependencies (pip install)")
-            print("9. Clean Directory")
-            print("10. Upload, Validate & Promote Zip")
-            print("11. Full Deploy (Validate, Stage, Stop, Promote, Dependencies, Start)")
-            print("12. Live Tail Logs")
-            print("13. Exit")
+            print("7. Ensure uv Installed")
+            print("8. Clean Directory")
+            print("9. Upload, Validate & Promote Zip")
+            print("10. Full Deploy (Validate, Stage, Stop, Promote, Start)")
+            print("11. Live Tail Logs")
+            print("12. Exit")
 
-            choice = input("Select an option (1-13): ").strip()
+            choice = input("Select an option (1-12): ").strip()
 
             if choice == "1":
                 check_status(ssh)
@@ -1525,24 +1530,21 @@ def main():
                 system_stats(ssh)
                 pause_for_menu()
             elif choice == "7":
-                init_venv(ssh)
+                ensure_uv(ssh)
                 pause_for_menu()
             elif choice == "8":
-                update_dependencies(ssh)
-                pause_for_menu()
-            elif choice == "9":
                 clean_directory(ssh)
                 pause_for_menu()
-            elif choice == "10":
+            elif choice == "9":
                 upload_and_extract(ssh)
                 pause_for_menu()
-            elif choice == "11":
+            elif choice == "10":
                 full_deploy(ssh)
                 pause_for_menu()
-            elif choice == "12":
+            elif choice == "11":
                 live_tail_logs(ssh)
                 pause_for_menu()
-            elif choice == "13":
+            elif choice == "12":
                 print("Exiting...")
                 break
             else:

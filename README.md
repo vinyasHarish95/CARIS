@@ -29,7 +29,7 @@ Uses `pytest`. Lives in `tests`.
 Run tests with:
 
 ```powershell
-python -m pytest
+uv run python -m pytest
 ```
 
 # Running CARIS
@@ -39,8 +39,13 @@ First, copy `.env.example` into `.env` and fill it out with real values.
 Run the backend entrypoint with:
 
 ```powershell
-python -m backend.entrypoint
+uv run python -m backend.entrypoint
 ```
+
+CARIS uses uv for Python dependency and environment management. Project
+dependencies live in `pyproject.toml`; CARIS pins exact package versions there
+instead of committing `uv.lock`. `uv run` creates/syncs `.venv` before running
+the command when needed.
 
 ---
 

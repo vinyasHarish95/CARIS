@@ -35,9 +35,9 @@ sudo snap install hello-world
 sudo snap refresh
 ```
 
-Install nginx:
+Install curl and nginx:
 ```
-sudo apt install nginx -y
+sudo apt install curl nginx -y
 ```
 
 Set up nginx:
@@ -124,6 +124,12 @@ cd ~
 echo "POSTGRES_URL=postgresql://flaskapp@/flaskdb" > .env
 ```
 
+Install uv for the app user:
+```
+curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$HOME/.local/bin" sh
+~/.local/bin/uv --version
+```
+
 ---
 
 ## pgvector
@@ -147,8 +153,23 @@ sudo -u postgres psql -d flaskdb -c "SELECT extname, extversion FROM pg_extensio
 
 ---
 
+## App Runtime
+
+CARIS uses uv-native project dependency management. Dependencies are declared
+with exact pinned versions in `pyproject.toml`; `requirements.txt` is not used.
+`uv.lock` is intentionally ignored for simplicity since all deps are pinned.
+
+Run the app from the deployed project directory as `flaskapp`:
+```
+~/.local/bin/uv run python -m backend.entrypoint
+```
+
+---
+
 ## References
 
+- https://docs.astral.sh/uv/getting-started/installation/
+- https://docs.astral.sh/uv/guides/projects/
 - https://snapcraft.io/docs/tutorials/install-the-daemon/debian/
 - https://www.digitalocean.com/community/tutorials/how-to-install-nginx-on-debian-11
 - https://certbot.eff.org/instructions?ws=nginx&os=snap

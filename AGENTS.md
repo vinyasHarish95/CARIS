@@ -14,13 +14,15 @@ These rules are non-negotiable. You must follow them strictly and exactly.
 
 ---
 
-## pip
+## uv and Python dependencies
 
-Never install, upgrade, or otherwise modify `pip` packages beyond benign read-only operations like `pip list`, etc.
+CARIS uses uv for Python dependency and environment management.
 
-If you need a package to be installed, add it to requirements.txt, and then ask the user to install it manually.
+Use `uv run ...` for project commands. Do not manually create `.venv`; uv manages the project environment from `pyproject.toml`.
 
-Never create `.venv`, install/use `uv` (we use `pip` only and exclusively), etc. without explicit user permission.
+Never install, upgrade, or otherwise modify packages with `pip`. If a Python dependency needs to change, update the exact pinned versions in `pyproject.toml` as part of an explicitly approved dependency change.
+
+Do not install or upgrade the uv binary itself unless the user explicitly asks you to.
 
 ---
 

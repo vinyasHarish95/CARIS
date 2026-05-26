@@ -1148,10 +1148,19 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"marked/16.3.0" in response.data
 	assert b"@material/web@2.4.1/all.js/+esm" in response.data
 	assert b"md-outlined-text-field" in response.data
+	html = response.data.decode("utf-8")
+	assert (
+		html.index("<md-outlined-text-field")
+		< html.index('class="job-progress"')
+		< html.index('class="composer-actions"')
+	)
 	assert b"Inter" in response.data
 	assert b"function renderReferences" in response.data
 	assert b'class="references"' in response.data
 	assert b'class="references-divider"' in response.data
+	assert b"const POLL_INTERVAL_MS = 100;" in response.data
+	assert b"MAX_CONSECUTIVE_POLL_ERRORS" in response.data
+	assert b'form.dataset.busy === "true"' in response.data
 	assert response.headers["Cache-Control"] == "no-store, no-cache, must-revalidate"
 
 

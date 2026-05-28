@@ -623,6 +623,7 @@ md-checkbox {
 .json-block {
 	background: var(--caris-surface-container);
 	border-radius: var(--md-sys-shape-corner-small);
+	overflow-wrap: anywhere;
 	padding: 0.75rem;
 	white-space: pre-wrap;
 }
@@ -975,7 +976,11 @@ summary {
 	color: var(--caris-muted);
 	font-size: 0.78rem;
 	font-weight: 650;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	text-transform: uppercase;
+	white-space: nowrap;
 }
 
 .field-grid dd {
@@ -986,8 +991,6 @@ summary {
 .json-block {
 	border: 1px solid var(--caris-border);
 	margin: 0;
-	max-height: 360px;
-	overflow: auto;
 }
 
 .grid {

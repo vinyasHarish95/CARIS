@@ -31,7 +31,8 @@
 {% macro field_grid(row, fields) -%}
 	<dl class="field-grid">
 		{% for field in fields %}
-			<dt>{{ field|replace("duration_ms", "duration_s") }}</dt>
+			{% set label = field|replace("duration_ms", "duration_s") %}
+			<dt title="{{ label }}">{{ label }}</dt>
 			<dd>{{ render_value(field, row.get(field)) }}</dd>
 		{% endfor %}
 	</dl>
@@ -229,21 +230,6 @@
 							"created_at",
 							"caris_version"
 						]) }}
-						<form class="review-form" method="post" action="{{ url_for('admin_escalation_review', escalation_id=escalation.escalation_id) }}">
-							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-							<md-outlined-select name="review_status" label="Status" value="{{ escalation.review_status }}">
-								{% for status in ["new", "read"] %}
-									<md-select-option value="{{ status }}" {{ "selected" if status == escalation.review_status else "" }}>
-										<div slot="headline">{{ status }}</div>
-									</md-select-option>
-								{% endfor %}
-							</md-outlined-select>
-							<md-outlined-text-field name="review_notes" label="Review note"></md-outlined-text-field>
-							<md-filled-button type="submit">
-								<md-icon slot="icon">save</md-icon>
-								Save
-							</md-filled-button>
-						</form>
 					</details>
 				{% endfor %}
 			{% else %}

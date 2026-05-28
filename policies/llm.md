@@ -32,6 +32,9 @@ Pinned model names live in `config.py`; tier behavior lives in `backend/llm.py`.
 Changing either is a policy change and this file must be updated in the same
 change.
 
+CARIS intentionally remains pinned to the GPT-5.4 series even though OpenAI's
+latest-model guidance highlights newer GPT-5.5 models because GPT-5.5 is built on a newer pretrained base model, so its behavior may not be as predictable as the GPT-5.x up to 5.4 series. Moving to GPT-5.5 is a task and test for another day.
+
 `user_facing` generative calls also set OpenAI `service_tier` from
 `CARIS_OPENAI_SERVICE_TIER`. The default is `"default"`; allowed runtime values
 are `"default"`, `"priority"`, and `"auto"`. The knob is scoped to the
@@ -134,6 +137,8 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/guides/structured-outputs>
 - Latest model guide:
   <https://developers.openai.com/api/docs/guides/latest-model>
+- GPT-5.5 model reference:
+  <https://developers.openai.com/api/docs/models/gpt-5.5>
 - Prompt guidance and `phase`:
   <https://developers.openai.com/api/docs/guides/prompt-guidance>
 - Priority processing:

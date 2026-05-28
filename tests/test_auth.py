@@ -269,12 +269,15 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 
 		with app.test_client() as client:
 			unauthenticated = client.get("/simple_chat/test-chat")
+			login_page = client.get("/login")
+			csrf_token = _extract_csrf_token(login_page.data)
 			login_response = client.post(
 				"/login",
 				json={
 					"username": "admin",
 					"password": "correct horse battery staple",
 				},
+				headers={"X-CSRF-Token": csrf_token},
 			)
 			home_redirect_response = client.get("/home")
 			agree_page_response = client.get("/agree")
@@ -282,6 +285,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 			chat_response = client.post(
 				"/simple_chat/test-chat",
 				json={"message": "Hi"},
+				headers={"X-CSRF-Token": csrf_token},
 			)
 			chat_job_response = _wait_for_job(
 				client,
@@ -553,12 +557,15 @@ def test_account_change_password_requires_current_password() -> None:
 		)
 
 		with app.test_client() as client:
+			login_page = client.get("/login")
+			login_csrf_token = _extract_csrf_token(login_page.data)
 			login_response = client.post(
 				"/login",
 				json={
 					"username": "patient",
 					"password": "correct horse battery staple",
 				},
+				headers={"X-CSRF-Token": login_csrf_token},
 			)
 			account_page = client.get("/account")
 			csrf_token = _extract_csrf_token(account_page.data)
@@ -623,8 +630,18 @@ def test_signup_creates_user_role_and_logs_in() -> None:
 				},
 			)
 			blocked_home_response = client.get("/home")
-			bad_agree_response = client.post("/agree", json={"agree": False})
-			agree_response = client.post("/agree", json={"agree": True})
+			agree_page = client.get("/agree")
+			agree_csrf_token = _extract_csrf_token(agree_page.data)
+			bad_agree_response = client.post(
+				"/agree",
+				json={"agree": False},
+				headers={"X-CSRF-Token": agree_csrf_token},
+			)
+			agree_response = client.post(
+				"/agree",
+				json={"agree": True},
+				headers={"X-CSRF-Token": agree_csrf_token},
+			)
 			index_response = client.get("/")
 			home_response = client.get("/home")
 

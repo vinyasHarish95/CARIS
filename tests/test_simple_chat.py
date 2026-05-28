@@ -14,6 +14,7 @@ from backend.entrypoint import create_app
 from backend.auth import create_user
 from backend.rag import (
 	ObservabilityTableNames,
+	RagRetrievalResult,
 	RagTableNames,
 	RetrievedChunk,
 	RetrievedDocument,
@@ -713,6 +714,35 @@ def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> 
 	assert "see_page_containing_chunk" in payload["results"][0]["available_tool_calls"]
 
 
+def test_dispatcher_includes_rag_query_metrics_when_available() -> None:
+	dispatcher = SimpleChatToolDispatcher(
+		rag_query=lambda query, n_res: RagRetrievalResult(
+			results=[_retrieved_chunk()],
+			candidate_embedding_count=7,
+			unique_chunk_count=3,
+			embedding_duration_ms=12.5,
+			db_duration_ms=8.25,
+			duration_ms=20.75,
+		),
+	)
+
+	result = dispatcher.dispatch(
+		{
+			"type": "rag_query",
+			"query": "urgent symptoms",
+			"range_start": 0,
+			"range_end": 1,
+		}
+	)
+
+	payload = json.loads(result.model_content)
+
+	assert payload["candidate_embedding_count"] == 7
+	assert payload["unique_chunk_count"] == 3
+	assert payload["embedding_duration_ms"] == 12.5
+	assert payload["db_duration_ms"] == 8.25
+
+
 def test_batch_dispatch_caps_background_worker_count() -> None:
 	active_count = 0
 	max_active_count = 0
@@ -780,14 +810,8 @@ def test_dispatcher_passes_rag_query_document_filters() -> None:
 	}
 
 
-def test_dispatcher_treats_string_null_document_filters_as_unfiltered() -> None:
-	seen = []
-
-	def broad_query(query, n_res):
-		seen.append((query, n_res))
-		return [_retrieved_chunk()]
-
-	dispatcher = SimpleChatToolDispatcher(rag_query=broad_query)
+def test_dispatcher_rejects_string_null_document_filters() -> None:
+	dispatcher = SimpleChatToolDispatcher(rag_query=lambda query, n_res: [])
 
 	result = dispatcher.dispatch(
 		{
@@ -796,14 +820,14 @@ def test_dispatcher_treats_string_null_document_filters_as_unfiltered() -> None:
 			"range_start": 0,
 			"range_end": 1,
 			"document_name": "null",
-			"document_filename": " null ",
 		}
 	)
 
 	payload = json.loads(result.model_content)
 
-	assert seen == [("anesthesia", 1)]
-	assert payload["document_filter"] == {"name": None, "filename": None}
+	assert payload["type"] == "tool_error"
+	assert payload["error_type"] == "SimpleChatToolInputError"
+	assert "JSON null" in payload["message"]
 
 
 def test_dispatcher_maps_neighbor_direction_and_returns_neighbor_content() -> None:

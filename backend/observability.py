@@ -19,9 +19,9 @@ from backend.rag import (
 	DEFAULT_RAG_TABLES,
 	ObservabilityTableNames,
 	RagTableNames,
-	connect_rag,
 	hash_text,
 	new_rag_id,
+	run_rag_transaction,
 	should_log_plaintext_user_inputs,
 )
 from version import CARIS_VERSION
@@ -644,39 +644,40 @@ def write_chat_turn_observation(
 	"""Persist a complete chat-turn observation in one transaction."""
 	tables.validate()
 	rag_tables.validate()
-	with connect_rag() as conn:
-		with conn.transaction():
-			user_id = _existing_user_id(conn, tables, observation.user_id)
-			existing_chunks = _existing_chunk_refs(conn, rag_tables, observation)
-			existing_docs = _existing_doc_ids(conn, rag_tables, observation)
-			_insert_turn(conn, tables, observation, user_id)
-			for tool_call in observation.tool_calls:
-				_insert_tool_call(conn, tables, tool_call)
-				if tool_call.retrieval is not None:
-					_insert_retrieval(
-						conn,
-						tables,
-						tool_call.retrieval,
-						existing_chunks,
-						existing_docs,
-					)
-			for citation in observation.citations:
-				_insert_citation(
+	def _write(conn: Connection) -> None:
+		user_id = _existing_user_id(conn, tables, observation.user_id)
+		existing_chunks = _existing_chunk_refs(conn, rag_tables, observation)
+		existing_docs = _existing_doc_ids(conn, rag_tables, observation)
+		_insert_turn(conn, tables, observation, user_id)
+		for tool_call in observation.tool_calls:
+			_insert_tool_call(conn, tables, tool_call)
+			if tool_call.retrieval is not None:
+				_insert_retrieval(
 					conn,
 					tables,
-					citation,
+					tool_call.retrieval,
 					existing_chunks,
 					existing_docs,
 				)
-			for claim in observation.claims:
-				_insert_claim(conn, tables, claim)
-			_insert_claim_citations(conn, tables, observation)
-			for note in observation.notes:
-				_insert_note(conn, tables, note)
-			if observation.evaluation is not None:
-				_insert_evaluation(conn, tables, observation.evaluation)
-			for escalation in observation.escalations:
-				_insert_escalation(conn, tables, escalation)
+		for citation in observation.citations:
+			_insert_citation(
+				conn,
+				tables,
+				citation,
+				existing_chunks,
+				existing_docs,
+			)
+		for claim in observation.claims:
+			_insert_claim(conn, tables, claim)
+		_insert_claim_citations(conn, tables, observation)
+		for note in observation.notes:
+			_insert_note(conn, tables, note)
+		if observation.evaluation is not None:
+			_insert_evaluation(conn, tables, observation.evaluation)
+		for escalation in observation.escalations:
+			_insert_escalation(conn, tables, escalation)
+
+	run_rag_transaction(_write)
 
 
 def _insert_turn(

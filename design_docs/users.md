@@ -115,6 +115,22 @@ This is a deliberate usability tradeoff for older patients who may forget a
 password or have difficulty recovering access. It does not create background
 refresh: an unused session still expires after the configured lifetime.
 
+Session cookies are `HttpOnly` and `SameSite=Lax`. HTTPS deployments must set
+`CARIS_SESSION_COOKIE_SECURE=true`; direct local HTTP development can leave it
+false.
+
+Unsafe authenticated requests, including JSON requests, must include the
+session CSRF token via form field or `X-CSRF-Token`.
+
 The Flask signing key is loaded from repo-root `.secret_key`. If the file does
 not exist, the server creates it once and reuses it on future starts so routine
 server restarts do not invalidate existing session cookies.
+
+---
+
+## Sources
+
+- Flask built-in session cookie configuration:
+  <https://flask.palletsprojects.com/en/stable/config/>
+- OWASP CSRF prevention guidance:
+  <https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html>

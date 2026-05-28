@@ -50,12 +50,12 @@ from backend.rag import (
 	DEFAULT_RAG_DOCS_DIR,
 	DEFAULT_RAG_TABLES,
 	ObservabilityTableNames,
+	RagRetrievalResult,
 	RagTableNames,
 	RetrievedChunk,
 	RetrievedDocumentChunk,
-	connect_rag,
 	extract_images_from_page_by_chunk,
-	find_similar_chunks,
+	find_similar_chunks_with_metrics,
 	get_pdf_image_by_id,
 	get_neighbor_chunk,
 	get_or_create_pdf_visual_asset,
@@ -65,6 +65,7 @@ from backend.rag import (
 	new_rag_id,
 	persist_pdf_visual_asset,
 	render_page_containing_chunk,
+	run_rag_transaction,
 	try_write_rag_log,
 	user_input_log_details,
 )
@@ -578,6 +579,15 @@ class ToolDispatchResult:
 
 
 @dataclass(frozen=True)
+class _RagQueryDispatchResult:
+	results: list[RetrievedChunk]
+	candidate_embedding_count: int | None = None
+	unique_chunk_count: int | None = None
+	embedding_duration_ms: float | None = None
+	db_duration_ms: float | None = None
+
+
+@dataclass(frozen=True)
 class BatchDispatchRecord:
 	request_data: dict[str, Any]
 	result: ToolDispatchResult
@@ -667,8 +677,31 @@ class PostgresSimpleChatStore(SimpleChatStore):
 	def get_or_create(self, chat_id: str, user_id: str | None = None) -> SimpleChat:
 		_validate_chat_id(chat_id)
 		clean_user_id = _clean_user_id(user_id)
-		with connect_rag() as conn:
-			with conn.transaction():
+		def _load(conn):
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT chat_id, user_id, created_at, updated_at, model_messages
+					FROM {}
+					WHERE chat_id = %s
+					"""
+				).format(sql.Identifier(self.tables.simple_chats)),
+				(chat_id,),
+			).fetchone()
+			if row is None:
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (
+							chat_id,
+							user_id,
+							caris_version
+						)
+						VALUES (%s, %s, %s)
+						"""
+					).format(sql.Identifier(self.tables.simple_chats)),
+					(chat_id, clean_user_id, CARIS_VERSION),
+				)
 				row = conn.execute(
 					sql.SQL(
 						"""
@@ -679,68 +712,47 @@ class PostgresSimpleChatStore(SimpleChatStore):
 					).format(sql.Identifier(self.tables.simple_chats)),
 					(chat_id,),
 				).fetchone()
-				if row is None:
-					conn.execute(
-						sql.SQL(
-							"""
-							INSERT INTO {} (
-								chat_id,
-								user_id,
-								caris_version
-							)
-							VALUES (%s, %s, %s)
-							"""
-						).format(sql.Identifier(self.tables.simple_chats)),
-						(chat_id, clean_user_id, CARIS_VERSION),
-					)
-					row = conn.execute(
-						sql.SQL(
-							"""
-							SELECT chat_id, user_id, created_at, updated_at, model_messages
-							FROM {}
-							WHERE chat_id = %s
-							"""
-						).format(sql.Identifier(self.tables.simple_chats)),
-						(chat_id,),
-					).fetchone()
-				elif row[1] is None and clean_user_id is not None:
-					conn.execute(
-						sql.SQL(
-							"""
-							UPDATE {}
-							SET user_id = %s,
-								updated_at = now(),
-								caris_version = %s
-							WHERE chat_id = %s
-							"""
-						).format(sql.Identifier(self.tables.simple_chats)),
-						(clean_user_id, CARIS_VERSION, chat_id),
-					)
-					row = (
-						row[0],
-						clean_user_id,
-						row[2],
-						datetime.now(timezone.utc),
-						row[4],
-					)
-				elif (
-					row[1] is not None
-					and clean_user_id is not None
-					and row[1] != clean_user_id
-				):
-					raise SimpleChatInputError("chat not found")
-
-				visible_rows = conn.execute(
+			elif row[1] is None and clean_user_id is not None:
+				conn.execute(
 					sql.SQL(
 						"""
-						SELECT role, content
-						FROM {}
+						UPDATE {}
+						SET user_id = %s,
+							updated_at = now(),
+							caris_version = %s
 						WHERE chat_id = %s
-						ORDER BY message_idx
 						"""
-					).format(sql.Identifier(self.tables.simple_chat_visible_messages)),
-					(chat_id,),
-				).fetchall()
+					).format(sql.Identifier(self.tables.simple_chats)),
+					(clean_user_id, CARIS_VERSION, chat_id),
+				)
+				row = (
+					row[0],
+					clean_user_id,
+					row[2],
+					datetime.now(timezone.utc),
+					row[4],
+				)
+			elif (
+				row[1] is not None
+				and clean_user_id is not None
+				and row[1] != clean_user_id
+			):
+				raise SimpleChatInputError("chat not found")
+
+			visible_rows = conn.execute(
+				sql.SQL(
+					"""
+					SELECT role, content
+					FROM {}
+					WHERE chat_id = %s
+					ORDER BY message_idx
+					"""
+				).format(sql.Identifier(self.tables.simple_chat_visible_messages)),
+				(chat_id,),
+			).fetchall()
+			return row, visible_rows
+
+		row, visible_rows = run_rag_transaction(_load)
 
 		if row is None:
 			raise SimpleChatInputError("chat not found")
@@ -770,71 +782,72 @@ class PostgresSimpleChatStore(SimpleChatStore):
 		model_messages = _persistable_model_messages(chat.messages)
 		visible_messages = _persistable_visible_messages(chat.visible_messages)
 
-		with connect_rag() as conn:
-			with conn.transaction():
+		def _save(conn) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						chat_id,
+						user_id,
+						created_at,
+						updated_at,
+						model_messages,
+						caris_version
+					)
+					VALUES (%s, %s, %s, %s, %s, %s)
+					ON CONFLICT (chat_id) DO UPDATE
+					SET user_id = COALESCE({}.user_id, EXCLUDED.user_id),
+						created_at = LEAST({}.created_at, EXCLUDED.created_at),
+						updated_at = EXCLUDED.updated_at,
+						model_messages = EXCLUDED.model_messages,
+						caris_version = EXCLUDED.caris_version
+					"""
+				).format(
+					sql.Identifier(self.tables.simple_chats),
+					sql.Identifier(self.tables.simple_chats),
+					sql.Identifier(self.tables.simple_chats),
+				),
+				(
+					chat.chat_id,
+					clean_user_id,
+					created_at,
+					updated_at,
+					Jsonb(model_messages),
+					CARIS_VERSION,
+				),
+			)
+			conn.execute(
+				sql.SQL("DELETE FROM {} WHERE chat_id = %s").format(
+					sql.Identifier(self.tables.simple_chat_visible_messages)
+				),
+				(chat.chat_id,),
+			)
+			for message_idx, message in enumerate(visible_messages):
 				conn.execute(
 					sql.SQL(
 						"""
 						INSERT INTO {} (
 							chat_id,
-							user_id,
-							created_at,
-							updated_at,
-							model_messages,
+							message_idx,
+							role,
+							content,
 							caris_version
 						)
-						VALUES (%s, %s, %s, %s, %s, %s)
-						ON CONFLICT (chat_id) DO UPDATE
-						SET user_id = COALESCE({}.user_id, EXCLUDED.user_id),
-							created_at = LEAST({}.created_at, EXCLUDED.created_at),
-							updated_at = EXCLUDED.updated_at,
-							model_messages = EXCLUDED.model_messages,
-							caris_version = EXCLUDED.caris_version
+						VALUES (%s, %s, %s, %s, %s)
 						"""
 					).format(
-						sql.Identifier(self.tables.simple_chats),
-						sql.Identifier(self.tables.simple_chats),
-						sql.Identifier(self.tables.simple_chats),
+						sql.Identifier(self.tables.simple_chat_visible_messages)
 					),
 					(
 						chat.chat_id,
-						clean_user_id,
-						created_at,
-						updated_at,
-						Jsonb(model_messages),
+						message_idx,
+						message["role"],
+						message["content"],
 						CARIS_VERSION,
 					),
 				)
-				conn.execute(
-					sql.SQL("DELETE FROM {} WHERE chat_id = %s").format(
-						sql.Identifier(self.tables.simple_chat_visible_messages)
-					),
-					(chat.chat_id,),
-				)
-				for message_idx, message in enumerate(visible_messages):
-					conn.execute(
-						sql.SQL(
-							"""
-							INSERT INTO {} (
-								chat_id,
-								message_idx,
-								role,
-								content,
-								caris_version
-							)
-							VALUES (%s, %s, %s, %s, %s)
-							"""
-						).format(
-							sql.Identifier(self.tables.simple_chat_visible_messages)
-						),
-						(
-							chat.chat_id,
-							message_idx,
-							message["role"],
-							message["content"],
-							CARIS_VERSION,
-						),
-					)
+
+		run_rag_transaction(_save)
 
 	def list_for_user(self, user_id: str | None) -> list[SimpleChatListItem]:
 		clean_user_id = _clean_user_id(user_id)
@@ -844,29 +857,30 @@ class PostgresSimpleChatStore(SimpleChatStore):
 		else:
 			where_sql = sql.SQL("sc.user_id = %s")
 			params = (clean_user_id,)
-		with connect_rag() as conn:
-			with conn.transaction():
-				rows = conn.execute(
-					sql.SQL(
-						"""
-						SELECT
-							sc.chat_id,
-							sc.created_at,
-							sc.updated_at,
-							count(vm.message_idx) AS message_count
-						FROM {} sc
-						LEFT JOIN {} vm ON vm.chat_id = sc.chat_id
-						WHERE {}
-						GROUP BY sc.chat_id, sc.created_at, sc.updated_at
-						ORDER BY sc.created_at DESC, sc.chat_id DESC
-						"""
-					).format(
-						sql.Identifier(self.tables.simple_chats),
-						sql.Identifier(self.tables.simple_chat_visible_messages),
-						where_sql,
-					),
-					params,
-				).fetchall()
+		def _list(conn):
+			return conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						sc.chat_id,
+						sc.created_at,
+						sc.updated_at,
+						count(vm.message_idx) AS message_count
+					FROM {} sc
+					LEFT JOIN {} vm ON vm.chat_id = sc.chat_id
+					WHERE {}
+					GROUP BY sc.chat_id, sc.created_at, sc.updated_at
+					ORDER BY sc.created_at DESC, sc.chat_id DESC
+					"""
+				).format(
+					sql.Identifier(self.tables.simple_chats),
+					sql.Identifier(self.tables.simple_chat_visible_messages),
+					where_sql,
+				),
+				params,
+			).fetchall()
+
+		rows = run_rag_transaction(_list)
 		return [
 			SimpleChatListItem(
 				chat_id=row[0],
@@ -1224,7 +1238,7 @@ class SimpleChatToolDispatcher:
 		self,
 		tables: RagTableNames = DEFAULT_RAG_TABLES,
 		rag_docs_dir=DEFAULT_RAG_DOCS_DIR,
-		rag_query: Callable[..., list[RetrievedChunk]] | None = None,
+		rag_query: Callable[..., list[RetrievedChunk] | RagRetrievalResult] | None = None,
 		neighbor_lookup: Callable[[str, Any], RetrievedDocumentChunk | None] | None = None,
 		page_renderer: Callable[[str], PdfRenderedPage] | None = None,
 		page_image_extractor: Callable[[str], tuple[PdfImageAsset, ...]]
@@ -1278,8 +1292,8 @@ class SimpleChatToolDispatcher:
 		n_res: int,
 		document_name: str | None = None,
 		document_filename: str | None = None,
-	) -> list[RetrievedChunk]:
-		return find_similar_chunks(
+	) -> RagRetrievalResult:
+		return find_similar_chunks_with_metrics(
 			query,
 			n_res,
 			tables=self.tables,
@@ -1369,12 +1383,13 @@ class SimpleChatToolDispatcher:
 				f"range_end must be no greater than {MAX_RAG_RESULTS}"
 			)
 
-		results = self._run_rag_query(
+		query_result = self._run_rag_query(
 			query,
 			range_end,
 			document_name=document_name,
 			document_filename=document_filename,
 		)
+		results = query_result.results
 		sliced_results = results[range_start:range_end]
 		top_score = sliced_results[0].score if sliced_results else None
 		logger.info(
@@ -1400,6 +1415,10 @@ class SimpleChatToolDispatcher:
 					},
 					"returned_count": len(sliced_results),
 					"range_exhausted": len(results) < range_end,
+					"candidate_embedding_count": query_result.candidate_embedding_count,
+					"unique_chunk_count": query_result.unique_chunk_count,
+					"embedding_duration_ms": query_result.embedding_duration_ms,
+					"db_duration_ms": query_result.db_duration_ms,
 					"results": [
 						_retrieved_chunk_payload(result, range_start + idx)
 						for idx, result in enumerate(sliced_results)
@@ -1414,15 +1433,17 @@ class SimpleChatToolDispatcher:
 		n_res: int,
 		document_name: str | None,
 		document_filename: str | None,
-	) -> list[RetrievedChunk]:
+	) -> _RagQueryDispatchResult:
 		if document_name is None and document_filename is None:
-			return self.rag_query(query, n_res)
+			return _coerce_rag_query_dispatch_result(self.rag_query(query, n_res))
 		try:
-			return self.rag_query(
-				query,
-				n_res,
-				document_name=document_name,
-				document_filename=document_filename,
+			return _coerce_rag_query_dispatch_result(
+				self.rag_query(
+					query,
+					n_res,
+					document_name=document_name,
+					document_filename=document_filename,
+				)
 			)
 		except TypeError as exc:
 			raise SimpleChatToolInputError(
@@ -2959,6 +2980,20 @@ def _request_message() -> str:
 	return message if isinstance(message, str) else ""
 
 
+def _coerce_rag_query_dispatch_result(
+	value: list[RetrievedChunk] | RagRetrievalResult,
+) -> _RagQueryDispatchResult:
+	if isinstance(value, RagRetrievalResult):
+		return _RagQueryDispatchResult(
+			results=list(value.results),
+			candidate_embedding_count=value.candidate_embedding_count,
+			unique_chunk_count=value.unique_chunk_count,
+			embedding_duration_ms=value.embedding_duration_ms,
+			db_duration_ms=value.db_duration_ms,
+		)
+	return _RagQueryDispatchResult(results=list(value))
+
+
 def _retrieved_chunk_payload(result: RetrievedChunk, rank: int) -> dict[str, Any]:
 	chunk = result.chunk
 	document = result.document
@@ -3102,8 +3137,10 @@ def _optional_str(data: Mapping[str, Any], key: str) -> str | None:
 	if not isinstance(value, str):
 		raise SimpleChatToolInputError(f"{key} must be a string or null")
 	value = value.strip()
-	if not value or value.lower() == "null":
+	if not value:
 		return None
+	if value.lower() == "null":
+		raise SimpleChatToolInputError(f"{key} must use JSON null, not string 'null'")
 	return value
 
 

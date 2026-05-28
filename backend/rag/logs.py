@@ -26,7 +26,7 @@ from psycopg import Connection, sql
 from psycopg.types.json import Jsonb
 
 from backend.rag.chunking import hash_text, new_rag_id
-from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
+from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, run_rag_transaction
 from version import CARIS_VERSION
 
 
@@ -108,18 +108,19 @@ def write_rag_log(
 		_insert_rag_log(conn, tables, rl_id, level, event, source, run_id, clean_details)
 		return rl_id
 
-	with connect_rag() as log_conn:
-		with log_conn.transaction():
-			_insert_rag_log(
-				log_conn,
-				tables,
-				rl_id,
-				level,
-				event,
-				source,
-				run_id,
-				clean_details,
-			)
+	def _write(log_conn: Connection) -> None:
+		_insert_rag_log(
+			log_conn,
+			tables,
+			rl_id,
+			level,
+			event,
+			source,
+			run_id,
+			clean_details,
+		)
+
+	run_rag_transaction(_write)
 	return rl_id
 
 
@@ -207,19 +208,20 @@ def _flush_batch(batch: list[_QueuedLog]) -> None:
 		by_tables.setdefault(entry.tables, []).append(entry)
 	for tables, entries in by_tables.items():
 		try:
-			with connect_rag() as conn:
-				with conn.transaction():
-					for entry in entries:
-						_insert_rag_log(
-							conn,
-							tables,
-							entry.rl_id,
-							entry.level,
-							entry.event,
-							entry.source,
-							entry.run_id,
-							entry.details,
-						)
+			def _write(conn: Connection) -> None:
+				for entry in entries:
+					_insert_rag_log(
+						conn,
+						tables,
+						entry.rl_id,
+						entry.level,
+						entry.event,
+						entry.source,
+						entry.run_id,
+						entry.details,
+					)
+
+			run_rag_transaction(_write)
 		except Exception:
 			logger.exception(
 				"Failed to flush RAG log batch: count=%s table=%s",

@@ -36,9 +36,9 @@ from backend.admin_dashboard import (
 from backend.rag import (
 	DEFAULT_OBSERVABILITY_TABLES,
 	ObservabilityTableNames,
-	connect_rag,
 	initialize_observability_schema,
 	new_rag_id,
+	run_rag_transaction,
 )
 from config import USER_DATA_CONSENT_TEXT, USER_DATA_CONSENT_VERSION
 from version import CARIS_VERSION
@@ -108,17 +108,18 @@ def create_user(
 	password_hash = _hash_password(password)
 	user_id = new_rag_id()
 
-	with connect_rag() as conn:
-		with conn.transaction():
-			conn.execute(
-				sql.SQL(
-					"""
-					INSERT INTO {} (user_id, username, password_hash, role)
-					VALUES (%s, %s, %s, %s)
-					"""
-				).format(sql.Identifier(tables.users)),
-				(user_id, clean_username, password_hash, clean_role),
-			)
+	def _insert(conn) -> None:
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (user_id, username, password_hash, role)
+				VALUES (%s, %s, %s, %s)
+				"""
+			).format(sql.Identifier(tables.users)),
+			(user_id, clean_username, password_hash, clean_role),
+		)
+
+	run_rag_transaction(_insert)
 	return User(user_id=user_id, username=clean_username, role=clean_role)
 
 
@@ -140,37 +141,39 @@ def create_fast_track_user(
 			continue
 		password_hash = _hash_password(password)
 		user_id = new_rag_id()
-		with connect_rag() as conn:
-			with conn.transaction():
-				row = conn.execute(
-					sql.SQL(
-						"""
-						INSERT INTO {} (user_id, username, password_hash, role)
-						VALUES (%s, %s, %s, %s)
-						ON CONFLICT DO NOTHING
-						RETURNING user_id
-						"""
-					).format(sql.Identifier(tables.users)),
-					(user_id, username, password_hash, "user"),
-				).fetchone()
-				if row is None:
-					continue
-				conn.execute(
-					sql.SQL(
-						"""
-						INSERT INTO {} (user_id, first_name, last_name)
-						VALUES (%s, %s, %s)
-						"""
-					).format(sql.Identifier(tables.user_profiles)),
-					(user_id, clean_first_name, clean_last_name),
-				)
-				conn.execute(
-					sql.SQL("INSERT INTO {} (user_id) VALUES (%s)").format(
-						sql.Identifier(tables.fast_track_users)
-					),
-					(user_id,),
-				)
-				return User(user_id=user_id, username=username, role="user")
+		def _insert(conn) -> bool:
+			row = conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (user_id, username, password_hash, role)
+					VALUES (%s, %s, %s, %s)
+					ON CONFLICT DO NOTHING
+					RETURNING user_id
+					"""
+				).format(sql.Identifier(tables.users)),
+				(user_id, username, password_hash, "user"),
+			).fetchone()
+			if row is None:
+				return False
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (user_id, first_name, last_name)
+					VALUES (%s, %s, %s)
+					"""
+				).format(sql.Identifier(tables.user_profiles)),
+				(user_id, clean_first_name, clean_last_name),
+			)
+			conn.execute(
+				sql.SQL("INSERT INTO {} (user_id) VALUES (%s)").format(
+					sql.Identifier(tables.fast_track_users)
+				),
+				(user_id,),
+			)
+			return True
+
+		if run_rag_transaction(_insert):
+			return User(user_id=user_id, username=username, role="user")
 
 	raise AuthError("Could not create a fast-track account. Please try again.")
 
@@ -205,18 +208,19 @@ def load_user(
 	tables.validate()
 	if not _is_hex_id(user_id):
 		return None
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT user_id, username, role
-					FROM {}
-					WHERE user_id = %s
-					"""
-				).format(sql.Identifier(tables.users)),
-				(user_id,),
-			).fetchone()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT user_id, username, role
+				FROM {}
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.users)),
+			(user_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
 	if row is None:
 		return None
 	role = _validate_role(row[2])
@@ -230,19 +234,20 @@ def has_user_data_consent(
 	tables.validate()
 	if not _is_hex_id(user_id):
 		return False
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT 1
-					FROM {}
-					WHERE user_id = %s
-					AND agreement_version = %s
-					"""
-				).format(sql.Identifier(tables.user_data_consents)),
-				(user_id, USER_DATA_CONSENT_VERSION),
-			).fetchone()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT 1
+				FROM {}
+				WHERE user_id = %s
+				AND agreement_version = %s
+				"""
+			).format(sql.Identifier(tables.user_data_consents)),
+			(user_id, USER_DATA_CONSENT_VERSION),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
 	return row is not None
 
 
@@ -253,41 +258,42 @@ def record_user_data_consent(
 	tables.validate()
 	if not _is_hex_id(user_id):
 		raise AuthInputError("User not found.")
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL("SELECT user_id FROM {} WHERE user_id = %s").format(
-					sql.Identifier(tables.users)
-				),
-				(user_id,),
-			).fetchone()
-			if row is None:
-				raise AuthInputError("User not found.")
-			conn.execute(
-				sql.SQL(
-					"""
-					INSERT INTO {} (
-						user_id,
-						agreed_at,
-						agreement_version,
-						agreement_text,
-						caris_version
-					)
-					VALUES (%s, now(), %s, %s, %s)
-					ON CONFLICT (user_id) DO UPDATE
-					SET agreed_at = excluded.agreed_at,
-						agreement_version = excluded.agreement_version,
-						agreement_text = excluded.agreement_text,
-						caris_version = excluded.caris_version
-					"""
-				).format(sql.Identifier(tables.user_data_consents)),
-				(
+	def _record(conn) -> None:
+		row = conn.execute(
+			sql.SQL("SELECT user_id FROM {} WHERE user_id = %s").format(
+				sql.Identifier(tables.users)
+			),
+			(user_id,),
+		).fetchone()
+		if row is None:
+			raise AuthInputError("User not found.")
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (
 					user_id,
-					USER_DATA_CONSENT_VERSION,
-					USER_DATA_CONSENT_TEXT,
-					CARIS_VERSION,
-				),
-			)
+					agreed_at,
+					agreement_version,
+					agreement_text,
+					caris_version
+				)
+				VALUES (%s, now(), %s, %s, %s)
+				ON CONFLICT (user_id) DO UPDATE
+				SET agreed_at = excluded.agreed_at,
+					agreement_version = excluded.agreement_version,
+					agreement_text = excluded.agreement_text,
+					caris_version = excluded.caris_version
+				"""
+			).format(sql.Identifier(tables.user_data_consents)),
+			(
+				user_id,
+				USER_DATA_CONSENT_VERSION,
+				USER_DATA_CONSENT_TEXT,
+				CARIS_VERSION,
+			),
+		)
+
+	run_rag_transaction(_record)
 
 
 def get_user_profile(
@@ -297,18 +303,19 @@ def get_user_profile(
 	tables.validate()
 	if not _is_hex_id(user_id):
 		return None
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT user_id, first_name, last_name
-					FROM {}
-					WHERE user_id = %s
-					"""
-				).format(sql.Identifier(tables.user_profiles)),
-				(user_id,),
-			).fetchone()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT user_id, first_name, last_name
+				FROM {}
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.user_profiles)),
+			(user_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
 	if row is None:
 		return None
 	return UserProfile(user_id=row[0], first_name=row[1], last_name=row[2])
@@ -321,18 +328,19 @@ def fast_track_password_needs_set(
 	tables.validate()
 	if not _is_hex_id(user_id):
 		return False
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT password_set_at IS NULL
-					FROM {}
-					WHERE user_id = %s
-					"""
-				).format(sql.Identifier(tables.fast_track_users)),
-				(user_id,),
-			).fetchone()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT password_set_at IS NULL
+				FROM {}
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.fast_track_users)),
+			(user_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
 	return bool(row[0]) if row is not None else False
 
 
@@ -369,34 +377,35 @@ def set_fast_track_user_password(
 	_validate_password(new_password, stored_user.username)
 	password_hash = _hash_password(new_password)
 
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					UPDATE {}
-					SET password_hash = %s
-					WHERE user_id = %s
-					"""
-				).format(sql.Identifier(tables.users)),
-				(password_hash, user_id),
-			)
-			if row.rowcount != 1:
-				raise AuthInputError("User not found.")
-			updated = conn.execute(
-				sql.SQL(
-					"""
-					UPDATE {}
-					SET password_set_at = now()
-					WHERE user_id = %s
-					AND password_set_at IS NULL
-					RETURNING user_id
-					"""
-				).format(sql.Identifier(tables.fast_track_users)),
-				(user_id,),
-			).fetchone()
-			if updated is None:
-				raise AuthInputError("This account already has a password set.")
+	def _set(conn) -> None:
+		row = conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {}
+				SET password_hash = %s
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.users)),
+			(password_hash, user_id),
+		)
+		if row.rowcount != 1:
+			raise AuthInputError("User not found.")
+		updated = conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {}
+				SET password_set_at = now()
+				WHERE user_id = %s
+				AND password_set_at IS NULL
+				RETURNING user_id
+				"""
+			).format(sql.Identifier(tables.fast_track_users)),
+			(user_id,),
+		).fetchone()
+		if updated is None:
+			raise AuthInputError("This account already has a password set.")
+
+	run_rag_transaction(_set)
 
 
 def current_user() -> User | None:
@@ -458,7 +467,6 @@ def register_auth_routes(
 		if (
 			current_app.config.get("CARIS_AUTH_ENABLED", True)
 			and request.method in _UNSAFE_METHODS
-			and not request.is_json
 		):
 			_validate_csrf_request()
 		loaded_user = current_user()
@@ -485,7 +493,7 @@ def register_auth_routes(
 			if user is None:
 				error = "Invalid username or password."
 			else:
-				session.clear()
+				_clear_session_preserving_csrf()
 				session.permanent = True
 				session["user_id"] = user.user_id
 				session["role"] = user.role
@@ -516,7 +524,7 @@ def register_auth_routes(
 				except AuthInputError as exc:
 					error = str(exc)
 				else:
-					session.clear()
+					_clear_session_preserving_csrf()
 					session.permanent = True
 					session["user_id"] = user.user_id
 					session["role"] = user.role
@@ -545,7 +553,7 @@ def register_auth_routes(
 			except AuthError as exc:
 				error = str(exc)
 			else:
-				session.clear()
+				_clear_session_preserving_csrf()
 				session.permanent = True
 				session["user_id"] = user.user_id
 				session["role"] = user.role
@@ -664,6 +672,13 @@ def csrf_token() -> str:
 	return token
 
 
+def _clear_session_preserving_csrf() -> None:
+	token = session.get(_CSRF_SESSION_KEY)
+	session.clear()
+	if isinstance(token, str) and token:
+		session[_CSRF_SESSION_KEY] = token
+
+
 def _validate_csrf_request() -> None:
 	expected = session.get(_CSRF_SESSION_KEY)
 	submitted = request.form.get(_CSRF_FIELD_NAME) or request.headers.get(
@@ -674,8 +689,6 @@ def _validate_csrf_request() -> None:
 		and isinstance(submitted, str)
 		and secrets.compare_digest(expected, submitted)
 	):
-		if request.is_json:
-			return
 		return abort(400, description="Invalid CSRF token.")
 
 
@@ -821,18 +834,19 @@ def _load_stored_user_by_username(
 	username: str,
 	tables: ObservabilityTableNames,
 ) -> _StoredUser | None:
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT user_id, username, password_hash, role
-					FROM {}
-					WHERE lower(username) = lower(%s)
-					"""
-				).format(sql.Identifier(tables.users)),
-				(username,),
-			).fetchone()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT user_id, username, password_hash, role
+				FROM {}
+				WHERE lower(username) = lower(%s)
+				"""
+			).format(sql.Identifier(tables.users)),
+			(username,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
 	if row is None:
 		return None
 	role = _validate_role(row[3])
@@ -850,18 +864,19 @@ def _load_stored_user_by_id(
 ) -> _StoredUser | None:
 	if not _is_hex_id(user_id):
 		return None
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT user_id, username, password_hash, role
-					FROM {}
-					WHERE user_id = %s
-					"""
-				).format(sql.Identifier(tables.users)),
-				(user_id,),
-			).fetchone()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT user_id, username, password_hash, role
+				FROM {}
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.users)),
+			(user_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
 	if row is None:
 		return None
 	role = _validate_role(row[3])
@@ -878,18 +893,19 @@ def _update_password_hash(
 	password_hash: str,
 	tables: ObservabilityTableNames,
 ) -> None:
-	with connect_rag() as conn:
-		with conn.transaction():
-			conn.execute(
-				sql.SQL(
-					"""
-					UPDATE {}
-					SET password_hash = %s
-					WHERE user_id = %s
-					"""
-				).format(sql.Identifier(tables.users)),
-				(password_hash, user_id),
-			)
+	def _update(conn) -> None:
+		conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {}
+				SET password_hash = %s
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.users)),
+			(password_hash, user_id),
+		)
+
+	run_rag_transaction(_update)
 
 
 def _validate_username(username: str) -> str:

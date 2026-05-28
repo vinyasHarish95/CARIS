@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pgvector import Vector
 from psycopg import sql
 
-from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
+from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, run_rag_transaction
 from backend.rag.embeddings import Embedder, EmbeddingType, embed_texts
 from backend.rag.logs import try_write_rag_log, user_input_log_details
 from constants import MAX_RAG_RESULTS, N_EMBD
@@ -70,10 +70,29 @@ class RetrievedChunk:
 
 
 @dataclass(frozen=True)
+class RagRetrievalResult:
+	results: list[RetrievedChunk]
+	candidate_embedding_count: int
+	unique_chunk_count: int
+	embedding_duration_ms: float
+	db_duration_ms: float
+	duration_ms: float
+
+
+@dataclass(frozen=True)
 class _RetrievalQueryResult:
 	results: list[RetrievedChunk]
 	candidate_embedding_count: int
 	unique_chunk_count: int
+
+
+@dataclass(frozen=True)
+class _NeighborLookupResult:
+	chunk: RetrievedDocumentChunk | None
+	outcome: str
+	neighbor_dc_id: str | None = None
+	level: str = "INFO"
+	corrupt: bool = False
 
 
 def find_similar_chunks(
@@ -85,12 +104,32 @@ def find_similar_chunks(
 	document_name: str | None = None,
 	document_filename: str | None = None,
 ) -> list[RetrievedChunk]:
+	return find_similar_chunks_with_metrics(
+		text,
+		n_res,
+		tables=tables,
+		embedder=embedder,
+		document_name=document_name,
+		document_filename=document_filename,
+	).results
+
+
+def find_similar_chunks_with_metrics(
+	text: str,
+	n_res: int,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+	embedder: Embedder = embed_texts,
+	*,
+	document_name: str | None = None,
+	document_filename: str | None = None,
+) -> RagRetrievalResult:
 	"""
 	Embed text, scan stored embeddings, and return the top unique chunks.
 
 	Each stored embedding is scored before deduplicating by source chunk. The best
 	matching embedding per chunk determines the returned score and matched text.
-	Optional document filters restrict the scored corpus before ranking.
+	Optional document filters restrict the scored corpus before ranking. The
+	returned object also exposes retrieval metrics for per-turn observability.
 	"""
 	document_name = _normalize_document_filter(document_name, "document_name")
 	document_filename = _normalize_document_filter(
@@ -161,7 +200,14 @@ def find_similar_chunks(
 		tables=tables,
 		source=__name__,
 	)
-	return results
+	return RagRetrievalResult(
+		results=results,
+		candidate_embedding_count=query_result.candidate_embedding_count,
+		unique_chunk_count=query_result.unique_chunk_count,
+		embedding_duration_ms=embedding_duration_ms,
+		db_duration_ms=db_duration_ms,
+		duration_ms=duration_ms,
+	)
 
 
 def get_neighbor_chunk(
@@ -178,111 +224,117 @@ def get_neighbor_chunk(
 	tables.validate()
 	neighbor_col = "above_dc_id" if direction == "above" else "below_dc_id"
 	logger.info("Loading RAG neighbor chunk: dc_id=%s direction=%s", dc_id, direction)
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT
-						dc.dc_id,
-						dc.source_doc_id,
-						dc.chunk_idx,
-						dc.content,
-						dc.content_hash,
-						dc.page_start,
-						dc.page_end,
-						dc.above_dc_id,
-						dc.below_dc_id,
-						dc.{}
-					FROM {} dc
-					JOIN {} d ON d.doc_id = dc.source_doc_id
-					WHERE dc.dc_id = %s
-					AND d.deleted_at IS NULL
-					"""
-				).format(
-					sql.Identifier(neighbor_col),
-					sql.Identifier(tables.document_chunks),
-					sql.Identifier(tables.documents),
-				),
-				(dc_id,),
-			).fetchone()
-			if row is None:
-				logger.info("RAG source chunk not found for neighbor lookup: dc_id=%s", dc_id)
-				_log_neighbor_lookup(tables, dc_id, direction, "source_missing")
-				return None
 
-			source_chunk = _row_to_chunk(row[:9])
-			neighbor_dc_id = row[9]
-			if neighbor_dc_id is None:
-				logger.info("RAG chunk has no neighbor: dc_id=%s direction=%s", dc_id, direction)
-				_log_neighbor_lookup(tables, dc_id, direction, "neighbor_missing")
-				return None
+	def _load(conn) -> _NeighborLookupResult:
+		row = conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					dc.dc_id,
+					dc.source_doc_id,
+					dc.chunk_idx,
+					dc.content,
+					dc.content_hash,
+					dc.page_start,
+					dc.page_end,
+					dc.above_dc_id,
+					dc.below_dc_id,
+					dc.{}
+				FROM {} dc
+				JOIN {} d ON d.doc_id = dc.source_doc_id
+				WHERE dc.dc_id = %s
+				AND d.deleted_at IS NULL
+				"""
+			).format(
+				sql.Identifier(neighbor_col),
+				sql.Identifier(tables.document_chunks),
+				sql.Identifier(tables.documents),
+			),
+			(dc_id,),
+		).fetchone()
+		if row is None:
+			return _NeighborLookupResult(None, "source_missing")
 
-			neighbor_row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT
-						dc.dc_id,
-						dc.source_doc_id,
-						dc.chunk_idx,
-						dc.content,
-						dc.content_hash,
-						dc.page_start,
-						dc.page_end,
-						dc.above_dc_id,
-						dc.below_dc_id
-					FROM {} dc
-					JOIN {} d ON d.doc_id = dc.source_doc_id
-					WHERE dc.dc_id = %s
-					AND d.deleted_at IS NULL
-					"""
-				).format(
-					sql.Identifier(tables.document_chunks),
-					sql.Identifier(tables.documents),
-				),
-				(neighbor_dc_id,),
-			).fetchone()
-			if neighbor_row is None:
-				logger.warning(
-					"RAG neighbor ID does not resolve: dc_id=%s neighbor_dc_id=%s",
-					dc_id,
-					neighbor_dc_id,
-				)
-				_log_neighbor_lookup(
-					tables,
-					dc_id,
-					direction,
-					"neighbor_unresolved",
-					neighbor_dc_id,
-				)
-				return None
+		source_chunk = _row_to_chunk(row[:9])
+		neighbor_dc_id = row[9]
+		if neighbor_dc_id is None:
+			return _NeighborLookupResult(None, "neighbor_missing")
 
-			neighbor_chunk = _row_to_chunk(neighbor_row)
-			if neighbor_chunk.source_doc_id != source_chunk.source_doc_id:
-				logger.error(
-					"RAG neighbor corruption: dc_id=%s neighbor_dc_id=%s",
-					dc_id,
-					neighbor_dc_id,
-				)
-				_log_neighbor_lookup(
-					tables,
-					dc_id,
-					direction,
-					"neighbor_corrupt",
-					neighbor_dc_id,
-					level="ERROR",
-				)
-				raise NeighborCorruptionError(
-					"Stored neighbor points to a chunk from another document"
-				)
-			logger.info(
-				"Loaded RAG neighbor chunk: dc_id=%s neighbor_dc_id=%s direction=%s",
-				dc_id,
+		neighbor_row = conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					dc.dc_id,
+					dc.source_doc_id,
+					dc.chunk_idx,
+					dc.content,
+					dc.content_hash,
+					dc.page_start,
+					dc.page_end,
+					dc.above_dc_id,
+					dc.below_dc_id
+				FROM {} dc
+				JOIN {} d ON d.doc_id = dc.source_doc_id
+				WHERE dc.dc_id = %s
+				AND d.deleted_at IS NULL
+				"""
+			).format(
+				sql.Identifier(tables.document_chunks),
+				sql.Identifier(tables.documents),
+			),
+			(neighbor_dc_id,),
+		).fetchone()
+		if neighbor_row is None:
+			return _NeighborLookupResult(None, "neighbor_unresolved", neighbor_dc_id)
+
+		neighbor_chunk = _row_to_chunk(neighbor_row)
+		if neighbor_chunk.source_doc_id != source_chunk.source_doc_id:
+			return _NeighborLookupResult(
+				None,
+				"neighbor_corrupt",
 				neighbor_dc_id,
-				direction,
+				level="ERROR",
+				corrupt=True,
 			)
-			_log_neighbor_lookup(tables, dc_id, direction, "found", neighbor_dc_id)
-			return neighbor_chunk
+		return _NeighborLookupResult(neighbor_chunk, "found", neighbor_dc_id)
+
+	lookup = run_rag_transaction(_load)
+	if lookup.outcome == "source_missing":
+		logger.info("RAG source chunk not found for neighbor lookup: dc_id=%s", dc_id)
+	elif lookup.outcome == "neighbor_missing":
+		logger.info("RAG chunk has no neighbor: dc_id=%s direction=%s", dc_id, direction)
+	elif lookup.outcome == "neighbor_unresolved":
+		logger.warning(
+			"RAG neighbor ID does not resolve: dc_id=%s neighbor_dc_id=%s",
+			dc_id,
+			lookup.neighbor_dc_id,
+		)
+	elif lookup.outcome == "neighbor_corrupt":
+		logger.error(
+			"RAG neighbor corruption: dc_id=%s neighbor_dc_id=%s",
+			dc_id,
+			lookup.neighbor_dc_id,
+		)
+	else:
+		logger.info(
+			"Loaded RAG neighbor chunk: dc_id=%s neighbor_dc_id=%s direction=%s",
+			dc_id,
+			lookup.neighbor_dc_id,
+			direction,
+		)
+	_log_neighbor_lookup(
+		tables,
+		dc_id,
+		direction,
+		lookup.outcome,
+		lookup.neighbor_dc_id,
+		level=lookup.level,
+	)
+	if lookup.corrupt:
+		raise NeighborCorruptionError(
+			"Stored neighbor points to a chunk from another document"
+		)
+	return lookup.chunk
 
 
 def _normalize_document_filter(value: str | None, field_name: str) -> str | None:
@@ -291,7 +343,9 @@ def _normalize_document_filter(value: str | None, field_name: str) -> str | None
 	if not isinstance(value, str) or not value.strip():
 		raise RetrievalInputError(f"{field_name} must be a non-empty string or None")
 	value = value.strip()
-	return None if value.lower() == "null" else value
+	if value.lower() == "null":
+		raise RetrievalInputError(f"{field_name} must use JSON null, not string 'null'")
+	return value
 
 
 def _optional_user_input_log_details(value: str | None) -> dict[str, Any] | None:
@@ -332,82 +386,83 @@ def _load_top_retrieved_chunks(
 		else sql.SQL("")
 	)
 	params.append(n_res)
-	with connect_rag() as conn:
-		with conn.transaction():
-			rows = conn.execute(
-				sql.SQL(
-					"""
-					WITH scored_embeddings AS (
-						SELECT
-							dce.dce_id,
-							dce.source_dc_id,
-							dce.typ,
-							dce.embedded_text,
-							dce.embedding <=> %s AS distance
-						FROM {} dce
-						JOIN {} dc_filter ON dc_filter.dc_id = dce.source_dc_id
-						JOIN {} d_filter ON d_filter.doc_id = dc_filter.source_doc_id
-						{}
-					),
-					candidate_counts AS (
-						SELECT count(*) AS candidate_embedding_count
-						FROM scored_embeddings
-					),
-					best_embedding_per_chunk AS (
-						SELECT DISTINCT ON (source_dc_id)
-							source_dc_id,
-							dce_id,
-							typ,
-							embedded_text,
-							distance
-						FROM scored_embeddings
-						ORDER BY source_dc_id, distance ASC, dce_id ASC
-					),
-					best_chunks AS (
-						SELECT
-							*,
-							count(*) OVER () AS unique_chunk_count
-						FROM best_embedding_per_chunk
-					)
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				WITH scored_embeddings AS (
 					SELECT
-						d.doc_id,
-						d.emb_mod_slug,
-						d.extractor_slug,
-						d.name,
-						d.filename,
-						d.content_hash,
-						d.extracted_text_hash,
-						dc.dc_id,
-						source_doc_id,
-						chunk_idx,
-						content,
-						dc.content_hash AS chunk_content_hash,
-						page_start,
-						page_end,
-						above_dc_id,
-						below_dc_id,
-						1 - distance AS score,
+						dce.dce_id,
+						dce.source_dc_id,
+						dce.typ,
+						dce.embedded_text,
+						dce.embedding <=> %s AS distance
+					FROM {} dce
+					JOIN {} dc_filter ON dc_filter.dc_id = dce.source_dc_id
+					JOIN {} d_filter ON d_filter.doc_id = dc_filter.source_doc_id
+					{}
+				),
+				candidate_counts AS (
+					SELECT count(*) AS candidate_embedding_count
+					FROM scored_embeddings
+				),
+				best_embedding_per_chunk AS (
+					SELECT DISTINCT ON (source_dc_id)
+						source_dc_id,
+						dce_id,
 						typ,
 						embedded_text,
-						candidate_embedding_count,
-						unique_chunk_count
-					FROM best_chunks
-					CROSS JOIN candidate_counts
-					JOIN {} dc ON dc.dc_id = best_chunks.source_dc_id
-					JOIN {} d ON d.doc_id = dc.source_doc_id
-					ORDER BY distance ASC, d.doc_id ASC, dc.chunk_idx ASC
-					LIMIT %s
-					"""
-				).format(
-					sql.Identifier(tables.document_chunk_embeddings),
-					sql.Identifier(tables.document_chunks),
-					sql.Identifier(tables.documents),
-					where_clause,
-					sql.Identifier(tables.document_chunks),
-					sql.Identifier(tables.documents),
+						distance
+					FROM scored_embeddings
+					ORDER BY source_dc_id, distance ASC, dce_id ASC
 				),
-				params,
-			).fetchall()
+				best_chunks AS (
+					SELECT
+						*,
+						count(*) OVER () AS unique_chunk_count
+					FROM best_embedding_per_chunk
+				)
+				SELECT
+					d.doc_id,
+					d.emb_mod_slug,
+					d.extractor_slug,
+					d.name,
+					d.filename,
+					d.content_hash,
+					d.extracted_text_hash,
+					dc.dc_id,
+					source_doc_id,
+					chunk_idx,
+					content,
+					dc.content_hash AS chunk_content_hash,
+					page_start,
+					page_end,
+					above_dc_id,
+					below_dc_id,
+					1 - distance AS score,
+					typ,
+					embedded_text,
+					candidate_embedding_count,
+					unique_chunk_count
+				FROM best_chunks
+				CROSS JOIN candidate_counts
+				JOIN {} dc ON dc.dc_id = best_chunks.source_dc_id
+				JOIN {} d ON d.doc_id = dc.source_doc_id
+				ORDER BY distance ASC, d.doc_id ASC, dc.chunk_idx ASC
+				LIMIT %s
+				"""
+			).format(
+				sql.Identifier(tables.document_chunk_embeddings),
+				sql.Identifier(tables.document_chunks),
+				sql.Identifier(tables.documents),
+				where_clause,
+				sql.Identifier(tables.document_chunks),
+				sql.Identifier(tables.documents),
+			),
+			params,
+		).fetchall()
+
+	rows = run_rag_transaction(_load)
 
 	results = [_row_to_retrieved_chunk(row) for row in rows]
 	candidate_embedding_count = int(rows[0][19]) if rows else 0

@@ -212,6 +212,35 @@ def test_ingest_rag_documents_skips_unchanged_current_documents(
 	]
 
 
+def test_ingest_rag_documents_rebuilds_incomplete_augmented_generation(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {}
+					SET augmented_generation_completed = false
+					"""
+				).format(sql.Identifier(TEST_TABLES.document_chunks))
+			)
+
+	result = ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+
+	assert result.reused_count == 0
+	assert result.prepared_count == 1
+	assert preparer.calls == ["guide.pdf", "guide.pdf"]
+
+
 def test_ingest_rag_documents_replaces_changed_documents(
 	rag_docs_tmp_dir: Path,
 	live_test_schema,
@@ -400,6 +429,35 @@ def test_sanity_check_rag_database_accepts_expected_ingested_rows(
 	assert result.actual_documents == 1
 	assert result.total_chunks == 1
 	assert result.total_embeddings == 3
+
+
+def test_sanity_check_rag_database_rejects_incomplete_augmented_generation(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {}
+					SET augmented_generation_completed = false
+					"""
+				).format(sql.Identifier(TEST_TABLES.document_chunks))
+			)
+
+	with pytest.raises(
+		RagDatabaseSanityCheckError,
+		match="completed augmented generation",
+	):
+		sanity_check_rag_database(rag_docs_dir, TEST_TABLES)
 
 
 def test_sanity_check_rag_database_rejects_unexpected_document_rows(

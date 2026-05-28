@@ -197,9 +197,9 @@ def strip_json_fences(text: str) -> str:
 
 	Strict JSON-schema output should never include fences, but small models
 	occasionally wrap their JSON in ```json ... ``` (sometimes more than once,
-	e.g. ```json {...} ``` ```json {...} ```). A JSON object cannot legitimately
-	contain a literal triple-backtick at the top level, so it is safe to strip
-	all fence markers before parsing.
+	e.g. ```json {...} ``` ```json {...} ```). Callers should first try parsing
+	raw JSON and use this only as fallback; valid JSON string values may contain
+	Markdown code fences that must be preserved.
 	"""
 	without_open = _FENCE_OPEN_RE.sub("", text)
 	return without_open.replace("```", "").strip()
@@ -251,10 +251,17 @@ def parse_strict_json_output(
 	"""
 	if not isinstance(raw_text, str):
 		raise LLMOutputParseError(f"{context} must be a string")
-	text = strip_json_fences(raw_text.strip())
+	text = raw_text.strip()
 	if not text:
-		raise LLMOutputParseError(f"{context} is empty after fence stripping")
+		raise LLMOutputParseError(f"{context} is empty")
 	objects = decode_concatenated_json_objects(text)
+	if objects is None:
+		stripped_text = strip_json_fences(text)
+		if stripped_text != text:
+			text = stripped_text
+			if not text:
+				raise LLMOutputParseError(f"{context} is empty after fence stripping")
+			objects = decode_concatenated_json_objects(text)
 	if objects is None:
 		raise LLMOutputParseError(f"{context} is not valid JSON")
 	if not objects:

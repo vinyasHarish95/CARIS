@@ -14,9 +14,9 @@ from backend.rag.chunking import DocumentChunkDraft, new_rag_id
 from backend.rag.db import (
 	DEFAULT_RAG_TABLES,
 	RagTableNames,
-	connect_rag,
 	initialize_rag_schema,
 	replace_rag_documents,
+	run_rag_transaction,
 )
 from backend.rag.documents import EXTRACTOR_SLUG, hash_bytes
 from backend.rag.logs import try_write_rag_log
@@ -57,6 +57,7 @@ class _ExistingDocument:
 	emb_mod_slug: str
 	chunk_count: int
 	direct_embeddings_complete: bool
+	augmented_generation_complete: bool
 
 
 def ingest_rag_documents(
@@ -197,46 +198,52 @@ def _read_configured_source(entry: ManifestEntry) -> _ConfiguredSource:
 def _load_existing_documents(tables: RagTableNames) -> tuple[_ExistingDocument, ...]:
 	tables.validate()
 	logger.debug("Loading existing RAG documents")
-	with connect_rag() as conn:
-		with conn.transaction():
-			rows = conn.execute(
-				sql.SQL(
-					"""
-					SELECT
-						d.name,
-						d.filename,
-						d.content_hash,
-						d.extractor_slug,
-						d.emb_mod_slug,
-						count(dc.dc_id) AS chunk_count,
-						coalesce(
-							bool_and(coalesce(direct_counts.direct_count, 0) = 1)
-								FILTER (WHERE dc.dc_id IS NOT NULL),
-							false
-						) AS direct_embeddings_complete
-					FROM {} d
-					LEFT JOIN {} dc ON dc.source_doc_id = d.doc_id
-					LEFT JOIN (
-						SELECT source_dc_id, count(*) AS direct_count
-						FROM {}
-						WHERE typ = 'direct'
-						GROUP BY source_dc_id
-					) direct_counts ON direct_counts.source_dc_id = dc.dc_id
-					WHERE d.deleted_at IS NULL
-					GROUP BY
-						d.doc_id,
-						d.name,
-						d.filename,
-						d.content_hash,
-						d.extractor_slug,
-						d.emb_mod_slug
-					"""
-				).format(
-					sql.Identifier(tables.documents),
-					sql.Identifier(tables.document_chunks),
-					sql.Identifier(tables.document_chunk_embeddings),
-				)
-			).fetchall()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					d.name,
+					d.filename,
+					d.content_hash,
+					d.extractor_slug,
+					d.emb_mod_slug,
+					count(dc.dc_id) AS chunk_count,
+					coalesce(
+						bool_and(coalesce(direct_counts.direct_count, 0) = 1)
+							FILTER (WHERE dc.dc_id IS NOT NULL),
+						false
+					) AS direct_embeddings_complete,
+					coalesce(
+						bool_and(dc.augmented_generation_completed)
+							FILTER (WHERE dc.dc_id IS NOT NULL),
+						false
+					) AS augmented_generation_complete
+				FROM {} d
+				LEFT JOIN {} dc ON dc.source_doc_id = d.doc_id
+				LEFT JOIN (
+					SELECT source_dc_id, count(*) AS direct_count
+					FROM {}
+					WHERE typ = 'direct'
+					GROUP BY source_dc_id
+				) direct_counts ON direct_counts.source_dc_id = dc.dc_id
+				WHERE d.deleted_at IS NULL
+				GROUP BY
+					d.doc_id,
+					d.name,
+					d.filename,
+					d.content_hash,
+					d.extractor_slug,
+					d.emb_mod_slug
+				"""
+			).format(
+				sql.Identifier(tables.documents),
+				sql.Identifier(tables.document_chunks),
+				sql.Identifier(tables.document_chunk_embeddings),
+			)
+		).fetchall()
+
+	rows = run_rag_transaction(_load)
 
 	return tuple(_ExistingDocument(*row) for row in rows)
 
@@ -263,6 +270,7 @@ def _source_is_current(
 		and existing_document.emb_mod_slug == EMBEDDING_MODEL_SLUG
 		and existing_document.chunk_count > 0
 		and existing_document.direct_embeddings_complete
+		and existing_document.augmented_generation_complete
 	)
 
 

@@ -18,7 +18,7 @@ from typing import Literal
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, connect_rag
+from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, run_rag_transaction
 from backend.rag.logs import try_write_rag_log
 from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR
 from version import CARIS_VERSION
@@ -120,30 +120,31 @@ def load_chunk_page_source(
 		raise PdfAssetError("chunk_id must be a non-empty string")
 
 	tables.validate()
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT
-						dc.dc_id,
-						d.doc_id,
-						d.name,
-						d.filename,
-						dc.page_start,
-						dc.page_end,
-						dc.content
-					FROM {} dc
-					JOIN {} d ON d.doc_id = dc.source_doc_id
-					WHERE dc.dc_id = %s
-					AND d.deleted_at IS NULL
-					"""
-				).format(
-					sql.Identifier(tables.document_chunks),
-					sql.Identifier(tables.documents),
-				),
-				(chunk_id,),
-			).fetchone()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					dc.dc_id,
+					d.doc_id,
+					d.name,
+					d.filename,
+					dc.page_start,
+					dc.page_end,
+					dc.content
+				FROM {} dc
+				JOIN {} d ON d.doc_id = dc.source_doc_id
+				WHERE dc.dc_id = %s
+				AND d.deleted_at IS NULL
+				"""
+			).format(
+				sql.Identifier(tables.document_chunks),
+				sql.Identifier(tables.documents),
+			),
+			(chunk_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
 
 	if row is None:
 		return None
@@ -394,37 +395,38 @@ def load_pdf_visual_asset(
 		raise UnknownPdfImageIdError("Invalid PDF visual asset id")
 
 	tables.validate()
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT
-						asset_id,
-						source_doc_id,
-						source_dc_id,
-						asset_kind,
-						image_index,
-						page_number,
-						page_start,
-						page_end,
-						document_name,
-						filename,
-						name,
-						mime_type,
-						width,
-						height,
-						data,
-						data_hash,
-						data_url,
-						data_url_hash,
-						generator_slug
-					FROM {}
-					WHERE asset_id = %s
-					"""
-				).format(sql.Identifier(tables.pdf_visual_assets)),
-				(asset_id,),
-			).fetchone()
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					asset_id,
+					source_doc_id,
+					source_dc_id,
+					asset_kind,
+					image_index,
+					page_number,
+					page_start,
+					page_end,
+					document_name,
+					filename,
+					name,
+					mime_type,
+					width,
+					height,
+					data,
+					data_hash,
+					data_url,
+					data_url_hash,
+					generator_slug
+				FROM {}
+				WHERE asset_id = %s
+				"""
+			).format(sql.Identifier(tables.pdf_visual_assets)),
+			(asset_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
 	if row is None:
 		return None
 
@@ -489,91 +491,92 @@ def store_pdf_visual_asset(
 	tables.validate()
 	image = asset.image
 	source = image.source
-	with connect_rag() as conn:
-		with conn.transaction():
-			conn.execute(
-				sql.SQL(
-					"""
-					INSERT INTO {} (
-						asset_id,
-						source_doc_id,
-						source_dc_id,
-						asset_kind,
-						image_index,
-						page_number,
-						page_start,
-						page_end,
-						document_name,
-						filename,
-						name,
-						mime_type,
-						width,
-						height,
-						data,
-						data_hash,
-						data_url,
-						data_url_hash,
-						generator_slug,
-						details,
-						caris_version
-					)
-					VALUES (
-						%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-						%s, %s, %s, %s, %s, %s, %s
-					)
-					ON CONFLICT (asset_id) DO UPDATE
-					SET source_doc_id = EXCLUDED.source_doc_id,
-						source_dc_id = EXCLUDED.source_dc_id,
-						asset_kind = EXCLUDED.asset_kind,
-						image_index = EXCLUDED.image_index,
-						page_number = EXCLUDED.page_number,
-						page_start = EXCLUDED.page_start,
-						page_end = EXCLUDED.page_end,
-						document_name = EXCLUDED.document_name,
-						filename = EXCLUDED.filename,
-						name = EXCLUDED.name,
-						mime_type = EXCLUDED.mime_type,
-						width = EXCLUDED.width,
-						height = EXCLUDED.height,
-						data = EXCLUDED.data,
-						data_hash = EXCLUDED.data_hash,
-						data_url = EXCLUDED.data_url,
-						data_url_hash = EXCLUDED.data_url_hash,
-						generator_slug = EXCLUDED.generator_slug,
-						details = EXCLUDED.details,
-						updated_at = now(),
-						caris_version = EXCLUDED.caris_version
-					"""
-				).format(sql.Identifier(tables.pdf_visual_assets)),
-				(
-					asset.asset_id,
-					source.document_id,
-					source.chunk_id,
-					asset.asset_kind,
-					image.image_index,
-					source.page_number,
-					source.page_start,
-					source.page_end,
-					source.document_name,
-					source.filename,
-					image.name,
-					image.mime_type,
-					image.width,
-					image.height,
-					image.data,
-					asset.data_hash,
-					asset.data_url,
-					asset.data_url_hash,
-					asset.generator_slug,
-					Jsonb(
-						{
-							"source_path_name": source.source_path.name,
-							"caris_version": CARIS_VERSION,
-						}
-					),
-					CARIS_VERSION,
+	def _store(conn) -> None:
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (
+					asset_id,
+					source_doc_id,
+					source_dc_id,
+					asset_kind,
+					image_index,
+					page_number,
+					page_start,
+					page_end,
+					document_name,
+					filename,
+					name,
+					mime_type,
+					width,
+					height,
+					data,
+					data_hash,
+					data_url,
+					data_url_hash,
+					generator_slug,
+					details,
+					caris_version
+				)
+				VALUES (
+					%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+					%s, %s, %s, %s, %s, %s, %s
+				)
+				ON CONFLICT (asset_id) DO UPDATE
+				SET source_doc_id = EXCLUDED.source_doc_id,
+					source_dc_id = EXCLUDED.source_dc_id,
+					asset_kind = EXCLUDED.asset_kind,
+					image_index = EXCLUDED.image_index,
+					page_number = EXCLUDED.page_number,
+					page_start = EXCLUDED.page_start,
+					page_end = EXCLUDED.page_end,
+					document_name = EXCLUDED.document_name,
+					filename = EXCLUDED.filename,
+					name = EXCLUDED.name,
+					mime_type = EXCLUDED.mime_type,
+					width = EXCLUDED.width,
+					height = EXCLUDED.height,
+					data = EXCLUDED.data,
+					data_hash = EXCLUDED.data_hash,
+					data_url = EXCLUDED.data_url,
+					data_url_hash = EXCLUDED.data_url_hash,
+					generator_slug = EXCLUDED.generator_slug,
+					details = EXCLUDED.details,
+					updated_at = now(),
+					caris_version = EXCLUDED.caris_version
+				"""
+			).format(sql.Identifier(tables.pdf_visual_assets)),
+			(
+				asset.asset_id,
+				source.document_id,
+				source.chunk_id,
+				asset.asset_kind,
+				image.image_index,
+				source.page_number,
+				source.page_start,
+				source.page_end,
+				source.document_name,
+				source.filename,
+				image.name,
+				image.mime_type,
+				image.width,
+				image.height,
+				image.data,
+				asset.data_hash,
+				asset.data_url,
+				asset.data_url_hash,
+				asset.generator_slug,
+				Jsonb(
+					{
+						"source_path_name": source.source_path.name,
+						"caris_version": CARIS_VERSION,
+					}
 				),
-			)
+				CARIS_VERSION,
+			),
+		)
+
+	run_rag_transaction(_store)
 
 
 def _require_chunk_source(

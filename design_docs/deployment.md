@@ -121,8 +121,20 @@ sudo -u postgres createdb -O flaskapp flaskdb
 sudo systemctl reload postgresql
 sudo su - flaskapp
 cd ~
-echo "POSTGRES_URL=postgresql://flaskapp@/flaskdb" > .env
+cat > .env <<'EOF'
+OPENAI_API_KEY=sk-your-openai-api-key
+POSTGRES_URL=postgresql://flaskapp@/flaskdb
+CARIS_LOG_LEVEL=INFO
+CARIS_HOST=127.0.0.1
+CARIS_PORT=5000
+CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT=true
+CARIS_SESSION_COOKIE_SECURE=true
+EOF
 ```
+
+Replace `OPENAI_API_KEY` before starting the app. `CARIS_SESSION_COOKIE_SECURE`
+should stay `true` for the nginx/HTTPS deployment above; set it to `false` only
+for direct local HTTP development.
 
 Install uv for the app user:
 ```

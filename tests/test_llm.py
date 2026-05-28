@@ -470,6 +470,18 @@ def test_parse_strict_json_output_accepts_duplicates_rejects_distinct() -> None:
 		parse_strict_json_output("[1,2,3]", context="t")
 
 
+def test_parse_strict_json_output_preserves_markdown_fences_inside_strings() -> None:
+	obj = parse_strict_json_output(
+		'{"type":"response_to_user","content":"```text\\nhello\\n```"}',
+		context="t",
+	)
+
+	assert obj == {
+		"type": "response_to_user",
+		"content": "```text\nhello\n```",
+	}
+
+
 def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) -> None:
 	response = _fake_response(
 		output_text='{"type":"z"}',

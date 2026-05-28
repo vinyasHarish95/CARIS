@@ -1,5 +1,5 @@
 """
-Static CARIS cosing values.
+Static CARIS costing values.
 
 Pricing values are current standard OpenAI API rates per 1M tokens for the
 pinned models. Keep these synced with OpenAI pricing when models or rates

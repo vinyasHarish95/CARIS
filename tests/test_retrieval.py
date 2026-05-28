@@ -288,15 +288,6 @@ def test_find_similar_chunks_filters_by_document_name_and_filename(
 		document_name="Second Guide",
 		document_filename="first-guide.pdf",
 	)
-	string_null_results = find_similar_chunks(
-		"query text",
-		1,
-		tables=TEST_TABLES,
-		embedder=_embedder_for_basis(11),
-		document_name="null",
-		document_filename=" null ",
-	)
-
 	assert [result.document.filename for result in filename_results] == [
 		"second-guide.pdf",
 		"second-guide.pdf",
@@ -306,9 +297,14 @@ def test_find_similar_chunks_filters_by_document_name_and_filename(
 		"Second Guide",
 	]
 	assert mismatched_results == []
-	assert [result.document.filename for result in string_null_results] == [
-		"second-guide.pdf",
-	]
+	with pytest.raises(RetrievalInputError, match="JSON null"):
+		find_similar_chunks(
+			"query text",
+			1,
+			tables=TEST_TABLES,
+			embedder=_embedder_for_basis(11),
+			document_name="null",
+		)
 
 
 def test_find_similar_chunks_ignores_soft_deleted_documents(live_test_schema) -> None:

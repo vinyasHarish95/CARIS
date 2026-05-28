@@ -74,6 +74,7 @@ class DocumentChunk:
 
 	page_start: int # 1-indexed physical PDF page
 	page_end: int # 1-indexed physical PDF page
+	augmented_generation_completed: bool # true after the chunk's QA/completion generation attempt completed
 
 	above_dc_id: str | None # REFERENCES DocumentChunk.dc_id or None
 	below_dc_id: str | None # REFERENCES DocumentChunk.dc_id or None
@@ -170,6 +171,7 @@ CREATE TABLE document_chunks (
 	page_end integer NOT NULL CHECK (page_end >= page_start),
 	above_dc_id char(64) REFERENCES document_chunks(dc_id) ON DELETE SET NULL,
 	below_dc_id char(64) REFERENCES document_chunks(dc_id) ON DELETE SET NULL,
+	augmented_generation_completed boolean NOT NULL DEFAULT false,
 	UNIQUE (source_doc_id, chunk_idx)
 );
 ```
@@ -423,7 +425,12 @@ Integrity invariants:
 
 - Every stored document has at least one chunk.
 - Every stored chunk has exactly one direct embedding.
-- Every stored chunk has completed augmented generation, with zero or more QA embeddings and zero or more completion embeddings.
+- Every stored chunk has completed augmented generation, recorded by
+  `document_chunks.augmented_generation_completed = true`, with zero or more QA
+  embeddings and zero or more completion embeddings.
+- Startup reuse and sanity checks must reject active chunks where
+  `augmented_generation_completed` is false, so older direct-only rows are
+  rebuilt rather than silently treated as current.
 
 ---
 

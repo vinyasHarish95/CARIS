@@ -38,12 +38,12 @@ from backend.rag import (
 	ObservabilityTableNames,
 	RagIngestionResult,
 	RagTableNames,
-	connect_rag,
 	hash_bytes,
 	initialize_observability_schema,
 	ingest_rag_documents,
 	load_manifest,
 	new_rag_id,
+	run_rag_transaction,
 	try_write_rag_log,
 )
 from backend.simple_chat import (
@@ -58,6 +58,8 @@ from config import (
 	FAST_TRACK_ENABLED_ENV,
 	MAX_REQUEST_BODY_BYTES,
 	MAX_REQUEST_HEADER_BYTES,
+	SESSION_COOKIE_SECURE_DEFAULT,
+	SESSION_COOKIE_SECURE_ENV,
 	SESSION_REFRESH_DAYS,
 )
 
@@ -184,6 +186,7 @@ class _ActualRagDocument:
 	chunk_count: int
 	embedding_count: int
 	chunks_with_invalid_direct_count: int
+	chunks_with_incomplete_augmented_generation_count: int
 
 
 def configure_logging(level_name: str | None = None) -> None:
@@ -263,6 +266,10 @@ def create_app(
 		PERMANENT_SESSION_LIFETIME=timedelta(days=SESSION_REFRESH_DAYS),
 		SESSION_COOKIE_HTTPONLY=True,
 		SESSION_COOKIE_SAMESITE="Lax",
+		SESSION_COOKIE_SECURE=_read_bool_env(
+			SESSION_COOKIE_SECURE_ENV,
+			SESSION_COOKIE_SECURE_DEFAULT,
+		),
 		SESSION_REFRESH_EACH_REQUEST=True,
 	)
 	app.config["RAG_INGESTION_RESULT"] = rag_ingestion_result
@@ -579,49 +586,57 @@ def _load_expected_rag_documents(
 def _load_actual_rag_documents(
 	tables: RagTableNames,
 ) -> tuple[_ActualRagDocument, ...]:
-	with connect_rag() as conn:
-		with conn.transaction():
-			rows = conn.execute(
-				sql.SQL(
-					"""
-					WITH chunk_embedding_counts AS (
-						SELECT
-							dc.dc_id,
-							dc.source_doc_id,
-							count(dce.dce_id) AS embedding_count,
-							count(dce.dce_id) FILTER (WHERE dce.typ = 'direct') AS direct_count
-						FROM {} dc
-						LEFT JOIN {} dce ON dce.source_dc_id = dc.dc_id
-						GROUP BY dc.dc_id, dc.source_doc_id
-					)
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				WITH chunk_embedding_counts AS (
 					SELECT
-						d.name,
-						d.filename,
-						d.content_hash,
-						d.extractor_slug,
-						d.emb_mod_slug,
-						count(cec.dc_id) AS chunk_count,
-						coalesce(sum(cec.embedding_count), 0) AS embedding_count,
-						count(cec.dc_id) FILTER (WHERE cec.direct_count <> 1)
-							AS chunks_with_invalid_direct_count
-					FROM {} d
-					LEFT JOIN chunk_embedding_counts cec ON cec.source_doc_id = d.doc_id
-					WHERE d.deleted_at IS NULL
+						dc.dc_id,
+						dc.source_doc_id,
+						dc.augmented_generation_completed,
+						count(dce.dce_id) AS embedding_count,
+						count(dce.dce_id) FILTER (WHERE dce.typ = 'direct') AS direct_count
+					FROM {} dc
+					LEFT JOIN {} dce ON dce.source_dc_id = dc.dc_id
 					GROUP BY
-						d.doc_id,
-						d.name,
-						d.filename,
-						d.content_hash,
-						d.extractor_slug,
-						d.emb_mod_slug
-					ORDER BY d.name, d.filename
-					"""
-				).format(
-					sql.Identifier(tables.document_chunks),
-					sql.Identifier(tables.document_chunk_embeddings),
-					sql.Identifier(tables.documents),
+						dc.dc_id,
+						dc.source_doc_id,
+						dc.augmented_generation_completed
 				)
-			).fetchall()
+				SELECT
+					d.name,
+					d.filename,
+					d.content_hash,
+					d.extractor_slug,
+					d.emb_mod_slug,
+					count(cec.dc_id) AS chunk_count,
+					coalesce(sum(cec.embedding_count), 0) AS embedding_count,
+					count(cec.dc_id) FILTER (WHERE cec.direct_count <> 1)
+						AS chunks_with_invalid_direct_count,
+					count(cec.dc_id) FILTER (
+						WHERE cec.augmented_generation_completed IS NOT true
+					) AS chunks_with_incomplete_augmented_generation_count
+				FROM {} d
+				LEFT JOIN chunk_embedding_counts cec ON cec.source_doc_id = d.doc_id
+				WHERE d.deleted_at IS NULL
+				GROUP BY
+					d.doc_id,
+					d.name,
+					d.filename,
+					d.content_hash,
+					d.extractor_slug,
+					d.emb_mod_slug
+				ORDER BY d.name, d.filename
+				"""
+			).format(
+				sql.Identifier(tables.document_chunks),
+				sql.Identifier(tables.document_chunk_embeddings),
+				sql.Identifier(tables.documents),
+			)
+		).fetchall()
+
+	rows = run_rag_transaction(_load)
 
 	return tuple(
 		_ActualRagDocument(
@@ -633,6 +648,7 @@ def _load_actual_rag_documents(
 			chunk_count=int(row[5]),
 			embedding_count=int(row[6]),
 			chunks_with_invalid_direct_count=int(row[7]),
+			chunks_with_incomplete_augmented_generation_count=int(row[8]),
 		)
 		for row in rows
 	)
@@ -677,6 +693,11 @@ def _validate_rag_database_documents(
 		if actual_document.chunks_with_invalid_direct_count != 0:
 			errors.append(
 				"RAG document has chunks without exactly one direct embedding: "
+				f"{_format_pair(pair)}"
+			)
+		if actual_document.chunks_with_incomplete_augmented_generation_count != 0:
+			errors.append(
+				"RAG document has chunks without completed augmented generation: "
 				f"{_format_pair(pair)}"
 			)
 

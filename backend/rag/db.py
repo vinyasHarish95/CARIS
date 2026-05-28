@@ -8,16 +8,19 @@ connections avoids paying TCP+TLS+auth handshakes on every query.
 from __future__ import annotations
 
 import atexit
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 import logging
 import os
 import re
 import threading
+import time
+from typing import TypeVar
 
 from pgvector import Vector
 from psycopg import Connection, IsolationLevel, sql
+from psycopg.errors import DeadlockDetected, SerializationFailure
 from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
 
@@ -30,7 +33,10 @@ _POOL_LOCK = threading.Lock()
 _POOL: ConnectionPool | None = None
 _POOL_MIN_SIZE: int = 2
 _POOL_MAX_SIZE: int = 8
+_SERIALIZABLE_TRANSACTION_ATTEMPTS: int = 5
+_SERIALIZABLE_RETRY_BASE_DELAY_SECONDS: float = 0.05
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 
 class RagDbError(Exception):
@@ -179,6 +185,44 @@ def connect_rag() -> Iterator[Connection]:
 		yield conn
 
 
+def run_rag_transaction(
+	work: Callable[[Connection], _T],
+	*,
+	attempts: int = _SERIALIZABLE_TRANSACTION_ATTEMPTS,
+) -> _T:
+	"""Run `work` inside a SERIALIZABLE transaction, retrying transient failures."""
+	if attempts < 1:
+		raise ValueError("attempts must be at least 1")
+	for attempt in range(1, attempts + 1):
+		try:
+			with connect_rag() as conn:
+				with conn.transaction():
+					return work(conn)
+		except (SerializationFailure, DeadlockDetected) as exc:
+			if attempt >= attempts:
+				logger.exception(
+					"RAG transaction failed after retries: attempt=%s attempts=%s",
+					attempt,
+					attempts,
+				)
+				raise
+			delay_seconds = _serializable_retry_delay_seconds(attempt)
+			logger.warning(
+				"Retrying RAG transaction after transient concurrency failure: "
+				"attempt=%s attempts=%s delay_seconds=%.3f error=%s",
+				attempt,
+				attempts,
+				delay_seconds,
+				type(exc).__name__,
+			)
+			time.sleep(delay_seconds)
+	raise AssertionError("unreachable RAG transaction retry state")
+
+
+def _serializable_retry_delay_seconds(attempt: int) -> float:
+	return _SERIALIZABLE_RETRY_BASE_DELAY_SECONDS * (2 ** max(attempt - 1, 0))
+
+
 def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 	tables.validate()
 	logger.info(
@@ -189,18 +233,22 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 		tables.pdf_visual_assets,
 		tables.rag_logs,
 	)
-	with connect_rag() as conn:
-		with conn.transaction():
-			conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
-			conn.execute(_create_documents_table_sql(tables))
-			for migration_sql in _migrate_documents_table_sql(tables):
-				conn.execute(migration_sql)
-			conn.execute(_create_document_chunks_table_sql(tables))
-			conn.execute(_create_document_chunk_embeddings_table_sql(tables))
-			conn.execute(_create_pdf_visual_assets_table_sql(tables))
-			conn.execute(_create_rag_logs_table_sql(tables))
-			for index_sql in _create_rag_index_sql(tables):
-				conn.execute(index_sql)
+	def _initialize(conn: Connection) -> None:
+		conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+		conn.execute(_create_documents_table_sql(tables))
+		for migration_sql in _migrate_documents_table_sql(tables):
+			conn.execute(migration_sql)
+		conn.execute(_create_document_chunks_table_sql(tables))
+		for migration_sql in _migrate_document_chunks_table_sql(tables):
+			conn.execute(migration_sql)
+		conn.execute(_create_document_chunk_embeddings_table_sql(tables))
+		conn.execute(_create_pdf_visual_assets_table_sql(tables))
+		conn.execute(_create_rag_logs_table_sql(tables))
+		for index_sql in _create_rag_index_sql(tables):
+			conn.execute(index_sql)
+		_validate_required_table_columns(conn, _rag_required_columns(tables))
+
+	run_rag_transaction(_initialize)
 	logger.info("Initialized RAG schema")
 
 
@@ -217,32 +265,34 @@ def initialize_observability_schema(
 		tables.chat_turn_observations,
 		tables.chat_tool_call_observations,
 	)
-	with connect_rag() as conn:
-		with conn.transaction():
-			conn.execute(_create_users_table_sql(tables))
-			for migration_sql in _migrate_users_table_sql(tables):
-				conn.execute(migration_sql)
-			conn.execute(_create_user_data_consents_table_sql(tables))
-			conn.execute(_create_user_profiles_table_sql(tables))
-			conn.execute(_create_fast_track_users_table_sql(tables))
-			conn.execute(_create_simple_chats_table_sql(tables))
-			conn.execute(_create_simple_chat_visible_messages_table_sql(tables))
-			conn.execute(_create_chat_turn_observations_table_sql(tables))
-			conn.execute(_create_chat_tool_call_observations_table_sql(tables))
-			conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
-			conn.execute(
-				_create_chat_rag_retrieval_chunks_table_sql(tables, rag_tables)
-			)
-			conn.execute(_create_chat_turn_citations_table_sql(tables, rag_tables))
-			conn.execute(_create_chat_response_claims_table_sql(tables))
-			conn.execute(_create_chat_response_claim_citations_table_sql(tables))
-			conn.execute(_create_chat_turn_notes_table_sql(tables))
-			conn.execute(_create_chat_turn_evaluations_table_sql(tables))
-			conn.execute(_create_chat_turn_escalations_table_sql(tables))
-			for migration_sql in _migrate_chat_turn_escalations_sql(tables):
-				conn.execute(migration_sql)
-			for index_sql in _create_observability_index_sql(tables):
-				conn.execute(index_sql)
+	def _initialize(conn: Connection) -> None:
+		conn.execute(_create_users_table_sql(tables))
+		for migration_sql in _migrate_users_table_sql(tables):
+			conn.execute(migration_sql)
+		conn.execute(_create_user_data_consents_table_sql(tables))
+		conn.execute(_create_user_profiles_table_sql(tables))
+		conn.execute(_create_fast_track_users_table_sql(tables))
+		conn.execute(_create_simple_chats_table_sql(tables))
+		conn.execute(_create_simple_chat_visible_messages_table_sql(tables))
+		conn.execute(_create_chat_turn_observations_table_sql(tables))
+		conn.execute(_create_chat_tool_call_observations_table_sql(tables))
+		conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
+		conn.execute(
+			_create_chat_rag_retrieval_chunks_table_sql(tables, rag_tables)
+		)
+		conn.execute(_create_chat_turn_citations_table_sql(tables, rag_tables))
+		conn.execute(_create_chat_response_claims_table_sql(tables))
+		conn.execute(_create_chat_response_claim_citations_table_sql(tables))
+		conn.execute(_create_chat_turn_notes_table_sql(tables))
+		conn.execute(_create_chat_turn_evaluations_table_sql(tables))
+		conn.execute(_create_chat_turn_escalations_table_sql(tables))
+		for migration_sql in _migrate_chat_turn_escalations_sql(tables):
+			conn.execute(migration_sql)
+		for index_sql in _create_observability_index_sql(tables):
+			conn.execute(index_sql)
+		_validate_required_table_columns(conn, _observability_required_columns(tables))
+
+	run_rag_transaction(_initialize)
 	logger.info("Initialized observability schema")
 
 
@@ -261,26 +311,28 @@ def replace_rag_documents(
 		len(prepared_documents),
 		len(configured_pair_set),
 	)
-	soft_deleted_documents: list[_SoftDeletedDocument] = []
-	with connect_rag() as conn:
-		with conn.transaction():
-			for prepared_document in prepared_documents:
-				soft_deleted_documents.extend(
-					_soft_delete_matching_documents(
-						conn,
-						tables,
-						name=prepared_document.document.name,
-						filename=prepared_document.document.filename,
-						reason="replaced_by_manifest_document",
-					)
-				)
-
-			for prepared_document in prepared_documents:
-				insert_prepared_rag_document(conn, prepared_document, tables)
-
+	def _replace(conn: Connection) -> list[_SoftDeletedDocument]:
+		soft_deleted_documents: list[_SoftDeletedDocument] = []
+		for prepared_document in prepared_documents:
 			soft_deleted_documents.extend(
-				_prune_unconfigured_documents(conn, configured_pair_set, tables)
+				_soft_delete_matching_documents(
+					conn,
+					tables,
+					name=prepared_document.document.name,
+					filename=prepared_document.document.filename,
+					reason="replaced_by_manifest_document",
+				)
 			)
+
+		for prepared_document in prepared_documents:
+			insert_prepared_rag_document(conn, prepared_document, tables)
+
+		soft_deleted_documents.extend(
+			_prune_unconfigured_documents(conn, configured_pair_set, tables)
+		)
+		return soft_deleted_documents
+
+	soft_deleted_documents = run_rag_transaction(_replace)
 	_log_soft_deleted_documents(soft_deleted_documents, tables)
 	logger.info("Finished replacing RAG documents")
 
@@ -340,9 +392,10 @@ def insert_prepared_rag_document(
 					page_start,
 					page_end,
 					above_dc_id,
-					below_dc_id
+					below_dc_id,
+					augmented_generation_completed
 				)
-				VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL)
+				VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL, true)
 				"""
 			).format(sql.Identifier(tables.document_chunks)),
 			(
@@ -402,33 +455,34 @@ def drop_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 		tables.pdf_visual_assets,
 		tables.rag_logs,
 	)
-	with connect_rag() as conn:
-		with conn.transaction():
-			conn.execute(
-				sql.SQL("DROP TABLE IF EXISTS {}").format(
-					sql.Identifier(tables.rag_logs)
-				)
+	def _drop(conn: Connection) -> None:
+		conn.execute(
+			sql.SQL("DROP TABLE IF EXISTS {}").format(
+				sql.Identifier(tables.rag_logs)
 			)
-			conn.execute(
-				sql.SQL("DROP TABLE IF EXISTS {}").format(
-					sql.Identifier(tables.document_chunk_embeddings)
-				)
+		)
+		conn.execute(
+			sql.SQL("DROP TABLE IF EXISTS {}").format(
+				sql.Identifier(tables.document_chunk_embeddings)
 			)
-			conn.execute(
-				sql.SQL("DROP TABLE IF EXISTS {}").format(
-					sql.Identifier(tables.pdf_visual_assets)
-				)
+		)
+		conn.execute(
+			sql.SQL("DROP TABLE IF EXISTS {}").format(
+				sql.Identifier(tables.pdf_visual_assets)
 			)
-			conn.execute(
-				sql.SQL("DROP TABLE IF EXISTS {}").format(
-					sql.Identifier(tables.document_chunks)
-				)
+		)
+		conn.execute(
+			sql.SQL("DROP TABLE IF EXISTS {}").format(
+				sql.Identifier(tables.document_chunks)
 			)
-			conn.execute(
-				sql.SQL("DROP TABLE IF EXISTS {}").format(
-					sql.Identifier(tables.documents)
-				)
+		)
+		conn.execute(
+			sql.SQL("DROP TABLE IF EXISTS {}").format(
+				sql.Identifier(tables.documents)
 			)
+		)
+
+	run_rag_transaction(_drop)
 
 
 def drop_observability_schema(
@@ -441,57 +495,59 @@ def drop_observability_schema(
 		tables.chat_turn_observations,
 		tables.chat_tool_call_observations,
 	)
-	with connect_rag() as conn:
-		with conn.transaction():
-			for table_name in (
-				tables.chat_response_claim_citations,
-				tables.chat_turn_escalations,
-				tables.chat_turn_evaluations,
-				tables.chat_turn_notes,
-				tables.chat_response_claims,
-				tables.chat_turn_citations,
-				tables.chat_rag_retrieval_chunks,
-				tables.chat_rag_retrieval_observations,
-				tables.chat_tool_call_observations,
-				tables.chat_turn_observations,
-				tables.simple_chat_visible_messages,
-				tables.simple_chats,
-				tables.user_data_consents,
-				tables.fast_track_users,
-				tables.user_profiles,
-				tables.users,
-			):
-				conn.execute(
-					sql.SQL("DROP TABLE IF EXISTS {}").format(
-						sql.Identifier(table_name)
-					)
+	def _drop(conn: Connection) -> None:
+		for table_name in (
+			tables.chat_response_claim_citations,
+			tables.chat_turn_escalations,
+			tables.chat_turn_evaluations,
+			tables.chat_turn_notes,
+			tables.chat_response_claims,
+			tables.chat_turn_citations,
+			tables.chat_rag_retrieval_chunks,
+			tables.chat_rag_retrieval_observations,
+			tables.chat_tool_call_observations,
+			tables.chat_turn_observations,
+			tables.simple_chat_visible_messages,
+			tables.simple_chats,
+			tables.user_data_consents,
+			tables.fast_track_users,
+			tables.user_profiles,
+			tables.users,
+		):
+			conn.execute(
+				sql.SQL("DROP TABLE IF EXISTS {}").format(
+					sql.Identifier(table_name)
 				)
+			)
+
+	run_rag_transaction(_drop)
 
 
 def rag_schema_exists(tables: RagTableNames = DEFAULT_RAG_TABLES) -> bool:
 	tables.validate()
-	with connect_rag() as conn:
-		with conn.transaction():
-			rows = conn.execute(
-				"""
-				SELECT
-					to_regclass(%s),
-					to_regclass(%s),
-					to_regclass(%s),
-					to_regclass(%s),
-					to_regclass(%s)
-				""",
-				(
-					tables.documents,
-					tables.document_chunks,
-					tables.document_chunk_embeddings,
-					tables.pdf_visual_assets,
-					tables.rag_logs,
-				),
-			).fetchone()
-			if rows is None:
-				return False
-			return all(row is not None for row in rows)
+	def _exists(conn: Connection) -> bool:
+		rows = conn.execute(
+			"""
+			SELECT
+				to_regclass(%s),
+				to_regclass(%s),
+				to_regclass(%s),
+				to_regclass(%s),
+				to_regclass(%s)
+			""",
+			(
+				tables.documents,
+				tables.document_chunks,
+				tables.document_chunk_embeddings,
+				tables.pdf_visual_assets,
+				tables.rag_logs,
+			),
+		).fetchone()
+		if rows is None:
+			return False
+		return all(row is not None for row in rows)
+
+	return run_rag_transaction(_exists)
 
 
 def observability_schema_exists(
@@ -516,24 +572,306 @@ def observability_schema_exists(
 		tables.chat_turn_evaluations,
 		tables.chat_turn_escalations,
 	)
-	with connect_rag() as conn:
-		with conn.transaction():
-			rows = conn.execute(
-				"SELECT to_regclass(name) FROM unnest(%s::text[]) AS names(name)",
-				(list(table_names),),
-			).fetchall()
-			return len(rows) == len(table_names) and all(
-				row[0] is not None for row in rows
-			)
+	def _exists(conn: Connection) -> bool:
+		rows = conn.execute(
+			"SELECT to_regclass(name) FROM unnest(%s::text[]) AS names(name)",
+			(list(table_names),),
+		).fetchall()
+		return len(rows) == len(table_names) and all(
+			row[0] is not None for row in rows
+		)
+
+	return run_rag_transaction(_exists)
 
 
 def vector_extension_exists() -> bool:
-	with connect_rag() as conn:
-		with conn.transaction():
-			row = conn.execute(
-				"SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')"
-			).fetchone()
-			return bool(row[0]) if row is not None else False
+	def _exists(conn: Connection) -> bool:
+		row = conn.execute(
+			"SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')"
+		).fetchone()
+		return bool(row[0]) if row is not None else False
+
+	return run_rag_transaction(_exists)
+
+
+def _validate_required_table_columns(
+	conn: Connection,
+	required_columns_by_table: Mapping[str, tuple[str, ...]],
+) -> None:
+	for table_name, required_columns in required_columns_by_table.items():
+		rows = conn.execute(
+			"""
+			SELECT column_name
+			FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			AND table_name = %s
+			""",
+			(table_name,),
+		).fetchall()
+		actual_columns = {row[0] for row in rows}
+		missing_columns = sorted(set(required_columns) - actual_columns)
+		if missing_columns:
+			missing = ", ".join(missing_columns)
+			raise RagDbError(f"{table_name} is missing required columns: {missing}")
+
+
+def _rag_required_columns(tables: RagTableNames) -> dict[str, tuple[str, ...]]:
+	return {
+		tables.documents: (
+			"doc_id",
+			"emb_mod_slug",
+			"extractor_slug",
+			"name",
+			"filename",
+			"content_hash",
+			"extracted_text_hash",
+			"deleted_at",
+			"deletion_reason",
+		),
+		tables.document_chunks: (
+			"dc_id",
+			"source_doc_id",
+			"chunk_idx",
+			"content",
+			"content_hash",
+			"page_start",
+			"page_end",
+			"above_dc_id",
+			"below_dc_id",
+			"augmented_generation_completed",
+		),
+		tables.document_chunk_embeddings: (
+			"dce_id",
+			"source_dc_id",
+			"embedded_text",
+			"embedding",
+			"typ",
+		),
+		tables.pdf_visual_assets: (
+			"asset_id",
+			"source_doc_id",
+			"source_dc_id",
+			"asset_kind",
+			"image_index",
+			"page_number",
+			"page_start",
+			"page_end",
+			"document_name",
+			"filename",
+			"name",
+			"mime_type",
+			"width",
+			"height",
+			"data",
+			"data_hash",
+			"data_url",
+			"data_url_hash",
+			"generator_slug",
+			"details",
+			"created_at",
+			"updated_at",
+			"caris_version",
+		),
+		tables.rag_logs: (
+			"rl_id",
+			"created_at",
+			"level",
+			"event",
+			"source",
+			"run_id",
+			"details",
+		),
+	}
+
+
+def _observability_required_columns(
+	tables: ObservabilityTableNames,
+) -> dict[str, tuple[str, ...]]:
+	return {
+		tables.users: ("user_id", "username", "password_hash", "role"),
+		tables.user_profiles: (
+			"user_id",
+			"first_name",
+			"last_name",
+			"created_at",
+			"updated_at",
+		),
+		tables.fast_track_users: ("user_id", "created_at", "password_set_at"),
+		tables.user_data_consents: (
+			"user_id",
+			"agreed_at",
+			"agreement_version",
+			"agreement_text",
+			"caris_version",
+		),
+		tables.simple_chats: (
+			"chat_id",
+			"user_id",
+			"created_at",
+			"updated_at",
+			"model_messages",
+			"caris_version",
+		),
+		tables.simple_chat_visible_messages: (
+			"chat_id",
+			"message_idx",
+			"role",
+			"content",
+			"created_at",
+			"caris_version",
+		),
+		tables.chat_turn_observations: (
+			"turn_id",
+			"user_id",
+			"chat_id_hash",
+			"turn_idx",
+			"started_at",
+			"responded_at",
+			"status",
+			"duration_ms",
+			"tool_iterations",
+			"user_message_hash",
+			"user_message_chars",
+			"user_message_logging_mode",
+			"user_message_text",
+			"response_hash",
+			"response_chars",
+			"response_word_count",
+			"response_logging_mode",
+			"response_text",
+			"citation_count",
+			"evidence_density_per_100_words",
+			"caris_version",
+			"details",
+		),
+		tables.chat_tool_call_observations: (
+			"tool_call_id",
+			"turn_id",
+			"iteration",
+			"sequence_idx",
+			"batch_id",
+			"tool_type",
+			"started_at",
+			"finished_at",
+			"duration_ms",
+			"status",
+			"request_details",
+			"result_details",
+			"error_type",
+			"error_message",
+			"caris_version",
+		),
+		tables.chat_rag_retrieval_observations: (
+			"retrieval_id",
+			"tool_call_id",
+			"query_hash",
+			"query_chars",
+			"query_logging_mode",
+			"query_text",
+			"range_start",
+			"range_end",
+			"document_name",
+			"document_filename",
+			"returned_count",
+			"range_exhausted",
+			"candidate_embedding_count",
+			"unique_chunk_count",
+			"chunk_chars_avg",
+			"score_top",
+			"score_lowest",
+			"score_avg",
+			"score_median",
+			"score_stddev",
+			"top_source_documents",
+			"embedding_duration_ms",
+			"db_duration_ms",
+			"caris_version",
+			"details",
+		),
+		tables.chat_rag_retrieval_chunks: (
+			"retrieval_chunk_id",
+			"retrieval_id",
+			"rank",
+			"dc_id",
+			"doc_id",
+			"document_name",
+			"filename",
+			"page_start",
+			"page_end",
+			"chunk_idx",
+			"chunk_chars",
+			"chunk_content",
+			"score",
+			"matched_embedding_type",
+			"matched_text",
+			"caris_version",
+		),
+		tables.chat_turn_citations: (
+			"turn_citation_id",
+			"turn_id",
+			"citation_idx",
+			"dc_id",
+			"doc_id",
+			"retrieval_id",
+			"score",
+			"document_name",
+			"filename",
+			"page_start",
+			"page_end",
+			"caris_version",
+		),
+		tables.chat_response_claims: (
+			"claim_id",
+			"turn_id",
+			"claim_idx",
+			"claim_hash",
+			"claim_logging_mode",
+			"claim_text",
+			"details",
+			"caris_version",
+		),
+		tables.chat_response_claim_citations: (
+			"claim_id",
+			"turn_citation_id",
+			"support_role",
+		),
+		tables.chat_turn_notes: (
+			"note_id",
+			"turn_id",
+			"note_type",
+			"note_idx",
+			"content_hash",
+			"content_logging_mode",
+			"content_text",
+			"caris_version",
+		),
+		tables.chat_turn_evaluations: (
+			"turn_id",
+			"source_agreement_score",
+			"source_agreement_reason_hash",
+			"source_agreement_reason_logging_mode",
+			"source_agreement_reason_text",
+			"confidence_score",
+			"uncertainty_reasons",
+			"details",
+			"caris_version",
+		),
+		tables.chat_turn_escalations: (
+			"escalation_id",
+			"turn_id",
+			"escalation_type",
+			"confidence",
+			"reason_hash",
+			"reason_logging_mode",
+			"reason_text",
+			"review_status",
+			"reviewed_at",
+			"reviewer_user_id",
+			"review_notes",
+			"created_at",
+			"caris_version",
+		),
+	}
 
 
 def _validate_configured_pairs(
@@ -1326,6 +1664,7 @@ def _create_document_chunks_table_sql(tables: RagTableNames) -> sql.Composed:
 			page_end integer NOT NULL CHECK (page_end >= page_start),
 			above_dc_id char(64) REFERENCES {}(dc_id) ON DELETE SET NULL,
 			below_dc_id char(64) REFERENCES {}(dc_id) ON DELETE SET NULL,
+			augmented_generation_completed boolean NOT NULL DEFAULT false,
 			UNIQUE (source_doc_id, chunk_idx)
 		)
 		"""
@@ -1334,6 +1673,18 @@ def _create_document_chunks_table_sql(tables: RagTableNames) -> sql.Composed:
 		sql.Identifier(tables.documents),
 		sql.Identifier(tables.document_chunks),
 		sql.Identifier(tables.document_chunks),
+	)
+
+
+def _migrate_document_chunks_table_sql(tables: RagTableNames) -> tuple[sql.Composed, ...]:
+	return (
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD COLUMN IF NOT EXISTS augmented_generation_completed boolean
+				NOT NULL DEFAULT false
+			"""
+		).format(sql.Identifier(tables.document_chunks)),
 	)
 
 

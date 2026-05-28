@@ -1,6 +1,10 @@
+from contextlib import contextmanager
+
 import pytest
 from psycopg import sql
+from psycopg.errors import SerializationFailure
 
+import backend.rag.db as rag_db
 from backend.rag import (
 	InvalidTableNameError,
 	ObservabilityTableNames,
@@ -13,6 +17,7 @@ from backend.rag import (
 	initialize_rag_schema,
 	observability_schema_exists,
 	rag_schema_exists,
+	run_rag_transaction,
 	vector_extension_exists,
 )
 from version import CARIS_VERSION
@@ -53,6 +58,35 @@ def test_rag_table_names_reject_invalid_identifier() -> None:
 def test_observability_table_names_reject_invalid_identifier() -> None:
 	with pytest.raises(InvalidTableNameError):
 		ObservabilityTableNames(users="bad-name").validate()
+
+
+def test_run_rag_transaction_retries_serialization_failure(monkeypatch) -> None:
+	@contextmanager
+	def fake_transaction():
+		yield
+
+	class FakeConnection:
+		def transaction(self):
+			return fake_transaction()
+
+	attempted = 0
+
+	@contextmanager
+	def fake_connect_rag():
+		yield FakeConnection()
+
+	def work(_conn):
+		nonlocal attempted
+		attempted += 1
+		if attempted == 1:
+			raise SerializationFailure("retry")
+		return "ok"
+
+	monkeypatch.setattr(rag_db, "connect_rag", fake_connect_rag)
+	monkeypatch.setattr(rag_db.time, "sleep", lambda _seconds: None)
+
+	assert run_rag_transaction(work, attempts=2) == "ok"
+	assert attempted == 2
 
 
 def test_initialize_rag_schema_live_test_tables() -> None:

@@ -46,6 +46,7 @@ from backend.rag.db import (
 	observability_schema_exists,
 	rag_schema_exists,
 	replace_rag_documents,
+	run_rag_transaction,
 	vector_extension_exists,
 )
 from backend.rag.embeddings import (
@@ -122,12 +123,14 @@ from backend.rag.preparation import (
 from backend.rag.retrieval import (
 	NeighborCorruptionError,
 	NeighborDirectionError,
+	RagRetrievalResult,
 	RetrievalError,
 	RetrievalInputError,
 	RetrievedChunk,
 	RetrievedDocument,
 	RetrievedDocumentChunk,
 	find_similar_chunks,
+	find_similar_chunks_with_metrics,
 	get_neighbor_chunk,
 )
 
@@ -181,6 +184,7 @@ __all__ = [
 	"RagIngestionResult",
 	"RagLogError",
 	"RagLogLevel",
+	"RagRetrievalResult",
 	"RagTableNames",
 	"RetrievalError",
 	"RetrievalInputError",
@@ -202,6 +206,7 @@ __all__ = [
 	"extract_images_from_page_by_chunk",
 	"extract_pdf_text",
 	"find_similar_chunks",
+	"find_similar_chunks_with_metrics",
 	"get_pdf_image_by_id",
 	"get_postgres_url",
 	"get_neighbor_chunk",
@@ -229,6 +234,7 @@ __all__ = [
 	"replace_rag_documents",
 	"render_page_containing_chunk",
 	"RAG_LOG_USER_INPUTS_PLAINTEXT_ENV",
+	"run_rag_transaction",
 	"should_log_plaintext_user_inputs",
 	"split_page_text",
 	"store_pdf_visual_asset",

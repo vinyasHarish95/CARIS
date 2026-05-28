@@ -35,6 +35,8 @@ uv run python -m pytest
 # Running CARIS
 
 First, copy `.env.example` into `.env` and fill it out with real values.
+For direct local HTTP development, set `CARIS_SESSION_COOKIE_SECURE=false`;
+production HTTPS deployments should leave secure cookies enabled.
 
 Run the backend entrypoint with:
 

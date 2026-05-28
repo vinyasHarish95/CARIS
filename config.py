@@ -6,6 +6,9 @@ Two LLM models are used; see `policies/llm.md`:
   completion generation). Pinned to mini with reasoning effort `none`.
 - `USER_FACING_LLM_MODEL` powers SimpleChat and any future user-facing /
   agentic flow. Reasoning effort `low`.
+
+The GPT-5.4 pin is deliberate; see `policies/llm.md` before changing model
+series.
 """
 
 EMBEDDING_MODEL: str = "text-embedding-3-large"
@@ -25,6 +28,8 @@ ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD: float = 0.70
 MAX_REQUEST_BODY_BYTES: int = 1_000_000
 MAX_REQUEST_HEADER_BYTES: int = 32_768
 SESSION_REFRESH_DAYS: int = 365
+SESSION_COOKIE_SECURE_ENV: str = "CARIS_SESSION_COOKIE_SECURE"
+SESSION_COOKIE_SECURE_DEFAULT: bool = False
 
 FAST_TRACK_ENABLED_ENV: str = "CARIS_FAST_TRACK_ENABLED"
 FAST_TRACK_ENABLED_DEFAULT: bool = True

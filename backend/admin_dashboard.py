@@ -13,7 +13,7 @@ from backend.llm import reasoning_effort_for_model
 from backend.rag import (
 	DEFAULT_OBSERVABILITY_TABLES,
 	ObservabilityTableNames,
-	connect_rag,
+	run_rag_transaction,
 )
 from config import (
 	ADMIN_LOW_AGREEMENT_THRESHOLD,
@@ -258,31 +258,42 @@ def load_admin_dashboard(
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 ) -> AdminDashboard:
 	tables.validate()
-	with connect_rag() as conn:
-		with conn.transaction():
-			summary = _load_summary(conn, tables)
-			tool_usage = _load_tool_usage(conn, tables)
-			recent_turns = _load_recent_turns(conn, tables)
-			escalations = _load_escalations(conn, tables)
-			top_documents = _load_top_documents(conn, tables)
-			activity_days = _load_activity_days(conn, tables)
-			confidence_buckets = _load_score_buckets(
-				conn,
-				tables,
-				"confidence_score",
-			)
-			source_agreement_buckets = _load_score_buckets(
-				conn,
-				tables,
-				"source_agreement_score",
-			)
-			retrieval_score_buckets = _load_retrieval_score_buckets(conn, tables)
-			retrieval_issues = _load_retrieval_issues(conn, tables)
-			recent_text = _load_recent_text(conn, tables)
-			recent_evaluations = _load_recent_evaluations(conn, tables)
-			user_summaries = _load_user_summaries(conn, tables)
-			model_usage = _load_model_usage(conn, tables)
-			costly_turns = _load_costly_turns(conn, tables)
+	def _load(conn):
+		return (
+			_load_summary(conn, tables),
+			_load_tool_usage(conn, tables),
+			_load_recent_turns(conn, tables),
+			_load_escalations(conn, tables),
+			_load_top_documents(conn, tables),
+			_load_activity_days(conn, tables),
+			_load_score_buckets(conn, tables, "confidence_score"),
+			_load_score_buckets(conn, tables, "source_agreement_score"),
+			_load_retrieval_score_buckets(conn, tables),
+			_load_retrieval_issues(conn, tables),
+			_load_recent_text(conn, tables),
+			_load_recent_evaluations(conn, tables),
+			_load_user_summaries(conn, tables),
+			_load_model_usage(conn, tables),
+			_load_costly_turns(conn, tables),
+		)
+
+	(
+		summary,
+		tool_usage,
+		recent_turns,
+		escalations,
+		top_documents,
+		activity_days,
+		confidence_buckets,
+		source_agreement_buckets,
+		retrieval_score_buckets,
+		retrieval_issues,
+		recent_text,
+		recent_evaluations,
+		user_summaries,
+		model_usage,
+		costly_turns,
+	) = run_rag_transaction(_load)
 	charts = _build_charts(
 		activity_days,
 		tool_usage,
@@ -317,20 +328,38 @@ def load_admin_turn_detail(
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 ) -> AdminTurnDetail | None:
 	tables.validate()
-	with connect_rag() as conn:
-		with conn.transaction():
-			turn = _load_turn_detail_row(conn, tables, turn_id)
-			if turn is None:
-				return None
-			tools = _load_turn_tool_rows(conn, tables, turn_id)
-			retrievals = _load_turn_retrieval_rows(conn, tables, turn_id)
-			retrieval_chunks = _load_turn_retrieval_chunk_rows(conn, tables, turn_id)
-			citations = _load_turn_citation_rows(conn, tables, turn_id)
-			claims = _load_turn_claim_rows(conn, tables, turn_id)
-			claim_citations = _load_turn_claim_citation_rows(conn, tables, turn_id)
-			notes = _load_turn_note_rows(conn, tables, turn_id)
-			evaluation = _load_turn_evaluation_row(conn, tables, turn_id)
-			escalations = _load_turn_escalation_rows(conn, tables, turn_id)
+	def _load(conn):
+		turn = _load_turn_detail_row(conn, tables, turn_id)
+		if turn is None:
+			return None
+		return (
+			turn,
+			_load_turn_tool_rows(conn, tables, turn_id),
+			_load_turn_retrieval_rows(conn, tables, turn_id),
+			_load_turn_retrieval_chunk_rows(conn, tables, turn_id),
+			_load_turn_citation_rows(conn, tables, turn_id),
+			_load_turn_claim_rows(conn, tables, turn_id),
+			_load_turn_claim_citation_rows(conn, tables, turn_id),
+			_load_turn_note_rows(conn, tables, turn_id),
+			_load_turn_evaluation_row(conn, tables, turn_id),
+			_load_turn_escalation_rows(conn, tables, turn_id),
+		)
+
+	loaded = run_rag_transaction(_load)
+	if loaded is None:
+		return None
+	(
+		turn,
+		tools,
+		retrievals,
+		retrieval_chunks,
+		citations,
+		claims,
+		claim_citations,
+		notes,
+		evaluation,
+		escalations,
+	) = loaded
 	return AdminTurnDetail(
 		turn=turn,
 		tools=tools,
@@ -361,24 +390,25 @@ def update_escalation_review(
 	reviewed_at_sql = sql.SQL("now()") if review_status == "read" else sql.SQL("NULL")
 	reviewer_user_id = reviewer_user_id if review_status == "read" else None
 	clean_notes = clean_notes if review_status == "read" else None
-	with connect_rag() as conn:
-		with conn.transaction():
-			conn.execute(
-				sql.SQL(
-					"""
-					UPDATE {}
-					SET review_status = %s,
-						reviewed_at = {},
-						reviewer_user_id = %s,
-						review_notes = %s
-					WHERE escalation_id = %s
-					"""
-				).format(
-					sql.Identifier(tables.chat_turn_escalations),
-					reviewed_at_sql,
-				),
-				(review_status, reviewer_user_id, clean_notes, escalation_id),
-			)
+	def _update(conn) -> None:
+		conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {}
+				SET review_status = %s,
+					reviewed_at = {},
+					reviewer_user_id = %s,
+					review_notes = %s
+				WHERE escalation_id = %s
+				"""
+			).format(
+				sql.Identifier(tables.chat_turn_escalations),
+				reviewed_at_sql,
+			),
+			(review_status, reviewer_user_id, clean_notes, escalation_id),
+		)
+
+	run_rag_transaction(_update)
 
 
 def _load_summary(conn, tables: ObservabilityTableNames) -> AdminSummary:

@@ -1303,7 +1303,7 @@ def test_simple_chat_get_renders_template() -> None:
 		< html.index('class="job-progress"')
 		< html.index('class="composer-actions"')
 	)
-	assert b"Inter" in response.data
+	assert b"caris.css" in response.data
 	assert b"function renderReferences" in response.data
 	assert b'class="references"' in response.data
 	assert b'class="references-divider"' in response.data
@@ -1344,7 +1344,7 @@ def test_simple_cite_routes_render_viewer_and_pdf(
 	assert b"pdfjs-dist@5.7.284/+esm" in viewer_response.data
 	assert b"@material/web@2.4.1/all.js/+esm" in viewer_response.data
 	assert b"md-outlined-button" in viewer_response.data
-	assert b"Inter" in viewer_response.data
+	assert b"caris.css" in viewer_response.data
 	assert b"Patient Guide" in viewer_response.data
 	assert b"highlight" not in viewer_response.data
 	assert b"getTextContent" not in viewer_response.data

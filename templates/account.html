@@ -5,116 +5,14 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>Account - CARIS</title>
 	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
-	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
-	<style>
-		:root {
-			color-scheme: light;
-			--bg: #f5f8f7;
-			--surface: #ffffff;
-			--text: #17211f;
-			--muted: #65736f;
-			--border: #d7e2de;
-			--primary: #0b5cad;
-			--md-ref-typeface-brand: "Inter";
-			--md-ref-typeface-plain: "Inter";
-			--md-sys-color-primary: var(--primary);
-			--md-sys-color-on-primary: #ffffff;
-			--md-sys-color-surface: var(--surface);
-			--md-sys-color-on-surface: var(--text);
-			--md-sys-color-on-surface-variant: var(--muted);
-			--md-sys-color-outline: #6f7f7a;
-			--md-sys-color-outline-variant: var(--border);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-		}
-		* { box-sizing: border-box; }
-		body {
-			background: var(--bg);
-			color: var(--text);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-			margin: 0;
-		}
-		.shell {
-			margin: 0 auto;
-			max-width: 720px;
-			padding: 32px 20px 48px;
-		}
-		h1 {
-			font-size: 1.65rem;
-			letter-spacing: 0;
-			margin: 0 0 20px;
-		}
-		.panel {
-			background: var(--surface);
-			border: 1px solid var(--border);
-			border-radius: 8px;
-			padding: 18px;
-		}
-		.panel + .panel {
-			margin-top: 18px;
-		}
-		.detail-row {
-			display: grid;
-			gap: 8px;
-			grid-template-columns: 140px minmax(0, 1fr);
-			padding: 10px 0;
-		}
-		.detail-row + .detail-row {
-			border-top: 1px solid var(--border);
-		}
-		.detail-label {
-			color: var(--muted);
-			font-weight: 700;
-		}
-		.account-form {
-			display: grid;
-			gap: 16px;
-		}
-		.account-form h2 {
-			font-size: 1.1rem;
-			letter-spacing: 0;
-			margin: 0;
-		}
-		md-outlined-text-field {
-			width: 100%;
-			--md-outlined-text-field-container-shape: 8px;
-			--md-outlined-text-field-input-text-font: "Inter";
-			--md-outlined-text-field-label-text-font: "Inter";
-		}
-		md-filled-button {
-			--md-filled-button-container-shape: 8px;
-			--md-filled-button-label-text-font: "Inter";
-			--md-filled-button-label-text-weight: 700;
-			width: max-content;
-		}
-		.notice {
-			border-radius: 8px;
-			margin: 0 0 18px;
-			padding: 10px 12px;
-		}
-		.notice-error {
-			background: #fff1ef;
-			border: 1px solid #ffcdc7;
-			color: #b3261e;
-		}
-		.notice-success {
-			background: #edf8f1;
-			border: 1px solid #bfe8ce;
-			color: #176b35;
-		}
-		@media (max-width: 560px) {
-			.detail-row {
-				grid-template-columns: 1fr;
-			}
-		}
-	</style>
 </head>
 <body>
 	{% include "_navbar.html" %}
-	<main class="shell">
+	<main class="shell shell-narrow">
 		<h1>Account</h1>
 		{% if error %}
 			<p class="notice notice-error">{{ error }}</p>
@@ -148,7 +46,10 @@
 					{% endif %}
 					<md-outlined-text-field id="new_password" name="new_password" label="New password" type="password" autocomplete="new-password" required></md-outlined-text-field>
 					<md-outlined-text-field id="confirm_password" name="confirm_password" label="Confirm new password" type="password" autocomplete="new-password" required></md-outlined-text-field>
-					<md-filled-button type="submit">{{ "Set password" if password_needs_set else "Change password" }}</md-filled-button>
+					<md-filled-button type="submit">
+						<md-icon slot="icon">{{ "lock" if password_needs_set else "password" }}</md-icon>
+						{{ "Set password" if password_needs_set else "Change password" }}
+					</md-filled-button>
 				</form>
 			</section>
 		{% endif %}

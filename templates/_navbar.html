@@ -6,19 +6,37 @@
 	<nav class="caris-nav-actions" aria-label="Primary">
 		{% if user or not auth_enabled %}
 			{% if user and user.role == "admin" %}
-				<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin dashboard</md-outlined-button>
+				<md-outlined-button href="{{ url_for('admin_dashboard') }}">
+					<md-icon slot="icon">monitoring</md-icon>
+					Admin dashboard
+				</md-outlined-button>
 			{% endif %}
-			<md-outlined-button href="{{ url_for('account') }}">Account</md-outlined-button>
+			<md-outlined-button href="{{ url_for('account') }}">
+				<md-icon slot="icon">account_circle</md-icon>
+				Account
+			</md-outlined-button>
 			<form id="caris-logout-form" method="post" action="{{ url_for('logout') }}">
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-				<md-outlined-button type="submit" aria-haspopup="dialog" aria-controls="caris-logout-confirm-dialog">Logout</md-outlined-button>
+				<md-outlined-button type="submit" aria-haspopup="dialog" aria-controls="caris-logout-confirm-dialog">
+					<md-icon slot="icon">logout</md-icon>
+					Logout
+				</md-outlined-button>
 			</form>
 		{% else %}
 			{% if fast_track_enabled %}
-				<md-filled-button href="{{ url_for('fast_track') }}">Fast track</md-filled-button>
+				<md-filled-button href="{{ url_for('fast_track') }}">
+					<md-icon slot="icon">rocket_launch</md-icon>
+					Fast track
+				</md-filled-button>
 			{% endif %}
-			<md-outlined-button href="{{ url_for('login') }}">Login</md-outlined-button>
-			<md-outlined-button href="{{ url_for('signup') }}">Sign up</md-outlined-button>
+			<md-outlined-button href="{{ url_for('login') }}">
+				<md-icon slot="icon">login</md-icon>
+				Login
+			</md-outlined-button>
+			<md-outlined-button href="{{ url_for('signup') }}">
+				<md-icon slot="icon">person_add</md-icon>
+				Sign up
+			</md-outlined-button>
 		{% endif %}
 	</nav>
 </header>
@@ -28,7 +46,10 @@
 		<div slot="content" class="caris-logout-dialog-content">Your current session will end.</div>
 		<div slot="actions">
 			<md-text-button type="button" data-caris-logout-cancel>Stay signed in</md-text-button>
-			<md-filled-button type="button" data-caris-logout-confirm>Log out</md-filled-button>
+			<md-filled-button type="button" data-caris-logout-confirm>
+				<md-icon slot="icon">logout</md-icon>
+				Log out
+			</md-filled-button>
 		</div>
 	</md-dialog>
 	<script>

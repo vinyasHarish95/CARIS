@@ -5,7 +5,6 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>CARIS Admin</title>
 	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
-	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
@@ -13,274 +12,6 @@
 	<script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" defer></script>
 	<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.2/dist/purify.min.js" defer></script>
 	<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/16.3.0/lib/marked.umd.min.js" defer></script>
-	<style>
-		:root {
-			color-scheme: light;
-			--bg: #f5f8f7;
-			--surface: #ffffff;
-			--surface-alt: #eef5f3;
-			--text: #17211f;
-			--muted: #65736f;
-			--border: #d7e2de;
-			--primary: #0b5cad;
-			--secondary: #227b66;
-			--warning: #a36b00;
-			--danger: #b3261e;
-			--purple: #6c4ab6;
-			--md-ref-typeface-brand: "Inter";
-			--md-ref-typeface-plain: "Inter";
-			--md-sys-color-primary: var(--primary);
-			--md-sys-color-on-primary: #ffffff;
-			--md-sys-color-surface: var(--surface);
-			--md-sys-color-on-surface: var(--text);
-			--md-sys-color-on-surface-variant: var(--muted);
-			--md-sys-color-outline: #6f7f7a;
-			--md-sys-color-outline-variant: var(--border);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-		}
-		* { box-sizing: border-box; }
-		body {
-			background: var(--bg);
-			color: var(--text);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-			margin: 0;
-		}
-		a { color: var(--primary); }
-		md-filled-button,
-		md-outlined-button {
-			--md-filled-button-container-shape: 8px;
-			--md-filled-button-label-text-font: "Inter";
-			--md-filled-button-label-text-weight: 700;
-			--md-outlined-button-container-shape: 8px;
-			--md-outlined-button-label-text-font: "Inter";
-			--md-outlined-button-label-text-weight: 700;
-		}
-		md-outlined-select,
-		md-outlined-text-field {
-			--md-outlined-field-container-shape: 8px;
-			--md-outlined-text-field-container-shape: 8px;
-			--md-outlined-text-field-input-text-font: "Inter";
-			--md-outlined-text-field-label-text-font: "Inter";
-			--md-outlined-select-text-field-container-shape: 8px;
-			--md-outlined-select-text-field-label-text-font: "Inter";
-		}
-		.shell {
-			margin: 0 auto;
-			max-width: 1440px;
-			padding: 28px 18px 36px;
-		}
-		.topbar {
-			align-items: center;
-			display: flex;
-			gap: 16px;
-			justify-content: space-between;
-			margin-bottom: 20px;
-		}
-		h1 {
-			font-size: 1.55rem;
-			letter-spacing: 0;
-			margin: 0;
-		}
-		.nav-actions {
-			align-items: center;
-			display: flex;
-			flex-wrap: wrap;
-			gap: 10px;
-		}
-		.metrics {
-			display: grid;
-			gap: 10px;
-			grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-			margin-bottom: 16px;
-		}
-		.metric {
-			background: var(--surface);
-			border: 1px solid var(--border);
-			border-radius: 8px;
-			min-height: 86px;
-			padding: 12px;
-		}
-		.metric-label {
-			color: var(--muted);
-			font-size: 0.78rem;
-			font-weight: 700;
-		}
-		.metric-value {
-			font-size: 1.35rem;
-			font-weight: 800;
-			line-height: 1.25;
-			margin-top: 4px;
-			overflow-wrap: anywhere;
-		}
-		.metric-sub {
-			color: var(--muted);
-			font-size: 0.78rem;
-			margin-top: 4px;
-		}
-		.metric-alert .metric-value { color: var(--danger); }
-		.chart-grid {
-			display: grid;
-			gap: 14px;
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-			margin-bottom: 16px;
-		}
-		.chart-panel,
-		.section {
-			background: var(--surface);
-			border: 1px solid var(--border);
-			border-radius: 8px;
-			overflow: hidden;
-		}
-		.chart-panel h2,
-		.section h2 {
-			background: var(--surface-alt);
-			border-bottom: 1px solid var(--border);
-			font-size: 0.98rem;
-			margin: 0;
-			padding: 11px 13px;
-		}
-		.chart-wrap {
-			height: 280px;
-			padding: 12px;
-			position: relative;
-		}
-		.chart-wrap-sm { height: 230px; }
-		.section { margin-bottom: 16px; }
-		.section-grid {
-			display: grid;
-			gap: 16px;
-			grid-template-columns: minmax(0, 1fr);
-		}
-		table {
-			border-collapse: collapse;
-			width: 100%;
-		}
-		th,
-		td {
-			border-bottom: 1px solid var(--border);
-			font-size: 0.88rem;
-			padding: 9px 11px;
-			text-align: left;
-			vertical-align: top;
-		}
-		th {
-			color: var(--muted);
-			font-size: 0.74rem;
-			font-weight: 800;
-			text-transform: uppercase;
-		}
-		tr:last-child td { border-bottom: 0; }
-		.empty {
-			color: var(--muted);
-			padding: 16px;
-		}
-		.status-new,
-		.text-danger {
-			color: var(--danger);
-			font-weight: 800;
-		}
-		.text-warning {
-			color: var(--warning);
-			font-weight: 800;
-		}
-		.mono {
-			font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-			font-size: 0.82rem;
-		}
-		.inline-link {
-			font-weight: 800;
-			white-space: nowrap;
-		}
-		.confidence-reason-trigger {
-			background: transparent;
-			border: 0;
-			color: var(--primary);
-			cursor: pointer;
-			font: inherit;
-			font-weight: 700;
-			max-width: 760px;
-			padding: 0;
-			text-align: left;
-		}
-		.confidence-reason-trigger:hover,
-		.confidence-reason-trigger:focus-visible {
-			text-decoration: underline;
-		}
-		md-dialog.confidence-dialog {
-			--md-dialog-container-shape: 8px;
-			--md-dialog-headline-font: "Inter";
-			--md-dialog-supporting-text-font: "Inter";
-			max-width: 680px;
-		}
-		.confidence-dialog-content {
-			color: var(--text);
-			min-width: min(560px, calc(100vw - 64px));
-		}
-		.confidence-dialog-section + .confidence-dialog-section {
-			border-top: 1px solid var(--border);
-			margin-top: 14px;
-			padding-top: 14px;
-		}
-		.confidence-dialog-section h3 {
-			font-size: 0.86rem;
-			margin: 0 0 8px;
-		}
-		.uncertainty-list {
-			display: grid;
-			gap: 10px;
-			list-style: none;
-			margin: 0;
-			padding: 0;
-		}
-		.uncertainty-reason-label {
-			font-weight: 800;
-		}
-		.private-text,
-		.markdown-text {
-			max-width: 760px;
-			overflow-wrap: break-word;
-		}
-		.section-subtitle {
-			color: var(--muted);
-			font-size: 0.82rem;
-			font-weight: 500;
-		}
-		.markdown-text > :first-child { margin-top: 0; }
-		.markdown-text > :last-child { margin-bottom: 0; }
-		.json-inline,
-		.source-list {
-			color: var(--muted);
-			font-size: 0.8rem;
-			margin: 4px 0 0;
-			max-width: 420px;
-			overflow-wrap: anywhere;
-		}
-		.review-form {
-			min-width: 150px;
-		}
-		.review-form md-filled-button {
-			width: 100%;
-		}
-		.escalation-read-block {
-			border-top: 1px solid var(--border);
-			margin-top: 10px;
-		}
-		.escalation-read-block summary {
-			color: var(--muted);
-			cursor: pointer;
-			font-size: 0.84rem;
-			font-weight: 800;
-			padding: 12px;
-		}
-		@media (max-width: 1120px) {
-			.chart-grid { grid-template-columns: 1fr; }
-			.table-wrap { overflow-x: auto; }
-		}
-		@media (max-width: 640px) {
-			.topbar { align-items: flex-start; flex-direction: column; }
-			.chart-wrap { height: 250px; }
-		}
-	</style>
 </head>
 <body>
 	{% include "_navbar.html" %}
@@ -387,7 +118,10 @@
 							<form class="review-form" method="post" action="{{ url_for('admin_escalation_review', escalation_id=escalation.escalation_id) }}">
 								<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 								<input type="hidden" name="review_status" value="{{ 'read' if escalation.review_status == 'new' else 'new' }}">
-								<md-filled-button type="submit">{{ 'Mark as read' if escalation.review_status == 'new' else 'Mark as unread' }}</md-filled-button>
+								<md-filled-button type="submit">
+									<md-icon slot="icon">{{ 'done' if escalation.review_status == 'new' else 'mark_email_unread' }}</md-icon>
+									{{ 'Mark as read' if escalation.review_status == 'new' else 'Mark as unread' }}
+								</md-filled-button>
 							</form>
 						</td>
 					</tr>
@@ -397,12 +131,18 @@
 	</div>
 {%- endmacro %}
 
-	<main class="shell">
+	<main class="shell shell-wide">
 		<header class="topbar">
 			<h1>CARIS Admin</h1>
 			<nav class="nav-actions" aria-label="Primary">
-				<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin dashboard</md-outlined-button>
-				<md-outlined-button href="{{ new_chat_url }}">New chat</md-outlined-button>
+				<md-outlined-button href="{{ url_for('admin_dashboard') }}">
+					<md-icon slot="icon">monitoring</md-icon>
+					Admin dashboard
+				</md-outlined-button>
+				<md-outlined-button href="{{ new_chat_url }}">
+					<md-icon slot="icon">add_comment</md-icon>
+					New chat
+				</md-outlined-button>
 			</nav>
 		</header>
 
@@ -978,8 +718,8 @@
 			if (!window.Chart) {
 				return;
 			}
-			Chart.defaults.font.family = "Inter, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
-			Chart.defaults.color = "#65736f";
+			Chart.defaults.font.family = "Google Sans Flex, Roboto, Helvetica Neue, Arial, sans-serif";
+			Chart.defaults.color = "#5f6368";
 			chartOrEmpty("activityChart", {
 				type: "line",
 				data: {

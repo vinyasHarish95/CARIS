@@ -5,103 +5,10 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>CARIS RAG Status</title>
 	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
-	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
-	<style>
-		:root {
-			color-scheme: light;
-			--bg: #f5f8f7;
-			--surface: #ffffff;
-			--text: #17211f;
-			--muted: #65736f;
-			--border: #d7e2de;
-			--primary: #0b5cad;
-			--md-ref-typeface-brand: "Inter";
-			--md-ref-typeface-plain: "Inter";
-			--md-sys-color-primary: var(--primary);
-			--md-sys-color-on-surface: var(--text);
-			--md-sys-color-on-surface-variant: var(--muted);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-		}
-		* { box-sizing: border-box; }
-		body {
-			background: var(--bg);
-			color: var(--text);
-			margin: 0;
-		}
-		.shell {
-			margin: 0 auto;
-			max-width: 900px;
-			padding: 32px 20px;
-		}
-		.topbar {
-			align-items: center;
-			display: flex;
-			gap: 16px;
-			justify-content: space-between;
-			margin-bottom: 22px;
-		}
-		h1 {
-			font-size: 1.55rem;
-			letter-spacing: 0;
-			margin: 0;
-		}
-		md-outlined-button {
-			--md-outlined-button-container-shape: 8px;
-			--md-outlined-button-label-text-font: "Inter";
-			--md-outlined-button-label-text-weight: 700;
-		}
-		.panel {
-			background: var(--surface);
-			border: 1px solid var(--border);
-			border-radius: 8px;
-			padding: 20px;
-		}
-		.status {
-			display: inline-flex;
-			border-radius: 999px;
-			font-weight: 700;
-			padding: 4px 10px;
-		}
-		.status-ok {
-			background: #dff5e8;
-			color: #1d6b3a;
-		}
-		.status-missing {
-			background: #fff2cc;
-			color: #765500;
-		}
-		.grid {
-			display: grid;
-			gap: 12px;
-			grid-template-columns: repeat(3, minmax(0, 1fr));
-			margin-top: 18px;
-		}
-		.metric {
-			border: 1px solid var(--border);
-			border-radius: 8px;
-			padding: 14px;
-		}
-		.metric-label {
-			color: var(--muted);
-			font-size: 0.86rem;
-		}
-		.metric-value {
-			font-size: 1.35rem;
-			font-weight: 700;
-		}
-		.file-list {
-			margin: 18px 0 0;
-			padding-left: 20px;
-		}
-		@media (max-width: 700px) {
-			.grid { grid-template-columns: 1fr; }
-			.topbar { align-items: flex-start; flex-direction: column; }
-		}
-	</style>
 </head>
 <body>
 	{% include "_navbar.html" %}
@@ -109,9 +16,15 @@
 		<header class="topbar">
 			<h1>RAG Status</h1>
 			{% if user and user.role == "admin" %}
-				<md-outlined-button href="{{ url_for('admin_dashboard') }}">Admin dashboard</md-outlined-button>
+				<md-outlined-button href="{{ url_for('admin_dashboard') }}">
+					<md-icon slot="icon">monitoring</md-icon>
+					Admin dashboard
+				</md-outlined-button>
 			{% else %}
-				<md-outlined-button href="{{ url_for('home') if user or not auth_enabled else url_for('index') }}">Home</md-outlined-button>
+				<md-outlined-button href="{{ url_for('home') if user or not auth_enabled else url_for('index') }}">
+					<md-icon slot="icon">home</md-icon>
+					Home
+				</md-outlined-button>
 			{% endif %}
 		</header>
 		<section class="panel">

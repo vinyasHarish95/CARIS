@@ -5,97 +5,10 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>Home - CARIS</title>
 	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
-	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
-	<style>
-		:root {
-			color-scheme: light;
-			--bg: #f5f8f7;
-			--surface: #ffffff;
-			--text: #17211f;
-			--muted: #65736f;
-			--border: #d7e2de;
-			--primary: #0b5cad;
-			--md-ref-typeface-brand: "Inter";
-			--md-ref-typeface-plain: "Inter";
-			--md-sys-color-primary: var(--primary);
-			--md-sys-color-on-primary: #ffffff;
-			--md-sys-color-surface: var(--surface);
-			--md-sys-color-on-surface: var(--text);
-			--md-sys-color-on-surface-variant: var(--muted);
-			--md-sys-color-outline: #6f7f7a;
-			--md-sys-color-outline-variant: var(--border);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-		}
-		* { box-sizing: border-box; }
-		body {
-			background: var(--bg);
-			color: var(--text);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-			margin: 0;
-		}
-		.shell {
-			margin: 0 auto;
-			max-width: 900px;
-			padding: 32px 20px 48px;
-		}
-		.page-header {
-			align-items: center;
-			display: flex;
-			gap: 16px;
-			justify-content: space-between;
-			margin-bottom: 20px;
-		}
-		h1 {
-			font-size: 1.65rem;
-			letter-spacing: 0;
-			margin: 0;
-		}
-		.chat-list {
-			background: var(--surface);
-			border: 1px solid var(--border);
-			border-radius: 8px;
-			overflow: hidden;
-		}
-		.chat-row {
-			align-items: center;
-			border-bottom: 1px solid var(--border);
-			display: flex;
-			gap: 14px;
-			justify-content: space-between;
-			padding: 14px 16px;
-		}
-		.chat-row:last-child {
-			border-bottom: 0;
-		}
-		.chat-id {
-			font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-			font-size: 0.95rem;
-			font-weight: 700;
-		}
-		.chat-meta {
-			color: var(--muted);
-			font-size: 0.84rem;
-			margin-top: 2px;
-		}
-		.empty-state {
-			background: var(--surface);
-			border: 1px dashed #b8c7c3;
-			border-radius: 8px;
-			color: var(--muted);
-			padding: 18px;
-		}
-		@media (max-width: 640px) {
-			.page-header,
-			.chat-row {
-				align-items: flex-start;
-				flex-direction: column;
-			}
-		}
-	</style>
 </head>
 <body>
 	{% include "_navbar.html" %}
@@ -103,7 +16,10 @@
 		<header class="page-header">
 			<h1>Home</h1>
 			<div class="caris-page-actions">
-				<md-filled-button href="{{ new_chat_url }}">New chat</md-filled-button>
+				<md-filled-button href="{{ new_chat_url }}">
+					<md-icon slot="icon">add_comment</md-icon>
+					New chat
+				</md-filled-button>
 			</div>
 		</header>
 		{% if chats %}
@@ -113,7 +29,10 @@
 						<div>
 							<div class="chat-id">{{ chat.short_chat_id }}</div>
 						</div>
-						<md-outlined-button href="{{ url_for('simple_chat', chat_id=chat.chat_id) }}">Enter</md-outlined-button>
+						<md-outlined-button href="{{ url_for('simple_chat', chat_id=chat.chat_id) }}" trailing-icon>
+							<md-icon slot="icon">arrow_forward</md-icon>
+							Enter
+						</md-outlined-button>
 					</div>
 				{% endfor %}
 			</section>

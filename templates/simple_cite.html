@@ -5,122 +5,10 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>{{ source.document_name }} - p. {{ source.page_number }}</title>
 	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
-	<link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet">
 	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
-	<style>
-		:root {
-			color-scheme: light;
-			--caris-bg: #f5f8f7;
-			--caris-surface: #ffffff;
-			--caris-text: #17211f;
-			--caris-muted: #65736f;
-			--caris-border: #d7e2de;
-			--caris-primary: #0b5cad;
-			--caris-error: #b3261e;
-			--md-ref-typeface-brand: "Inter";
-			--md-ref-typeface-plain: "Inter";
-			--md-sys-color-primary: var(--caris-primary);
-			--md-sys-color-on-primary: #ffffff;
-			--md-sys-color-surface: var(--caris-surface);
-			--md-sys-color-on-surface: var(--caris-text);
-			--md-sys-color-on-surface-variant: var(--caris-muted);
-			--md-sys-color-outline: #6f7f7a;
-			--md-sys-color-outline-variant: var(--caris-border);
-		}
-		* { box-sizing: border-box; }
-		body {
-			background: var(--caris-bg);
-			color: var(--caris-text);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-			font-weight: 400;
-			line-height: 1.5;
-			margin: 0;
-		}
-		.viewer-shell {
-			margin: 0 auto;
-			max-width: 1120px;
-			padding: 32px 20px;
-			width: 100%;
-		}
-		.viewer-header {
-			align-items: flex-start;
-			display: flex;
-			gap: 16px;
-			justify-content: space-between;
-			margin-bottom: 18px;
-		}
-		.viewer-title {
-			font-size: clamp(1.25rem, 2.4vw, 1.65rem);
-			font-weight: 720;
-			letter-spacing: 0;
-			line-height: 1.2;
-			margin: 0 0 6px;
-		}
-		.viewer-meta {
-			color: var(--caris-muted);
-			font-size: 0.9rem;
-			overflow-wrap: anywhere;
-		}
-		md-outlined-button {
-			flex: 0 0 auto;
-			--md-outlined-button-container-shape: 8px;
-			--md-outlined-button-label-text-font: "Inter";
-			--md-outlined-button-label-text-weight: 720;
-		}
-		.status {
-			background: #eef5f3;
-			border: 1px solid var(--caris-border);
-			border-radius: 8px;
-			color: #43534f;
-			margin-bottom: 18px;
-			padding: 10px 12px;
-		}
-		.status-error {
-			background: #fff1ef;
-			border-color: #ffcdc7;
-			color: var(--caris-error);
-		}
-		.pdf-page {
-			background: var(--caris-surface);
-			border: 1px solid var(--caris-border);
-			border-radius: 8px;
-			box-shadow: 0 6px 20px rgba(23, 33, 31, 0.08);
-			margin: 0 auto 24px;
-			max-width: 920px;
-			overflow: hidden;
-			position: relative;
-		}
-		.pdf-page-target { border-color: var(--caris-primary); }
-		.pdf-page-header {
-			align-items: center;
-			background: #f8fbfa;
-			border-bottom: 1px solid var(--caris-border);
-			display: flex;
-			justify-content: space-between;
-			padding: 8px 12px;
-		}
-		.page-render-state {
-			color: var(--caris-muted);
-			font-size: 0.84rem;
-		}
-		.pdf-canvas-wrap { position: relative; }
-		.pdf-canvas { display: block; height: auto; width: 100%; }
-		@media (max-width: 640px) {
-			.viewer-shell {
-				padding: 22px 14px;
-			}
-			.viewer-header {
-				align-items: stretch;
-				flex-direction: column;
-			}
-			md-outlined-button {
-				align-self: flex-start;
-			}
-		}
-	</style>
 </head>
 <body>
 	{% include "_navbar.html" %}
@@ -130,7 +18,10 @@
 				<h1 class="viewer-title">{{ source.document_name }}</h1>
 				<div class="viewer-meta">{{ source.filename }} - page {{ source.page_number }}</div>
 			</div>
-			<md-outlined-button href="{{ pdf_url }}#page={{ source.page_number }}" target="_blank" rel="noopener noreferrer">Open PDF</md-outlined-button>
+			<md-outlined-button href="{{ pdf_url }}#page={{ source.page_number }}" target="_blank" rel="noopener noreferrer">
+				<md-icon slot="icon">open_in_new</md-icon>
+				Open PDF
+			</md-outlined-button>
 		</header>
 		<div id="status" class="status" role="status">Loading PDF...</div>
 		<section id="viewer" aria-label="PDF viewer"></section>

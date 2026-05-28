@@ -5,96 +5,14 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>CARIS</title>
 	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
-	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
-	<style>
-		:root {
-			color-scheme: light;
-			--bg: #f5f8f7;
-			--text: #17211f;
-			--muted: #65736f;
-			--border: #d7e2de;
-			--primary: #0b5cad;
-			--md-ref-typeface-brand: "Inter";
-			--md-ref-typeface-plain: "Inter";
-			--md-sys-color-primary: var(--primary);
-			--md-sys-color-on-primary: #ffffff;
-			--md-sys-color-on-surface: var(--text);
-			--md-sys-color-on-surface-variant: var(--muted);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-		}
-		* { box-sizing: border-box; }
-		body {
-			background: var(--bg);
-			color: var(--text);
-			font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-			margin: 0;
-		}
-		.shell {
-			margin: 0 auto;
-			max-width: 1280px;
-			padding: 28px 20px 48px;
-		}
-		.hero {
-			align-content: center;
-			display: grid;
-			min-height: calc(100vh - 140px);
-			padding: 64px 0;
-		}
-		.hero-lockup {
-			align-items: center;
-			display: flex;
-			gap: 40px;
-			justify-content: center;
-		}
-		.hero-logo {
-			display: block;
-			height: 148px;
-			object-fit: contain;
-			width: 148px;
-		}
-		.hero-copy {
-			display: flex;
-			flex-direction: column;
-		}
-		.hero h1 {
-			font-size: 5.4rem;
-			letter-spacing: 0;
-			line-height: 0.95;
-			margin: 0 0 14px;
-		}
-		.hero p {
-			color: var(--muted);
-			font-size: 1.05rem;
-			margin: 0;
-			max-width: none;
-		}
-		@media (min-width: 1120px) {
-			.hero p {
-				white-space: nowrap;
-			}
-		}
-		@media (max-width: 760px) {
-			.hero-lockup {
-				align-items: flex-start;
-				flex-direction: column;
-			}
-			.hero h1 {
-				font-size: 3.2rem;
-			}
-			.hero-logo {
-				height: 92px;
-				width: 92px;
-			}
-		}
-	</style>
 </head>
 <body>
 	{% include "_navbar.html" %}
-	<main class="shell">
+	<main class="shell hero-shell">
 		<section class="hero">
 			<div class="hero-lockup">
 				<img class="hero-logo" src="{{ url_for('static', filename='caris-logo-v1.1.png') }}" alt="">

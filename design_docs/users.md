@@ -71,9 +71,10 @@ requires the current password.
 ### user_data_consents
 
 `user_data_consents` records the explicit data-use agreement that unlocks
-authenticated CARIS access. The current agreement covers storing typed input in
-plaintext for downstream debugging and research analysis. Passwords and other
-credentials are still never stored in plaintext, obviously.
+patient-facing CARIS access for `role = 'user'` accounts. Admin accounts do not
+use this gate. The current agreement covers storing typed input in plaintext for
+downstream debugging and research analysis. Passwords and other credentials are
+still never stored in plaintext, obviously.
 
 ```sql
 CREATE TABLE user_data_consents (
@@ -85,11 +86,12 @@ CREATE TABLE user_data_consents (
 );
 ```
 
-When an authenticated user has no row for the current agreement version, CARIS
-redirects browser requests to `/agree` and rejects JSON product requests with an
-agreement-required response. `/agree` shows the current text, requires the user
-to check "I agree", and then records the agreement before returning the user to
-their requested page.
+When an authenticated `role = 'user'` account has no row for the current
+agreement version, CARIS redirects browser requests to `/agree` and rejects JSON
+product requests with an agreement-required response. `/agree` shows the current
+text, requires the user to check "I agree", and then records the agreement
+before returning the user to their requested page. Admin accounts bypass
+`/agree`; a manual admin request to `/agree` redirects to the admin dashboard.
 
 ---
 

@@ -101,9 +101,10 @@ CREATE INDEX users_role_idx ON users (role);
 
 ## user_data_consents
 
-One row per user who has accepted the current typed-input storage and research
-use agreement. Authenticated product routes are blocked until the current
-agreement version has been accepted.
+One row per `role = 'user'` account that has accepted the current typed-input
+storage and research use agreement. Patient-facing product routes are blocked
+until the current agreement version has been accepted. Admin accounts do not use
+this gate.
 
 ```sql
 CREATE TABLE user_data_consents (

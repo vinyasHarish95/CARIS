@@ -276,8 +276,8 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 					"password": "correct horse battery staple",
 				},
 			)
-			blocked_home_response = client.get("/home")
-			agree_response = client.post("/agree", json={"agree": True})
+			home_redirect_response = client.get("/home")
+			agree_page_response = client.get("/agree")
 			home_response = client.get("/home")
 			chat_response = client.post(
 				"/simple_chat/test-chat",
@@ -319,11 +319,13 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert unauthenticated.headers["Location"].startswith("/login?next=")
 		assert login_response.status_code == 200
 		assert login_response.get_json()["user_id"] == user.user_id
-		assert login_response.get_json()["agreement_required"] is True
-		assert blocked_home_response.status_code == 303
-		assert blocked_home_response.headers["Location"].startswith("/agree?next=")
-		assert agree_response.status_code == 200
-		assert agree_response.get_json()["agreement_required"] is False
+		assert login_response.get_json()["agreement_required"] is False
+		assert "agree_url" not in login_response.get_json()
+		assert home_redirect_response.status_code == 303
+		assert home_redirect_response.headers["Location"] == "/admin"
+		assert agree_page_response.status_code == 303
+		assert agree_page_response.headers["Location"] == "/admin"
+		assert not has_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
 		assert home_response.status_code == 303
 		assert home_response.headers["Location"] == "/admin"
 		assert chat_response.status_code == 202

@@ -466,7 +466,7 @@ def register_auth_routes(
 			current_app.config.get("CARIS_AUTH_ENABLED", True)
 			and loaded_user is not None
 			and not _is_consent_exempt_endpoint(request.endpoint)
-			and not has_user_data_consent(loaded_user.user_id, tables)
+			and _user_requires_data_consent(loaded_user, tables)
 		):
 			return _agreement_required_response()
 
@@ -570,7 +570,7 @@ def register_auth_routes(
 			return redirect(url_for("home"), code=303)
 
 		next_path = _agreement_next_path(request.values.get("next"), user)
-		if has_user_data_consent(user.user_id, tables):
+		if not _user_requires_data_consent(user, tables):
 			if request.is_json:
 				return jsonify({"status": "ok", "agreement_required": False})
 			return redirect(next_path, code=303)
@@ -717,16 +717,16 @@ def _post_auth_redirect_url(
 	tables: ObservabilityTableNames,
 ) -> str:
 	target = next_path or _default_post_agreement_path(user)
-	if has_user_data_consent(user.user_id, tables):
-		return target
-	return url_for("agree", next=target)
+	if _user_requires_data_consent(user, tables):
+		return url_for("agree", next=target)
+	return target
 
 
 def _auth_json_payload(
 	user: User,
 	tables: ObservabilityTableNames,
 ) -> dict[str, str | bool]:
-	agreement_required = not has_user_data_consent(user.user_id, tables)
+	agreement_required = _user_requires_data_consent(user, tables)
 	payload: dict[str, str | bool] = {
 		"user_id": user.user_id,
 		"username": user.username,
@@ -749,6 +749,13 @@ def _agreement_next_path(raw_next: str | None, user: User) -> str:
 
 def _default_post_agreement_path(user: User) -> str:
 	return url_for("admin_dashboard" if user.role == "admin" else "home")
+
+
+def _user_requires_data_consent(
+	user: User,
+	tables: ObservabilityTableNames,
+) -> bool:
+	return user.role == "user" and not has_user_data_consent(user.user_id, tables)
 
 
 def _current_request_path() -> str:

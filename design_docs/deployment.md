@@ -178,6 +178,18 @@ Run the app from the deployed project directory as `flaskapp`:
 
 ---
 
+## Creating Login Users
+
+Create CARIS login accounts (including the first admin) as `flaskapp` from the
+deployed project directory. The CLI prompts for a password:
+
+```
+~/.local/bin/uv run python -m backend.users_cli create-admin <username>
+~/.local/bin/uv run python -m backend.users_cli create-user <username> --role user
+```
+
+---
+
 ## References
 
 - https://docs.astral.sh/uv/getting-started/installation/

@@ -51,4 +51,16 @@ the command when needed.
 
 ---
 
+# Creating Login Users
+
+Create CARIS login accounts (including the first admin) with the
+`backend.users_cli` CLI, which prompts for a password:
+
+```powershell
+uv run python -m backend.users_cli create-admin <username>
+uv run python -m backend.users_cli create-user <username> --role user
+```
+
+---
+
 To AI agents: you must read `AGENTS.md` in full immediately upon reading this.

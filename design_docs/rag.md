@@ -283,7 +283,8 @@ it is not user-specific.
 
 ### Connection Setup
 
-For psycopg connection pools, register pgvector on every connection:
+For psycopg connection pools, register pgvector on every connection after the
+database has the `vector` extension enabled:
 
 ```python
 from pgvector.psycopg import register_vector
@@ -296,6 +297,17 @@ def configure_rag_connection(conn) -> None:
 
 pool = ConnectionPool(..., configure=configure_rag_connection)
 ```
+
+Startup must avoid a bootstrap deadlock: `register_vector(conn)` queries the
+database for the `vector` type, so it fails if the `vector` extension has not
+yet been created in that database. CARIS therefore allows initial schema setup
+connections without pgvector adapter registration, runs
+`CREATE EXTENSION IF NOT EXISTS vector`, registers pgvector on that bootstrap
+connection, and refreshes the pool so future connections register pgvector in
+their configure callback. CARIS may enable an already-installed server
+extension, but it does not install the operating-system Postgres extension
+package; missing server packages or insufficient `CREATE EXTENSION` privileges
+must fail clearly.
 
 ---
 

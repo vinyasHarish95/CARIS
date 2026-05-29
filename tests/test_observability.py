@@ -53,6 +53,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 
 DOC_ID = "b" * 64
 CHUNK_ID = "a" * 64
+IMAGE_ID = "pdfimg_" + CHUNK_ID + "_0"
 
 
 def test_turn_evaluation_supports_na_source_agreement_and_confidence_reason() -> None:
@@ -99,6 +100,114 @@ def test_turn_evaluation_supports_na_source_agreement_and_confidence_reason() ->
 	assert observation.evaluation.details["confidence_reason"]["text"] == (
 		"This is a straightforward greeting and scope response."
 	)
+
+
+def test_turn_observation_builder_resolves_compact_reference_aliases() -> None:
+	def resolve_reference(reference_type: str, ref: str) -> str:
+		if reference_type == "chunk" and ref == "c1":
+			return CHUNK_ID
+		if reference_type == "image" and ref == "img1":
+			return IMAGE_ID
+		return ref
+
+	builder = TurnObservationBuilder(
+		user_id=None,
+		chat_id="alias-observation-chat",
+		turn_idx=0,
+		user_message="Show me the diagram.",
+		reference_resolver=resolve_reference,
+	)
+	builder.record_tool_call(
+		iteration=1,
+		request_data={
+			"type": "rag_query",
+			"query": "urgent symptoms",
+			"range_start": 0,
+			"range_end": 1,
+		},
+		model_content=json.dumps(
+			{
+				"type": "rag_query_result",
+				"range_start": 0,
+				"range_end": 1,
+				"returned_count": 1,
+				"range_exhausted": False,
+				"results": [
+					{
+						"rank": 0,
+						"chunk_id": "c1",
+						"citation": "$cite{c1}",
+						"content": "Patients should call their care team.",
+						"score": 0.91,
+						"matched_embedding_type": "qa",
+						"matched_text": "When should I call?",
+						"document": {
+							"name": "Patient Guide",
+							"filename": "patient-guide.pdf",
+						},
+						"page_start": 5,
+						"page_end": 5,
+						"chunk_idx": 3,
+					}
+				],
+			}
+		),
+		duration_ms=1.0,
+	)
+	builder.record_tool_call(
+		iteration=2,
+		request_data={
+			"type": "image_ids_from_page_by_chunk",
+			"chunk_id": "c1",
+		},
+		model_content=json.dumps(
+			{
+				"type": "image_ids_from_page_by_chunk_result",
+				"chunk_id": "c1",
+				"image_ids": ["img1"],
+				"images": [
+					{
+						"image_id": "img1",
+						"embed": "$image{img1}",
+						"source": {"chunk_id": "c1"},
+					}
+				],
+			}
+		),
+		duration_ms=1.0,
+	)
+
+	observation = builder.finish(
+		response_tool_request={
+			"type": "response_to_user",
+			"content": "See the source $cite{c1} and image $image{img1}.",
+			"key_claims": [
+				{
+					"claim": "The source supports calling the care team.",
+					"citation_chunk_ids": ["c1"],
+				}
+			],
+		},
+		response_text="See the source $cite{c1} and image $image{img1}.",
+		tool_iterations=2,
+		duration_ms=5.0,
+	)
+
+	assert observation.tool_calls[0].retrieval is not None
+	assert observation.tool_calls[0].retrieval.chunks[0].dc_id == CHUNK_ID
+	assert observation.tool_calls[1].request_details["chunk_id"] == CHUNK_ID
+	assert observation.tool_calls[1].result_details["chunk_id"] == CHUNK_ID
+	assert observation.tool_calls[1].result_details["image_ids"] == [IMAGE_ID]
+	assert observation.tool_calls[1].result_details["images"][0]["image_id"] == IMAGE_ID
+	assert observation.tool_calls[1].result_details["images"][0]["embed"] == (
+		f"$image{{{IMAGE_ID}}}"
+	)
+	assert (
+		observation.tool_calls[1].result_details["images"][0]["source"]["chunk_id"]
+		== CHUNK_ID
+	)
+	assert observation.citations[0].dc_id == CHUNK_ID
+	assert observation.claims[0].citation_chunk_ids == [CHUNK_ID]
 
 
 def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:

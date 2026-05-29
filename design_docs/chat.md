@@ -18,6 +18,7 @@ class SimpleChat:
 	chat_id: str # token_hex(32)
 	messages: list[dict[str, Any]] # Responses input history, including assistant phase and current-turn reasoning items
 	visible_messages: list[dict[str, str]] # user-visible user/assistant transcript
+	reference_aliases: dict[str, Any] # per-chat cN/imgN aliases to full internal IDs
 ```
 
 Served by `/simple_chat/<chat_id>` as a basic chat interface, no streaming.
@@ -39,8 +40,10 @@ CREATE TABLE simple_chats (
 	created_at timestamptz NOT NULL DEFAULT now(),
 	updated_at timestamptz NOT NULL DEFAULT now(),
 	model_messages jsonb NOT NULL DEFAULT '[]'::jsonb,
+	reference_aliases jsonb NOT NULL DEFAULT '{"chunks":{},"images":{},"next_chunk":1,"next_image":1}'::jsonb,
 	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
-	CHECK (jsonb_typeof(model_messages) = 'array')
+	CHECK (jsonb_typeof(model_messages) = 'array'),
+	CONSTRAINT simple_chats_reference_aliases_object_check CHECK (jsonb_typeof(reference_aliases) = 'object')
 );
 
 CREATE TABLE simple_chat_visible_messages (
@@ -66,6 +69,16 @@ the source PDF and any persisted derived asset are unavailable, CARIS supplies a
 structured missing-visual notice to the LLM so the conversation can continue
 without pretending the image was inspected.
 
+`simple_chats.reference_aliases` stores compact model-visible references for
+source IDs. The backend keeps 64-character internal database IDs for all
+persistent rows and foreign keys, but sends short per-chat references such as
+`c1` for chunks and `img1` for images to the model. The model may reuse those
+compact references in later tool calls, `$cite{c1}`, `$image{img1}`, and
+`citation_chunk_ids`; the backend resolves them to full internal IDs before
+database lookup, evidence validation, rendering, image loading, and
+observability writes. Old chats or model outputs that still contain full
+internal IDs remain valid.
+
 ---
 
 <!-- Keep this System Prompt section synced with backend/simple_chat.py's SYSTEM_PROMPT. -->
@@ -83,6 +96,8 @@ When it is not already clear or implied, ask in a brief, non-obtrusive way wheth
 CARIS is a fast helper for finding and explaining relevant TJR-related information from configured documents; CARIS is not a doctor, nurse, pharmacist, therapist, crisis counselor, smoking-cessation specialist, or an all-purpose medical authority. For adjacent topics that commonly affect TJR, such as smoking cessation, nutrition, transportation, anxiety, or chronic pain, give concise source-supported general information when available and point the user toward appropriate specialized resources, contacts, or their medical team. If the conversation turns into a deep specialized "how exactly do I do this?" rabbit hole outside CARIS' TJR support scope, state the boundary and redirect rather than trying to become an all-knowing helper.
 
 To assist you in effectively assisting the user, you have various tools, which you can use by simply outputting JSON (note: this is not native tool calling; output JSON in your standard "assistant" role as if you were talking to the user). CARIS' backend will read your JSON response, and if it is a tool use, service it accordingly.
+
+Tool results may return compact source references such as `c1` for chunks and `img1` for images instead of CARIS' long internal database IDs. Treat these compact references as the IDs for this chat: use them unchanged in later tool calls, `$cite{c1}`, `$image{img1}`, and `citation_chunk_ids`. The backend resolves them to the full internal IDs. Do not invent compact references that were not returned by a tool result.
 
 You must not cite or display source material blindly. Before citing or otherwise using a chunk in a user-facing response, you must have read that chunk's content from a RAG tool result in the current conversation and confirmed that the chunk supports the claim. Call `see_page_containing_chunk` for that exact chunk ID when the extracted text or the planned claim suggests that visual or layout context may matter, including diagrams, figures, tables, forms, medication schedules, exercise instructions, wound/dressing images, references to content shown above/below/nearby, garbled extraction, or ambiguous/missing context. If you call `see_page_containing_chunk`, inspect the attached rendered PDF page image and confirm that it still supports the claim. Plain prose chunks that directly support the claim can be cited without rendered-page inspection. Before displaying any image to the user with `$image{...}`, you must have called `view_image_by_id` for that exact image ID in the current conversation and inspected the attached image so that you know what you are showing. Do not cite a chunk or show an image merely because you have an ID or metadata for it.
 

@@ -243,7 +243,105 @@ def test_create_rag_connection_pool_checks_connection_quality(monkeypatch) -> No
 
 	assert isinstance(pool, FakeConnectionPool)
 	assert created_kwargs["conninfo"] == "postgresql://example"
+	assert created_kwargs["configure"] is rag_db.configure_rag_connection
 	assert created_kwargs["check"] is FakeConnectionPool.check_connection
+
+
+def test_configure_rag_connection_defers_pgvector_until_schema_ready(
+	monkeypatch,
+) -> None:
+	registered_connections = []
+
+	class FakeConnection:
+		def __init__(self) -> None:
+			self.isolation_level = None
+			self.commits = 0
+
+		def set_isolation_level(self, level):
+			self.isolation_level = level
+
+		def commit(self):
+			self.commits += 1
+
+	monkeypatch.setattr(rag_db, "_PGVECTOR_ADAPTER_REGISTRATION_ENABLED", False)
+	monkeypatch.setattr(
+		rag_db,
+		"register_vector",
+		lambda conn: registered_connections.append(conn),
+	)
+	conn = FakeConnection()
+
+	rag_db.configure_rag_connection(conn)
+
+	assert conn.isolation_level == rag_db.IsolationLevel.SERIALIZABLE
+	assert conn.commits == 1
+	assert registered_connections == []
+
+
+def test_configure_rag_connection_registers_pgvector_after_schema_ready(
+	monkeypatch,
+) -> None:
+	registered_connections = []
+
+	class FakeConnection:
+		def set_isolation_level(self, _level):
+			pass
+
+		def commit(self):
+			pass
+
+	monkeypatch.setattr(rag_db, "_PGVECTOR_ADAPTER_REGISTRATION_ENABLED", True)
+	monkeypatch.setattr(
+		rag_db,
+		"register_vector",
+		lambda conn: registered_connections.append(conn),
+	)
+	conn = FakeConnection()
+
+	rag_db.configure_rag_connection(conn)
+
+	assert registered_connections == [conn]
+
+
+def test_ensure_pgvector_extension_creates_extension_before_register(
+	monkeypatch,
+) -> None:
+	events = []
+
+	class FakeConnection:
+		def execute(self, statement):
+			events.append(("execute", statement))
+
+	conn = FakeConnection()
+	monkeypatch.setattr(
+		rag_db,
+		"register_vector",
+		lambda registered_conn: events.append(("register", registered_conn)),
+	)
+
+	rag_db._ensure_pgvector_extension(conn)
+
+	assert events == [
+		("execute", "CREATE EXTENSION IF NOT EXISTS vector"),
+		("register", conn),
+	]
+
+
+def test_enable_pgvector_adapter_registration_refreshes_pool_once(monkeypatch) -> None:
+	closes = 0
+
+	def close_pool():
+		nonlocal closes
+		closes += 1
+
+	monkeypatch.setattr(rag_db, "_PGVECTOR_ADAPTER_REGISTRATION_ENABLED", False)
+	monkeypatch.setattr(rag_db, "_close_rag_pool", close_pool)
+
+	rag_db._enable_pgvector_adapter_registration()
+	rag_db._enable_pgvector_adapter_registration()
+
+	assert rag_db._PGVECTOR_ADAPTER_REGISTRATION_ENABLED is True
+	assert closes == 1
 
 
 def test_initialize_rag_schema_live_test_tables() -> None:

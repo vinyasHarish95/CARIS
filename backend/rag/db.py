@@ -19,7 +19,13 @@ import time
 from typing import TypeVar
 
 from pgvector import Vector
-from psycopg import Connection, IsolationLevel, OperationalError, sql
+from psycopg import (
+	Connection,
+	Error as PsycopgError,
+	IsolationLevel,
+	OperationalError,
+	sql,
+)
 from psycopg.errors import DeadlockDetected, SerializationFailure
 from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
@@ -31,6 +37,8 @@ from constants import N_EMBD
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _POOL_LOCK = threading.Lock()
 _POOL: ConnectionPool | None = None
+_PGVECTOR_LOCK = threading.Lock()
+_PGVECTOR_ADAPTER_REGISTRATION_ENABLED = False
 _POOL_MIN_SIZE: int = 2
 _POOL_MAX_SIZE: int = 8
 _SERIALIZABLE_TRANSACTION_ATTEMPTS: int = 5
@@ -45,6 +53,10 @@ class RagDbError(Exception):
 
 class InvalidTableNameError(RagDbError):
 	"""Raised when a configured table name is not a safe SQL identifier."""
+
+
+class PgvectorExtensionError(RagDbError):
+	"""Raised when the Postgres pgvector extension cannot be enabled."""
 
 
 @dataclass(frozen=True)
@@ -133,9 +145,52 @@ def get_postgres_url() -> str:
 
 def configure_rag_connection(conn: Connection) -> None:
 	conn.set_isolation_level(IsolationLevel.SERIALIZABLE)
-	register_vector(conn)
+	if _pgvector_adapter_registration_enabled():
+		_register_pgvector_adapter(conn)
 	conn.commit()
 	logger.debug("Configured RAG Postgres connection")
+
+
+def _pgvector_adapter_registration_enabled() -> bool:
+	with _PGVECTOR_LOCK:
+		return _PGVECTOR_ADAPTER_REGISTRATION_ENABLED
+
+
+def _enable_pgvector_adapter_registration() -> None:
+	global _PGVECTOR_ADAPTER_REGISTRATION_ENABLED
+	with _PGVECTOR_LOCK:
+		if _PGVECTOR_ADAPTER_REGISTRATION_ENABLED:
+			return
+		_PGVECTOR_ADAPTER_REGISTRATION_ENABLED = True
+	_close_rag_pool()
+	logger.info("Enabled pgvector adapter registration for future RAG connections")
+
+
+def _ensure_pgvector_extension(conn: Connection) -> None:
+	try:
+		conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+	except (SerializationFailure, DeadlockDetected, OperationalError):
+		raise
+	except PsycopgError as exc:
+		raise PgvectorExtensionError(_pgvector_extension_error_message()) from exc
+	_register_pgvector_adapter(conn)
+
+
+def _register_pgvector_adapter(conn: Connection) -> None:
+	try:
+		register_vector(conn)
+	except Exception as exc:
+		raise PgvectorExtensionError(_pgvector_extension_error_message()) from exc
+
+
+def _pgvector_extension_error_message() -> str:
+	return (
+		"Postgres pgvector is not available in this database. Install the "
+		"pgvector server extension package for this Postgres instance and ensure "
+		"the CARIS database user can run CREATE EXTENSION, or have a privileged "
+		"database user run CREATE EXTENSION IF NOT EXISTS vector before starting "
+		"CARIS."
+	)
 
 
 def create_rag_connection_pool() -> ConnectionPool:
@@ -282,7 +337,7 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 		tables.rag_logs,
 	)
 	def _initialize(conn: Connection) -> None:
-		conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+		_ensure_pgvector_extension(conn)
 		conn.execute(_create_documents_table_sql(tables))
 		for migration_sql in _migrate_documents_table_sql(tables):
 			conn.execute(migration_sql)
@@ -297,6 +352,7 @@ def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
 		_validate_required_table_columns(conn, _rag_required_columns(tables))
 
 	run_rag_transaction(_initialize)
+	_enable_pgvector_adapter_registration()
 	logger.info("Initialized RAG schema")
 
 
@@ -321,6 +377,8 @@ def initialize_observability_schema(
 		conn.execute(_create_user_profiles_table_sql(tables))
 		conn.execute(_create_fast_track_users_table_sql(tables))
 		conn.execute(_create_simple_chats_table_sql(tables))
+		for migration_sql in _migrate_simple_chats_table_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(_create_simple_chat_visible_messages_table_sql(tables))
 		conn.execute(_create_chat_turn_observations_table_sql(tables))
 		conn.execute(_create_chat_tool_call_observations_table_sql(tables))
@@ -758,6 +816,7 @@ def _observability_required_columns(
 			"created_at",
 			"updated_at",
 			"model_messages",
+			"reference_aliases",
 			"caris_version",
 		),
 		tables.simple_chat_visible_messages: (
@@ -1177,6 +1236,9 @@ def _create_fast_track_users_table_sql(
 def _create_simple_chats_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
+	reference_aliases_constraint = (
+		f"{tables.simple_chats}_reference_aliases_object_check"
+	)
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
@@ -1188,13 +1250,75 @@ def _create_simple_chats_table_sql(
 			created_at timestamptz NOT NULL DEFAULT now(),
 			updated_at timestamptz NOT NULL DEFAULT now(),
 			model_messages jsonb NOT NULL DEFAULT '[]'::jsonb,
+			reference_aliases jsonb NOT NULL DEFAULT
+				'{{"chunks":{{}},"images":{{}},"next_chunk":1,"next_image":1}}'::jsonb,
 			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
-			CHECK (jsonb_typeof(model_messages) = 'array')
+			CHECK (jsonb_typeof(model_messages) = 'array'),
+			CONSTRAINT {} CHECK (jsonb_typeof(reference_aliases) = 'object')
 		)
 		"""
 	).format(
 		sql.Identifier(tables.simple_chats),
 		sql.Identifier(tables.users),
+		sql.Identifier(reference_aliases_constraint),
+	)
+
+
+def _migrate_simple_chats_table_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	constraint_name = f"{tables.simple_chats}_reference_aliases_object_check"
+	return (
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD COLUMN IF NOT EXISTS reference_aliases jsonb NOT NULL DEFAULT
+				'{{"chunks":{{}},"images":{{}},"next_chunk":1,"next_image":1}}'::jsonb
+			"""
+		).format(sql.Identifier(tables.simple_chats)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ALTER COLUMN reference_aliases SET DEFAULT
+				'{{"chunks":{{}},"images":{{}},"next_chunk":1,"next_image":1}}'::jsonb
+			"""
+		).format(sql.Identifier(tables.simple_chats)),
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET reference_aliases =
+				'{{"chunks":{{}},"images":{{}},"next_chunk":1,"next_image":1}}'::jsonb
+			WHERE reference_aliases IS NULL
+			"""
+		).format(sql.Identifier(tables.simple_chats)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ALTER COLUMN reference_aliases SET NOT NULL
+			"""
+		).format(sql.Identifier(tables.simple_chats)),
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND conname = {}
+				) THEN
+					ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+						jsonb_typeof(reference_aliases) = 'object'
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.simple_chats),
+			sql.Literal(constraint_name),
+			sql.Identifier(tables.simple_chats),
+			sql.Identifier(constraint_name),
+		),
 	)
 
 

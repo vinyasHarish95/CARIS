@@ -687,6 +687,42 @@ def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None
 		drop_rag_schema(TEST_TABLES)
 
 
+def test_postgres_simple_chat_store_persists_reference_aliases() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		store = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES)
+		chat = store.get_or_create("alias-chat")
+		chat.reference_aliases = {
+			"chunks": {"c1": "a" * 64},
+			"images": {"img1": "pdfimg_" + "a" * 64 + "_0"},
+			"next_chunk": 2,
+			"next_image": 2,
+		}
+
+		store.save(chat)
+		loaded = store.get_or_create("alias-chat")
+
+		assert loaded.reference_aliases == chat.reference_aliases
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_reference_aliaser_reuses_compact_refs() -> None:
+	aliaser = simple_chat_module.ReferenceAliaser()
+	chunk_id = "a" * 64
+	image_id = "pdfimg_" + chunk_id + "_0"
+
+	assert aliaser.chunk_ref(chunk_id) == "c1"
+	assert aliaser.chunk_ref(chunk_id) == "c1"
+	assert aliaser.image_ref(image_id) == "img1"
+	assert aliaser.image_ref(image_id) == "img1"
+	assert aliaser.resolve_chunk_ref("c1") == chunk_id
+	assert aliaser.resolve_image_ref("img1") == image_id
+
+
 def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> None:
 	dispatcher = SimpleChatToolDispatcher(
 		rag_query=lambda query, n_res: [_retrieved_chunk()],
@@ -712,6 +748,61 @@ def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> 
 	assert payload["results"][0]["page_end"] == 5
 	assert payload["results"][0]["has_above"] is True
 	assert "see_page_containing_chunk" in payload["results"][0]["available_tool_calls"]
+
+
+def test_simple_chat_uses_compact_chunk_aliases_for_model_and_evidence(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	chunk_id = "a" * 64
+	seen_messages = []
+	responses = iter(
+		[
+			json.dumps(
+				{
+					"type": "rag_query",
+					"query": "urgent symptoms",
+					"range_start": 0,
+					"range_end": 1,
+				}
+			),
+			json.dumps(
+				{
+					"type": "response_to_user",
+					"content": "Call your care team for urgent symptoms $cite{c1}.",
+					"key_claims": [
+						{
+							"claim": "Call the care team for urgent symptoms.",
+							"citation_chunk_ids": ["c1"],
+						}
+					],
+				}
+			),
+		]
+	)
+
+	def responder(messages):
+		seen_messages.append(messages)
+		return next(responses)
+
+	service = SimpleChatService(
+		dispatcher=SimpleChatToolDispatcher(
+			rag_query=lambda query, n_res: [_retrieved_chunk(chunk_id)]
+		),
+		llm_responder=responder,
+	)
+
+	result = service.handle_user_message("alias-chat", "What about urgent symptoms?")
+	chat = service.get_or_create_chat("alias-chat")
+	payload = json.loads(seen_messages[1][-1]["content"])
+
+	assert payload["results"][0]["chunk_id"] == "c1"
+	assert payload["results"][0]["citation"] == "$cite{c1}"
+	assert chunk_id not in seen_messages[1][-1]["content"]
+	assert result.response == "Call your care team for urgent symptoms $cite{c1}."
+	assert chat.reference_aliases["chunks"]["c1"] == chunk_id
 
 
 def test_dispatcher_includes_rag_query_metrics_when_available() -> None:
@@ -895,6 +986,110 @@ def test_dispatcher_returns_image_ids_and_view_image_payloads() -> None:
 	assert ids_payload["images"][0]["embed"] == f"$image{{{image.image_id}}}"
 	assert isinstance(view_result.model_content, list)
 	assert view_result.model_content[1]["type"] == "input_image"
+
+
+def test_simple_chat_uses_compact_image_aliases_for_model_and_evidence(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	chunk_id = "a" * 64
+	image = _image("pdfimg_" + chunk_id + "_0")
+	monkeypatch.setattr(
+		simple_chat_module,
+		"persist_pdf_visual_asset",
+		lambda image, tables=None: simple_chat_module.PdfVisualAsset(
+			asset_id=image.image_id,
+			asset_kind="extracted_image",
+			image=image,
+			data_url="data:image/png;base64,",
+			data_hash="0" * 64,
+			data_url_hash="1" * 64,
+		),
+	)
+	loaded_image_ids = []
+	seen_messages = []
+	responses = iter(
+		[
+			json.dumps(
+				{"type": "image_ids_from_page_by_chunk", "chunk_id": chunk_id}
+			),
+			json.dumps({"type": "view_image_by_id", "image_id": "img1"}),
+			json.dumps(
+				{
+					"type": "response_to_user",
+					"content": "Here is the diagram: $image{img1}",
+				}
+			),
+		]
+	)
+
+	def responder(messages):
+		seen_messages.append(messages)
+		return next(responses)
+
+	def load_image(image_id):
+		loaded_image_ids.append(image_id)
+		return image
+
+	service = SimpleChatService(
+		dispatcher=SimpleChatToolDispatcher(
+			page_image_extractor=lambda requested_chunk_id: (image,),
+			image_loader=load_image,
+		),
+		llm_responder=responder,
+	)
+
+	result = service.handle_user_message("image-alias-chat", "Show the image.")
+	ids_payload = json.loads(seen_messages[1][-1]["content"])
+
+	assert ids_payload["image_ids"] == ["img1"]
+	assert ids_payload["images"][0]["embed"] == "$image{img1}"
+	assert image.image_id not in seen_messages[1][-1]["content"]
+	assert loaded_image_ids == [image.image_id]
+	assert result.response == "Here is the diagram: $image{img1}"
+
+
+def test_render_visible_payload_resolves_compact_refs(monkeypatch) -> None:
+	chunk_id = "a" * 64
+	image = _image("pdfimg_" + chunk_id + "_0")
+	aliaser = simple_chat_module.ReferenceAliaser(
+		{
+			"chunks": {"c1": chunk_id},
+			"images": {"img1": image.image_id},
+			"next_chunk": 2,
+			"next_image": 2,
+		}
+	)
+	monkeypatch.setattr(
+		simple_chat_module,
+		"load_chunk_page_source",
+		lambda requested_chunk_id: _source(requested_chunk_id),
+	)
+	service = SimpleChatService(
+		dispatcher=SimpleChatToolDispatcher(
+			visual_asset_loader=(
+				lambda requested_image_id: simple_chat_module.PdfVisualAsset(
+					asset_id=requested_image_id,
+					asset_kind="extracted_image",
+					image=image,
+					data_url="data:image/png;base64,",
+					data_hash="0" * 64,
+					data_url_hash="1" * 64,
+				)
+			)
+		)
+	)
+
+	payload = service.render_visible_payload(
+		"See $cite{c1} and $image{img1}.",
+		reference_aliases=aliaser,
+	)
+
+	assert payload["citations"]["c1"]["chunk_id"] == chunk_id
+	assert payload["citations"]["c1"]["href"] == f"/simple_cite/{chunk_id}"
+	assert payload["images"]["img1"]["image_id"] == image.image_id
 
 
 def test_dispatcher_marks_response_to_user_as_terminal() -> None:

@@ -46,6 +46,11 @@ _TOOL_TYPES = {
 
 
 ObservationWriter = Callable[["ChatTurnObservation"], None]
+ReferenceResolver = Callable[[str, str], str]
+
+
+def _identity_reference_resolver(_reference_type: str, ref: str) -> str:
+	return ref
 
 
 @dataclass(frozen=True)
@@ -230,6 +235,7 @@ class TurnObservationBuilder:
 		chat_id: str,
 		turn_idx: int,
 		user_message: str,
+		reference_resolver: ReferenceResolver | None = None,
 	) -> None:
 		self.turn_id = new_rag_id()
 		self.user_id = user_id if _is_hex_id(user_id) else None
@@ -239,6 +245,7 @@ class TurnObservationBuilder:
 		self.user_message = _text_storage(user_message, direct_user_input=True)
 		self.tool_calls: list[ObservedToolCall] = []
 		self._chunk_sources: dict[str, ObservedChunkSource] = {}
+		self._reference_resolver = reference_resolver or _identity_reference_resolver
 
 	def record_tool_call(
 		self,
@@ -254,6 +261,8 @@ class TurnObservationBuilder:
 			return
 
 		payload = _parse_model_payload(model_content)
+		if payload is not None:
+			payload = self._resolve_payload_refs(payload)
 		tool_call_id = new_rag_id()
 		finished_at = datetime.now(timezone.utc)
 		started_at = finished_at - timedelta(milliseconds=max(0.0, duration_ms))
@@ -281,11 +290,17 @@ class TurnObservationBuilder:
 						retrieval_id=retrieval.retrieval_id,
 					)
 		elif tool_type == "rag_neighbor" and payload is not None:
-			source = _chunk_source_from_neighbor_payload(payload)
+			source = _chunk_source_from_neighbor_payload(
+				payload,
+				self._resolve_chunk_ref,
+			)
 			if source is not None:
 				self._chunk_sources[source.dc_id] = source
 		elif tool_type == "see_page_containing_chunk" and payload is not None:
-			source = _chunk_source_from_page_payload(payload)
+			source = _chunk_source_from_page_payload(
+				payload,
+				self._resolve_chunk_ref,
+			)
 			if source is not None:
 				self._chunk_sources.setdefault(source.dc_id, source)
 
@@ -301,7 +316,9 @@ class TurnObservationBuilder:
 				finished_at=finished_at,
 				duration_ms=max(0.0, duration_ms),
 				status=status,
-				request_details=_tool_request_details(request_data),
+				request_details=_tool_request_details(
+					self._resolve_tool_request_data(request_data)
+				),
 				result_details=_tool_result_details(tool_type, payload),
 				error_type=error_type,
 				error_message=error_message,
@@ -427,7 +444,11 @@ class TurnObservationBuilder:
 		chunks = [
 			chunk
 			for chunk in (
-				_retrieval_chunk_from_payload(retrieval_id, item)
+				_retrieval_chunk_from_payload(
+					retrieval_id,
+					item,
+					self._resolve_chunk_ref,
+				)
 				for item in result_items
 			)
 			if chunk is not None
@@ -482,7 +503,8 @@ class TurnObservationBuilder:
 
 	def _build_citations(self, response_text: str) -> list[ObservedCitation]:
 		citations: list[ObservedCitation] = []
-		for idx, chunk_id in enumerate(_citation_ids(response_text)):
+		for idx, ref_id in enumerate(_citation_ids(response_text)):
+			chunk_id = self._resolve_chunk_ref(ref_id)
 			source = self._chunk_sources.get(chunk_id)
 			if source is None:
 				source = ObservedChunkSource(
@@ -531,6 +553,9 @@ class TurnObservationBuilder:
 				if isinstance(raw_citation_ids, list)
 				else []
 			)
+			citation_chunk_ids = [
+				self._resolve_chunk_ref(value) for value in citation_chunk_ids
+			]
 			claims.append(
 				ObservedClaim(
 					claim_id=new_rag_id(),
@@ -633,6 +658,59 @@ class TurnObservationBuilder:
 				)
 			)
 		return escalations
+
+	def _resolve_chunk_ref(self, ref: str) -> str:
+		return self._reference_resolver("chunk", ref)
+
+	def _resolve_image_ref(self, ref: str) -> str:
+		return self._reference_resolver("image", ref)
+
+	def _resolve_tool_request_data(
+		self,
+		request_data: Mapping[str, Any],
+	) -> dict[str, Any]:
+		resolved = dict(request_data)
+		chunk_id = resolved.get("chunk_id")
+		if isinstance(chunk_id, str) and chunk_id.strip():
+			resolved["chunk_id"] = self._resolve_chunk_ref(chunk_id.strip())
+		image_id = resolved.get("image_id")
+		if isinstance(image_id, str) and image_id.strip():
+			resolved["image_id"] = self._resolve_image_ref(image_id.strip())
+		return resolved
+
+	def _resolve_payload_refs(self, value: Any) -> Any:
+		if isinstance(value, list):
+			return [self._resolve_payload_refs(item) for item in value]
+		if not isinstance(value, Mapping):
+			return value
+		resolved: dict[str, Any] = {}
+		for key, item in value.items():
+			if key == "chunk_id" and isinstance(item, str) and item.strip():
+				resolved[key] = self._resolve_chunk_ref(item.strip())
+			elif key == "image_id" and isinstance(item, str) and item.strip():
+				resolved[key] = self._resolve_image_ref(item.strip())
+			elif key == "image_ids" and isinstance(item, list):
+				resolved[key] = [
+					self._resolve_image_ref(image_ref.strip())
+					if isinstance(image_ref, str) and image_ref.strip()
+					else self._resolve_payload_refs(image_ref)
+					for image_ref in item
+				]
+			elif key in {"citation", "embed", "reference"} and isinstance(item, str):
+				resolved[key] = self._resolve_reference_text(item)
+			else:
+				resolved[key] = self._resolve_payload_refs(item)
+		return resolved
+
+	def _resolve_reference_text(self, text: str) -> str:
+		text = _CITATION_RE.sub(
+			lambda match: f"$cite{{{self._resolve_chunk_ref(match.group(1).strip())}}}",
+			text,
+		)
+		return _IMAGE_RE.sub(
+			lambda match: f"$image{{{self._resolve_image_ref(match.group(1).strip())}}}",
+			text,
+		)
 
 
 def write_chat_turn_observation(
@@ -1309,6 +1387,7 @@ def _tool_result_details(
 def _retrieval_chunk_from_payload(
 	retrieval_id: str,
 	item: Any,
+	resolve_chunk_ref: Callable[[str], str] = lambda value: value,
 ) -> ObservedRetrievalChunk | None:
 	if not isinstance(item, Mapping):
 		return None
@@ -1316,6 +1395,8 @@ def _retrieval_chunk_from_payload(
 	if not isinstance(document, Mapping):
 		document = {}
 	chunk_id = _optional_str(item.get("chunk_id"))
+	if chunk_id is not None:
+		chunk_id = resolve_chunk_ref(chunk_id)
 	content = item.get("content")
 	document_name = _optional_str(document.get("name")) or "Unknown source"
 	filename = _optional_str(document.get("filename")) or "unknown"
@@ -1346,6 +1427,7 @@ def _retrieval_chunk_from_payload(
 
 def _chunk_source_from_neighbor_payload(
 	payload: Mapping[str, Any],
+	resolve_chunk_ref: Callable[[str], str] = lambda value: value,
 ) -> ObservedChunkSource | None:
 	neighbor = payload.get("neighbor")
 	if not isinstance(neighbor, Mapping):
@@ -1353,6 +1435,7 @@ def _chunk_source_from_neighbor_payload(
 	chunk_id = _optional_str(neighbor.get("chunk_id"))
 	if chunk_id is None:
 		return None
+	chunk_id = resolve_chunk_ref(chunk_id)
 	document = neighbor.get("document")
 	if not isinstance(document, Mapping):
 		document = {}
@@ -1371,6 +1454,7 @@ def _chunk_source_from_neighbor_payload(
 
 def _chunk_source_from_page_payload(
 	payload: Mapping[str, Any],
+	resolve_chunk_ref: Callable[[str], str] = lambda value: value,
 ) -> ObservedChunkSource | None:
 	page = payload.get("page")
 	if not isinstance(page, Mapping):
@@ -1380,6 +1464,7 @@ def _chunk_source_from_page_payload(
 	)
 	if chunk_id is None:
 		return None
+	chunk_id = resolve_chunk_ref(chunk_id)
 	page_start = max(1, _int_value(page.get("page_start"), 1))
 	return ObservedChunkSource(
 		dc_id=chunk_id,

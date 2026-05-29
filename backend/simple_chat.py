@@ -100,6 +100,8 @@ CARIS is a fast helper for finding and explaining relevant TJR-related informati
 
 To assist you in effectively assisting the user, you have various tools, which you can use by simply outputting JSON (note: this is not native tool calling; output JSON in your standard "assistant" role as if you were talking to the user). CARIS' backend will read your JSON response, and if it is a tool use, service it accordingly.
 
+Tool results may return compact source references such as `c1` for chunks and `img1` for images instead of CARIS' long internal database IDs. Treat these compact references as the IDs for this chat: use them unchanged in later tool calls, `$cite{c1}`, `$image{img1}`, and `citation_chunk_ids`. The backend resolves them to the full internal IDs. Do not invent compact references that were not returned by a tool result.
+
 You must not cite or display source material blindly. Before citing or otherwise using a chunk in a user-facing response, you must have read that chunk's content from a RAG tool result in the current conversation and confirmed that the chunk supports the claim. Call `see_page_containing_chunk` for that exact chunk ID when the extracted text or the planned claim suggests that visual or layout context may matter, including diagrams, figures, tables, forms, medication schedules, exercise instructions, wound/dressing images, references to content shown above/below/nearby, garbled extraction, or ambiguous/missing context. If you call `see_page_containing_chunk`, inspect the attached rendered PDF page image and confirm that it still supports the claim. Plain prose chunks that directly support the claim can be cited without rendered-page inspection. Before displaying any image to the user with `$image{...}`, you must have called `view_image_by_id` for that exact image ID in the current conversation and inspected the attached image so that you know what you are showing. Do not cite a chunk or show an image merely because you have an ID or metadata for it.
 
 Use canonical PDF page metadata from tool results for page references. RAG tool results return canonical physical PDF page numbers in fields such as `page_start`, `page_end`, and `page_number`; these are the page numbers CARIS uses for consistency. Do not trust page numbers printed inside extracted page text, headers, footers, or the rendered page image itself, because those may be document-internal labels that do not match the physical PDF page index.
@@ -511,7 +513,156 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 _CHAT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _REFERENCE_RE = re.compile(r"\$(cite|image)\{([^}]+)\}")
+_FULL_CHUNK_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+_FULL_IMAGE_ID_RE = re.compile(r"^(?:pdfpage_[0-9a-f]{64}|pdfimg_[0-9a-f]{64}_[0-9]+)$")
+_CHUNK_ALIAS_RE = re.compile(r"^c[1-9][0-9]*$")
+_IMAGE_ALIAS_RE = re.compile(r"^img[1-9][0-9]*$")
+MATCHED_TEXT_MODEL_MAX_CHARS = 500
 logger = logging.getLogger(__name__)
+
+
+def _new_reference_aliases() -> dict[str, Any]:
+	return {
+		"chunks": {},
+		"images": {},
+		"next_chunk": 1,
+		"next_image": 1,
+	}
+
+
+def _normalize_reference_aliases(value: Any) -> dict[str, Any]:
+	if not isinstance(value, Mapping):
+		return _new_reference_aliases()
+	chunks = _clean_alias_map(
+		value.get("chunks"),
+		alias_re=_CHUNK_ALIAS_RE,
+		full_re=_FULL_CHUNK_ID_RE,
+	)
+	images = _clean_alias_map(
+		value.get("images"),
+		alias_re=_IMAGE_ALIAS_RE,
+		full_re=_FULL_IMAGE_ID_RE,
+	)
+	return {
+		"chunks": chunks,
+		"images": images,
+		"next_chunk": _next_alias_index(value.get("next_chunk"), chunks, "c"),
+		"next_image": _next_alias_index(value.get("next_image"), images, "img"),
+	}
+
+
+def _clean_alias_map(
+	value: Any,
+	*,
+	alias_re: re.Pattern[str],
+	full_re: re.Pattern[str],
+) -> dict[str, str]:
+	if not isinstance(value, Mapping):
+		return {}
+	clean: dict[str, str] = {}
+	for alias, full_id in value.items():
+		if (
+			isinstance(alias, str)
+			and isinstance(full_id, str)
+			and alias_re.fullmatch(alias)
+			and full_re.fullmatch(full_id)
+		):
+			clean[alias] = full_id
+	return clean
+
+
+def _next_alias_index(value: Any, aliases: Mapping[str, str], prefix: str) -> int:
+	highest = 0
+	for alias in aliases:
+		if alias.startswith(prefix):
+			suffix = alias.removeprefix(prefix)
+			if suffix.isdigit():
+				highest = max(highest, int(suffix))
+	if isinstance(value, int) and value > highest:
+		return value
+	return highest + 1
+
+
+class ReferenceAliaser:
+	"""Maps compact model-visible references to full internal IDs."""
+
+	def __init__(self, aliases: Mapping[str, Any] | None = None) -> None:
+		self._lock = threading.Lock()
+		self._aliases = _normalize_reference_aliases(aliases)
+
+	def snapshot(self) -> dict[str, Any]:
+		with self._lock:
+			return {
+				"chunks": dict(self._aliases["chunks"]),
+				"images": dict(self._aliases["images"]),
+				"next_chunk": int(self._aliases["next_chunk"]),
+				"next_image": int(self._aliases["next_image"]),
+			}
+
+	def chunk_ref(self, chunk_id: str) -> str:
+		return self._alias_for(
+			kind="chunks",
+			next_key="next_chunk",
+			prefix="c",
+			value=chunk_id,
+			full_re=_FULL_CHUNK_ID_RE,
+		)
+
+	def image_ref(self, image_id: str) -> str:
+		return self._alias_for(
+			kind="images",
+			next_key="next_image",
+			prefix="img",
+			value=image_id,
+			full_re=_FULL_IMAGE_ID_RE,
+		)
+
+	def resolve_chunk_ref(self, ref: str) -> str:
+		return self._resolve("chunks", ref)
+
+	def resolve_image_ref(self, ref: str) -> str:
+		return self._resolve("images", ref)
+
+	def resolve(self, reference_type: str, ref: str) -> str:
+		if reference_type in {"chunk", "cite"}:
+			return self.resolve_chunk_ref(ref)
+		if reference_type in {"image", "img"}:
+			return self.resolve_image_ref(ref)
+		return ref
+
+	def _alias_for(
+		self,
+		*,
+		kind: str,
+		next_key: str,
+		prefix: str,
+		value: str,
+		full_re: re.Pattern[str],
+	) -> str:
+		if not isinstance(value, str) or not value.strip():
+			return value
+		with self._lock:
+			aliases: dict[str, str] = self._aliases[kind]
+			full_id = aliases.get(value, value)
+			if not full_re.fullmatch(full_id):
+				return value
+			for alias, existing_full_id in aliases.items():
+				if existing_full_id == full_id:
+					return alias
+			next_index = int(self._aliases[next_key])
+			while f"{prefix}{next_index}" in aliases:
+				next_index += 1
+			alias = f"{prefix}{next_index}"
+			aliases[alias] = full_id
+			self._aliases[next_key] = next_index + 1
+			return alias
+
+	def _resolve(self, kind: str, ref: str) -> str:
+		if not isinstance(ref, str) or not ref.strip():
+			return ref
+		with self._lock:
+			aliases: Mapping[str, str] = self._aliases[kind]
+			return aliases.get(ref, ref)
 
 
 class SimpleChatError(Exception):
@@ -552,6 +703,7 @@ class SimpleChat:
 	updated_at: float = field(default_factory=time.time)
 	messages: list[dict[str, Any]] = field(default_factory=list)
 	visible_messages: list[dict[str, str]] = field(default_factory=list)
+	reference_aliases: dict[str, Any] = field(default_factory=_new_reference_aliases)
 	lock: Any = field(default_factory=threading.Lock, repr=False)
 
 
@@ -681,7 +833,13 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			row = conn.execute(
 				sql.SQL(
 					"""
-					SELECT chat_id, user_id, created_at, updated_at, model_messages
+					SELECT
+						chat_id,
+						user_id,
+						created_at,
+						updated_at,
+						model_messages,
+						reference_aliases
 					FROM {}
 					WHERE chat_id = %s
 					"""
@@ -705,7 +863,13 @@ class PostgresSimpleChatStore(SimpleChatStore):
 				row = conn.execute(
 					sql.SQL(
 						"""
-						SELECT chat_id, user_id, created_at, updated_at, model_messages
+						SELECT
+							chat_id,
+							user_id,
+							created_at,
+							updated_at,
+							model_messages,
+							reference_aliases
 						FROM {}
 						WHERE chat_id = %s
 						"""
@@ -731,6 +895,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 					row[2],
 					datetime.now(timezone.utc),
 					row[4],
+					row[5],
 				)
 			elif (
 				row[1] is not None
@@ -762,6 +927,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			created_at=_datetime_to_epoch(row[2]),
 			updated_at=_datetime_to_epoch(row[3]),
 			messages=_json_message_list(row[4]),
+			reference_aliases=_normalize_reference_aliases(row[5]),
 			visible_messages=[
 				{"role": visible_row[0], "content": visible_row[1]}
 				for visible_row in visible_rows
@@ -781,6 +947,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 		updated_at = _epoch_to_datetime(chat.updated_at)
 		model_messages = _persistable_model_messages(chat.messages)
 		visible_messages = _persistable_visible_messages(chat.visible_messages)
+		reference_aliases = _normalize_reference_aliases(chat.reference_aliases)
 
 		def _save(conn) -> None:
 			conn.execute(
@@ -792,14 +959,16 @@ class PostgresSimpleChatStore(SimpleChatStore):
 						created_at,
 						updated_at,
 						model_messages,
+						reference_aliases,
 						caris_version
 					)
-					VALUES (%s, %s, %s, %s, %s, %s)
+					VALUES (%s, %s, %s, %s, %s, %s, %s)
 					ON CONFLICT (chat_id) DO UPDATE
 					SET user_id = COALESCE({}.user_id, EXCLUDED.user_id),
 						created_at = LEAST({}.created_at, EXCLUDED.created_at),
 						updated_at = EXCLUDED.updated_at,
 						model_messages = EXCLUDED.model_messages,
+						reference_aliases = EXCLUDED.reference_aliases,
 						caris_version = EXCLUDED.caris_version
 					"""
 				).format(
@@ -813,6 +982,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 					created_at,
 					updated_at,
 					Jsonb(model_messages),
+					Jsonb(reference_aliases),
 					CARIS_VERSION,
 				),
 			)
@@ -990,6 +1160,7 @@ def _rehydrate_persisted_image_replays(
 	messages: Sequence[dict[str, Any]],
 	visual_asset_loader: Callable[[str], PdfVisualAsset],
 	tables: RagTableNames | None = None,
+	reference_aliases: ReferenceAliaser | None = None,
 ) -> list[dict[str, Any]]:
 	rehydrated: list[dict[str, Any]] = []
 	for message in messages:
@@ -1000,6 +1171,7 @@ def _rehydrate_persisted_image_replays(
 				content,
 				visual_asset_loader,
 				tables,
+				reference_aliases,
 			)
 		rehydrated.append(copy)
 	return rehydrated
@@ -1009,6 +1181,7 @@ def _rehydrate_content_parts(
 	parts: Sequence[Any],
 	visual_asset_loader: Callable[[str], PdfVisualAsset],
 	tables: RagTableNames | None,
+	reference_aliases: ReferenceAliaser | None,
 ) -> list[dict[str, Any]]:
 	rehydrated: list[dict[str, Any]] = []
 	for part in parts:
@@ -1022,7 +1195,12 @@ def _rehydrate_content_parts(
 			rehydrated.append(dict(part))
 			continue
 		rehydrated.extend(
-			_rehydrated_image_tool_parts(payload, visual_asset_loader, tables)
+			_rehydrated_image_tool_parts(
+				payload,
+				visual_asset_loader,
+				tables,
+				reference_aliases,
+			)
 		)
 	return rehydrated
 
@@ -1031,8 +1209,9 @@ def _rehydrated_image_tool_parts(
 	payload: dict[str, Any],
 	visual_asset_loader: Callable[[str], PdfVisualAsset],
 	tables: RagTableNames | None,
+	reference_aliases: ReferenceAliaser | None,
 ) -> list[dict[str, Any]]:
-	image_id = _image_id_from_tool_payload(payload)
+	image_id = _image_id_from_tool_payload(payload, reference_aliases)
 	if image_id is None:
 		return [
 			{
@@ -1072,12 +1251,20 @@ def _rehydrated_image_tool_parts(
 	return _image_model_content(clean_payload, visual_asset)
 
 
-def _image_id_from_tool_payload(payload: Mapping[str, Any]) -> str | None:
+def _image_id_from_tool_payload(
+	payload: Mapping[str, Any],
+	reference_aliases: ReferenceAliaser | None = None,
+) -> str | None:
 	image = payload.get("image")
 	if isinstance(image, Mapping):
 		image_id = image.get("image_id")
 		if isinstance(image_id, str) and image_id.strip():
-			return image_id.strip()
+			image_id = image_id.strip()
+			return (
+				reference_aliases.resolve_image_ref(image_id)
+				if reference_aliases is not None
+				else image_id
+			)
 	return None
 
 
@@ -1122,6 +1309,7 @@ def _snapshot_chat_for_save(chat: SimpleChat) -> SimpleChat:
 		updated_at=chat.updated_at,
 		messages=[dict(message) for message in chat.messages],
 		visible_messages=[dict(message) for message in chat.visible_messages],
+		reference_aliases=_normalize_reference_aliases(chat.reference_aliases),
 		lock=chat.lock,
 	)
 
@@ -1301,21 +1489,25 @@ class SimpleChatToolDispatcher:
 			document_filename=document_filename,
 		)
 
-	def dispatch(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
+	def dispatch(
+		self,
+		request_data: Mapping[str, Any],
+		reference_aliases: ReferenceAliaser | None = None,
+	) -> ToolDispatchResult:
 		tool_type = _required_str(request_data, "type")
 		started_at = time.perf_counter()
 		logger.info("Starting SimpleChat tool call: type=%s", tool_type)
 		try:
 			if tool_type == "rag_query":
-				result = self._dispatch_rag_query(request_data)
+				result = self._dispatch_rag_query(request_data, reference_aliases)
 			elif tool_type == "rag_neighbor":
-				result = self._dispatch_rag_neighbor(request_data)
+				result = self._dispatch_rag_neighbor(request_data, reference_aliases)
 			elif tool_type == "see_page_containing_chunk":
-				result = self._dispatch_see_page(request_data)
+				result = self._dispatch_see_page(request_data, reference_aliases)
 			elif tool_type == "image_ids_from_page_by_chunk":
-				result = self._dispatch_image_ids(request_data)
+				result = self._dispatch_image_ids(request_data, reference_aliases)
 			elif tool_type == "view_image_by_id":
-				result = self._dispatch_view_image(request_data)
+				result = self._dispatch_view_image(request_data, reference_aliases)
 			elif tool_type == "response_to_user":
 				result = self._dispatch_response_to_user(request_data)
 			else:
@@ -1368,7 +1560,11 @@ class SimpleChatToolDispatcher:
 				),
 			)
 
-	def _dispatch_rag_query(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
+	def _dispatch_rag_query(
+		self,
+		request_data: Mapping[str, Any],
+		reference_aliases: ReferenceAliaser | None,
+	) -> ToolDispatchResult:
 		query = _required_str(request_data, "query")
 		range_start = _required_int(request_data, "range_start")
 		range_end = _required_int(request_data, "range_end")
@@ -1420,7 +1616,11 @@ class SimpleChatToolDispatcher:
 					"embedding_duration_ms": query_result.embedding_duration_ms,
 					"db_duration_ms": query_result.db_duration_ms,
 					"results": [
-						_retrieved_chunk_payload(result, range_start + idx)
+						_retrieved_chunk_payload(
+							result,
+							range_start + idx,
+							reference_aliases,
+						)
 						for idx, result in enumerate(sliced_results)
 					],
 				}
@@ -1450,8 +1650,13 @@ class SimpleChatToolDispatcher:
 				"rag_query dispatcher does not support document filters"
 			) from exc
 
-	def _dispatch_rag_neighbor(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
-		chunk_id = _required_str(request_data, "chunk_id")
+	def _dispatch_rag_neighbor(
+		self,
+		request_data: Mapping[str, Any],
+		reference_aliases: ReferenceAliaser | None,
+	) -> ToolDispatchResult:
+		chunk_ref = _required_str(request_data, "chunk_id")
+		chunk_id = _resolve_chunk_ref(chunk_ref, reference_aliases)
 		raw_direction = _required_str(request_data, "direction")
 		direction = _normalize_neighbor_direction(raw_direction)
 		neighbor = self.neighbor_lookup(chunk_id, direction)
@@ -1460,26 +1665,31 @@ class SimpleChatToolDispatcher:
 			model_content=_json_text(
 				{
 					"type": "rag_neighbor_result",
-					"chunk_id": chunk_id,
+					"chunk_id": _chunk_model_ref(chunk_id, reference_aliases),
 					"direction": raw_direction,
 					"normalized_direction": direction,
 					"found": neighbor is not None,
-					"neighbor": _neighbor_chunk_payload(neighbor)
+					"neighbor": _neighbor_chunk_payload(neighbor, reference_aliases)
 					if neighbor is not None
 					else None,
 				}
 			),
 		)
 
-	def _dispatch_see_page(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
-		chunk_id = _required_str(request_data, "chunk_id")
+	def _dispatch_see_page(
+		self,
+		request_data: Mapping[str, Any],
+		reference_aliases: ReferenceAliaser | None,
+	) -> ToolDispatchResult:
+		chunk_ref = _required_str(request_data, "chunk_id")
+		chunk_id = _resolve_chunk_ref(chunk_ref, reference_aliases)
 		rendered_page = self.page_renderer(chunk_id)
 		visual_asset = persist_pdf_visual_asset(rendered_page.image, self.tables)
 		payload = {
 			"type": "see_page_containing_chunk_result",
-			"chunk_id": chunk_id,
-			"page": _image_source_payload(visual_asset.image),
-			"image": _image_metadata_payload(visual_asset.image),
+			"chunk_id": _chunk_model_ref(chunk_id, reference_aliases),
+			"page": _image_source_payload(visual_asset.image, reference_aliases),
+			"image": _image_metadata_payload(visual_asset.image, reference_aliases),
 			"note": "The rendered page image is attached to this backend tool result.",
 		}
 		return ToolDispatchResult(
@@ -1487,30 +1697,46 @@ class SimpleChatToolDispatcher:
 			model_content=_image_model_content(payload, visual_asset),
 		)
 
-	def _dispatch_image_ids(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
-		chunk_id = _required_str(request_data, "chunk_id")
+	def _dispatch_image_ids(
+		self,
+		request_data: Mapping[str, Any],
+		reference_aliases: ReferenceAliaser | None,
+	) -> ToolDispatchResult:
+		chunk_ref = _required_str(request_data, "chunk_id")
+		chunk_id = _resolve_chunk_ref(chunk_ref, reference_aliases)
 		images = self.page_image_extractor(chunk_id)
 		return ToolDispatchResult(
 			terminal=False,
 			model_content=_json_text(
 				{
 					"type": "image_ids_from_page_by_chunk_result",
-					"chunk_id": chunk_id,
+					"chunk_id": _chunk_model_ref(chunk_id, reference_aliases),
 					"image_count": len(images),
-					"image_ids": [image.image_id for image in images],
-					"images": [_image_metadata_payload(image) for image in images],
+					"image_ids": [
+						_image_model_ref(image.image_id, reference_aliases)
+						for image in images
+					],
+					"images": [
+						_image_metadata_payload(image, reference_aliases)
+						for image in images
+					],
 				}
 			),
 		)
 
-	def _dispatch_view_image(self, request_data: Mapping[str, Any]) -> ToolDispatchResult:
-		image_id = _required_str(request_data, "image_id")
+	def _dispatch_view_image(
+		self,
+		request_data: Mapping[str, Any],
+		reference_aliases: ReferenceAliaser | None,
+	) -> ToolDispatchResult:
+		image_ref = _required_str(request_data, "image_id")
+		image_id = _resolve_image_ref(image_ref, reference_aliases)
 		image = self.image_loader(image_id)
 		visual_asset = persist_pdf_visual_asset(image, self.tables)
 		payload = {
 			"type": "view_image_by_id_result",
-			"image": _image_metadata_payload(visual_asset.image),
-			"source": _image_source_payload(visual_asset.image),
+			"image": _image_metadata_payload(visual_asset.image, reference_aliases),
+			"source": _image_source_payload(visual_asset.image, reference_aliases),
 			"note": "The requested image is attached to this backend tool result.",
 		}
 		return ToolDispatchResult(
@@ -1527,11 +1753,19 @@ class SimpleChatToolDispatcher:
 			raise SimpleChatToolInputError("response content must be non-empty")
 		return ToolDispatchResult(terminal=True, visible_response=content)
 
-	def get_visual_asset(self, image_id: str) -> PdfVisualAsset:
-		return self.visual_asset_loader(image_id)
+	def get_visual_asset(
+		self,
+		image_id: str,
+		reference_aliases: ReferenceAliaser | None = None,
+	) -> PdfVisualAsset:
+		return self.visual_asset_loader(_resolve_image_ref(image_id, reference_aliases))
 
-	def get_image_asset(self, image_id: str) -> PdfImageAsset:
-		return self.get_visual_asset(image_id).image
+	def get_image_asset(
+		self,
+		image_id: str,
+		reference_aliases: ReferenceAliaser | None = None,
+	) -> PdfImageAsset:
+		return self.get_visual_asset(image_id, reference_aliases).image
 
 
 class SimpleChatService:
@@ -1606,6 +1840,7 @@ class SimpleChatService:
 			chat.visible_messages.append({"role": "user", "content": clean_message})
 			chat.updated_at = time.time()
 			model_messages = [dict(message) for message in chat.messages]
+			reference_aliases = ReferenceAliaser(chat.reference_aliases)
 			chat_snapshot = _snapshot_chat_for_save(chat)
 		self.store.save(chat_snapshot)
 
@@ -1615,6 +1850,7 @@ class SimpleChatService:
 				chat_id=chat_id,
 				turn_idx=turn_idx,
 				user_message=clean_message,
+				reference_resolver=reference_aliases.resolve,
 			)
 			if self.observation_writer is not None
 			else None
@@ -1649,6 +1885,7 @@ class SimpleChatService:
 					model_messages,
 					self.dispatcher.get_visual_asset,
 					self.dispatcher.tables,
+					reference_aliases,
 				)
 				logger.info(
 					"Starting SimpleChat LLM call: chat_hash=%s iteration=%s model_messages=%s",
@@ -1770,6 +2007,7 @@ class SimpleChatService:
 					combined_content, batch_records = _dispatch_batch_parallel(
 						self.dispatcher,
 						validated_calls,
+						reference_aliases,
 					)
 					if observation_builder is not None:
 						for record in batch_records:
@@ -1805,7 +2043,10 @@ class SimpleChatService:
 					continue
 
 				dispatch_started_at = time.perf_counter()
-				dispatch_result = self.dispatcher.dispatch(tool_request)
+				dispatch_result = self.dispatcher.dispatch(
+					tool_request,
+					reference_aliases,
+				)
 				dispatch_duration_ms = _elapsed_ms(dispatch_started_at)
 				if observation_builder is not None:
 					observation_builder.record_tool_call(
@@ -1821,6 +2062,7 @@ class SimpleChatService:
 						_validate_response_to_user_evidence(
 							dispatch_result.visible_response,
 							model_messages,
+							reference_aliases,
 						)
 					except SimpleChatToolInputError as exc:
 						evidence_error_payload = _evidence_tool_error_payload(exc)
@@ -1888,6 +2130,7 @@ class SimpleChatService:
 						chat.visible_messages.append(
 							{"role": "assistant", "content": dispatch_result.visible_response}
 						)
+						chat.reference_aliases = reference_aliases.snapshot()
 						chat.updated_at = time.time()
 						chat_snapshot = _snapshot_chat_for_save(chat)
 					self.store.save(chat_snapshot)
@@ -1915,6 +2158,7 @@ class SimpleChatService:
 			duration_ms = _elapsed_ms(started_at)
 			with chat.lock:
 				chat.messages = [dict(message) for message in model_messages]
+				chat.reference_aliases = reference_aliases.snapshot()
 				chat.updated_at = time.time()
 				chat_snapshot = _snapshot_chat_for_save(chat)
 			self.store.save(chat_snapshot)
@@ -1954,6 +2198,7 @@ class SimpleChatService:
 		with chat.lock:
 			chat.messages = [dict(message) for message in model_messages]
 			chat.visible_messages.append({"role": "assistant", "content": fallback})
+			chat.reference_aliases = reference_aliases.snapshot()
 			chat.updated_at = time.time()
 			chat_snapshot = _snapshot_chat_for_save(chat)
 		self.store.save(chat_snapshot)
@@ -1973,16 +2218,59 @@ class SimpleChatService:
 			tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
 		)
 
-	def get_image_asset(self, image_id: str) -> PdfImageAsset:
-		return self.dispatcher.get_image_asset(image_id)
+	def get_image_asset(
+		self,
+		image_id: str,
+		reference_aliases: ReferenceAliaser | None = None,
+	) -> PdfImageAsset:
+		return self.dispatcher.get_image_asset(image_id, reference_aliases)
 
-	def render_visible_parts(self, content: str) -> list[dict[str, Any]]:
-		return render_visible_chat_parts(content, self.get_image_asset)
+	def _reference_aliases_for_chat(
+		self,
+		chat_id: str | None,
+		user_id: str | None = None,
+	) -> ReferenceAliaser | None:
+		if chat_id is None:
+			return None
+		chat = self.store.get_or_create(chat_id, user_id=user_id)
+		with chat.lock:
+			return ReferenceAliaser(chat.reference_aliases)
 
-	def render_visible_payload(self, content: str) -> dict[str, Any]:
+	def render_visible_parts(
+		self,
+		content: str,
+		chat_id: str | None = None,
+		user_id: str | None = None,
+		reference_aliases: ReferenceAliaser | None = None,
+	) -> list[dict[str, Any]]:
+		if reference_aliases is None:
+			reference_aliases = self._reference_aliases_for_chat(chat_id, user_id)
+		return render_visible_chat_parts(
+			content,
+			lambda image_id: self.get_image_asset(image_id, reference_aliases),
+			citation_resolver=lambda chunk_id: _citation_part(
+				_resolve_chunk_ref(chunk_id, reference_aliases)
+			),
+		)
+
+	def render_visible_payload(
+		self,
+		content: str,
+		chat_id: str | None = None,
+		user_id: str | None = None,
+		reference_aliases: ReferenceAliaser | None = None,
+	) -> dict[str, Any]:
+		if reference_aliases is None:
+			reference_aliases = self._reference_aliases_for_chat(chat_id, user_id)
 		return render_visible_chat_payload(
 			content,
-			image_loader=self.get_image_asset,
+			image_loader=lambda image_id: self.get_image_asset(
+				image_id,
+				reference_aliases,
+			),
+			citation_resolver=lambda chunk_id: _citation_part(
+				_resolve_chunk_ref(chunk_id, reference_aliases)
+			),
 		)
 
 
@@ -2102,6 +2390,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		else:
 			messages = service.snapshot_visible_messages(chat_id, user_id=user_id)
 
+		reference_aliases = service._reference_aliases_for_chat(chat_id, user_id)
 		return render_template(
 			"simple_chat.html",
 			chat_id=chat_id,
@@ -2111,7 +2400,10 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			active_status_message=active_job.status_message
 			if active_job is not None and active_job.chat_id == chat_id
 			else "",
-			render_payload=service.render_visible_payload,
+			render_payload=lambda content: service.render_visible_payload(
+				content,
+				reference_aliases=reference_aliases,
+			),
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)
@@ -2123,10 +2415,14 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		job = job_queue.snapshot(job_id)
 		if job is None or job.chat_id != chat_id or job.user_id != user_id:
 			abort(404)
+		reference_aliases = service._reference_aliases_for_chat(chat_id, user_id)
 		rendered_messages = [
 			{
 				"role": message.get("role", ""),
-				"payload": service.render_visible_payload(message.get("content", "")),
+				"payload": service.render_visible_payload(
+					message.get("content", ""),
+					reference_aliases=reference_aliases,
+				),
 			}
 			for message in job.messages
 		]
@@ -2393,6 +2689,7 @@ def _validate_batch_calls(
 def _dispatch_batch_parallel(
 	dispatcher: SimpleChatToolDispatcher,
 	calls: Sequence[Mapping[str, Any]],
+	reference_aliases: ReferenceAliaser | None = None,
 ) -> tuple[list[dict[str, str]], list[BatchDispatchRecord]]:
 	"""Fan out batched tool calls across a thread pool and flatten results.
 
@@ -2409,7 +2706,11 @@ def _dispatch_batch_parallel(
 	) as executor:
 		records = list(
 			executor.map(
-				lambda call: _dispatch_batch_call(dispatcher, call),
+				lambda call: _dispatch_batch_call(
+					dispatcher,
+					call,
+					reference_aliases,
+				),
 				calls,
 			)
 		)
@@ -2426,9 +2727,14 @@ def _dispatch_batch_parallel(
 def _dispatch_batch_call(
 	dispatcher: SimpleChatToolDispatcher,
 	call: Mapping[str, Any],
+	reference_aliases: ReferenceAliaser | None = None,
 ) -> BatchDispatchRecord:
 	started_at = time.perf_counter()
-	result = dispatcher.dispatch(call)
+	result = (
+		dispatcher.dispatch(call, reference_aliases)
+		if reference_aliases is not None
+		else dispatcher.dispatch(call)
+	)
 	return BatchDispatchRecord(
 		request_data=dict(call),
 		result=result,
@@ -2474,7 +2780,9 @@ def parse_assistant_json(raw_response: str) -> dict[str, Any]:
 def render_visible_chat_parts(
 	content: str,
 	image_loader: Callable[[str], PdfImageAsset],
+	citation_resolver: Callable[[str], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
+	citation_resolver = citation_resolver or _citation_part
 	parts: list[dict[str, Any]] = []
 	cursor = 0
 	for match in _REFERENCE_RE.finditer(content):
@@ -2482,7 +2790,7 @@ def render_visible_chat_parts(
 		ref_type = match.group(1)
 		ref_id = match.group(2)
 		if ref_type == "cite":
-			parts.append(_citation_part(ref_id))
+			parts.append(citation_resolver(ref_id))
 		else:
 			parts.append(_image_part(ref_id, image_loader))
 		cursor = match.end()
@@ -2524,17 +2832,33 @@ def render_visible_chat_payload(
 def _validate_response_to_user_evidence(
 	content: str,
 	messages: Sequence[dict[str, Any]],
+	reference_aliases: ReferenceAliaser | None = None,
 ) -> None:
-	required_citations = _reference_ids(content, "cite")
-	required_images = _reference_ids(content, "image")
+	required_citations = {
+		ref_id: _resolve_chunk_ref(ref_id, reference_aliases)
+		for ref_id in _reference_ids(content, "cite")
+	}
+	required_images = {
+		ref_id: _resolve_image_ref(ref_id, reference_aliases)
+		for ref_id in _reference_ids(content, "image")
+	}
 	if not required_citations and not required_images:
 		return
 
 	read_chunk_ids, _, viewed_image_ids = _evidence_ids_from_messages(
-		messages
+		messages,
+		reference_aliases,
 	)
-	missing_citations = sorted(required_citations - read_chunk_ids)
-	missing_images = sorted(required_images - viewed_image_ids)
+	missing_citations = [
+		(ref_id, chunk_id)
+		for ref_id, chunk_id in sorted(required_citations.items())
+		if chunk_id not in read_chunk_ids
+	]
+	missing_images = [
+		(ref_id, image_id)
+		for ref_id, image_id in sorted(required_images.items())
+		if image_id not in viewed_image_ids
+	]
 	if not missing_citations and not missing_images:
 		return
 
@@ -2569,17 +2893,17 @@ _EVIDENCE_GROUNDING_REASON = (
 
 
 def _evidence_violation_details(
-	missing_citations: Sequence[str],
-	missing_images: Sequence[str],
+	missing_citations: Sequence[tuple[str, str]],
+	missing_images: Sequence[tuple[str, str]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
 	violations: list[dict[str, Any]] = []
 	required_tool_calls: list[dict[str, Any]] = []
-	for chunk_id in missing_citations:
+	for ref_id, _chunk_id in missing_citations:
 		violations.append(
 			{
 				"type": "missing_cited_chunk_text",
-				"reference": f"$cite{{{chunk_id}}}",
-				"chunk_id": chunk_id,
+				"reference": f"$cite{{{ref_id}}}",
+				"chunk_id": ref_id,
 				"why": _EVIDENCE_GROUNDING_REASON,
 				"message": (
 					"This response cites a chunk whose text has not been read from "
@@ -2595,12 +2919,12 @@ def _evidence_violation_details(
 				),
 			}
 		)
-	for image_id in missing_images:
+	for ref_id, _image_id in missing_images:
 		violations.append(
 			{
 				"type": "missing_embedded_image_view",
-				"reference": f"$image{{{image_id}}}",
-				"image_id": image_id,
+				"reference": f"$image{{{ref_id}}}",
+				"image_id": ref_id,
 				"why": _EVIDENCE_GROUNDING_REASON,
 				"message": (
 					"This response embeds an image that has not been viewed in this "
@@ -2614,7 +2938,7 @@ def _evidence_violation_details(
 				),
 			}
 		)
-		required_tool_calls.append({"type": "view_image_by_id", "image_id": image_id})
+		required_tool_calls.append({"type": "view_image_by_id", "image_id": ref_id})
 	return violations, required_tool_calls
 
 
@@ -2652,6 +2976,7 @@ def _parse_tool_error_payload(exc: Exception) -> dict[str, Any]:
 
 def _evidence_ids_from_messages(
 	messages: Sequence[dict[str, Any]],
+	reference_aliases: ReferenceAliaser | None = None,
 ) -> tuple[set[str], set[str], set[str]]:
 	# `chat.messages` now holds the raw Responses API output items (reasoning
 	# items + assistant message items + tool-result user messages), per
@@ -2689,6 +3014,7 @@ def _evidence_ids_from_messages(
 				read_chunk_ids,
 				rendered_page_chunk_ids,
 				viewed_image_ids,
+				reference_aliases,
 			)
 	return read_chunk_ids, rendered_page_chunk_ids, viewed_image_ids
 
@@ -2744,6 +3070,7 @@ def _collect_evidence_ids(
 	read_chunk_ids: set[str],
 	rendered_page_chunk_ids: set[str],
 	viewed_image_ids: set[str],
+	reference_aliases: ReferenceAliaser | None = None,
 ) -> None:
 	payload_type = payload.get("type")
 	image_replay_omitted = "persisted_image_replay" in payload
@@ -2751,28 +3078,36 @@ def _collect_evidence_ids(
 		results = payload.get("results")
 		if isinstance(results, list):
 			for result in results:
-				_add_read_chunk_id(result, read_chunk_ids)
+				_add_read_chunk_id(result, read_chunk_ids, reference_aliases)
 	elif payload_type == "rag_neighbor_result":
-		_add_read_chunk_id(payload.get("neighbor"), read_chunk_ids)
+		_add_read_chunk_id(
+			payload.get("neighbor"),
+			read_chunk_ids,
+			reference_aliases,
+		)
 	elif payload_type == "see_page_containing_chunk_result" and not image_replay_omitted:
 		chunk_id = payload.get("chunk_id")
 		if isinstance(chunk_id, str) and chunk_id.strip():
-			rendered_page_chunk_ids.add(chunk_id)
+			rendered_page_chunk_ids.add(_resolve_chunk_ref(chunk_id, reference_aliases))
 	elif payload_type == "view_image_by_id_result" and not image_replay_omitted:
 		image = payload.get("image")
 		if isinstance(image, Mapping):
 			image_id = image.get("image_id")
 			if isinstance(image_id, str) and image_id.strip():
-				viewed_image_ids.add(image_id)
+				viewed_image_ids.add(_resolve_image_ref(image_id, reference_aliases))
 
 
-def _add_read_chunk_id(candidate: Any, read_chunk_ids: set[str]) -> None:
+def _add_read_chunk_id(
+	candidate: Any,
+	read_chunk_ids: set[str],
+	reference_aliases: ReferenceAliaser | None = None,
+) -> None:
 	if not isinstance(candidate, Mapping):
 		return
 	chunk_id = candidate.get("chunk_id")
 	content = candidate.get("content")
 	if isinstance(chunk_id, str) and isinstance(content, str) and content.strip():
-		read_chunk_ids.add(chunk_id)
+		read_chunk_ids.add(_resolve_chunk_ref(chunk_id, reference_aliases))
 
 
 def _parse_json_maybe(value: Any) -> Any:
@@ -2994,27 +3329,61 @@ def _coerce_rag_query_dispatch_result(
 	return _RagQueryDispatchResult(results=list(value))
 
 
-def _retrieved_chunk_payload(result: RetrievedChunk, rank: int) -> dict[str, Any]:
+def _resolve_chunk_ref(ref: str, reference_aliases: ReferenceAliaser | None) -> str:
+	return (
+		reference_aliases.resolve_chunk_ref(ref)
+		if reference_aliases is not None
+		else ref
+	)
+
+
+def _resolve_image_ref(ref: str, reference_aliases: ReferenceAliaser | None) -> str:
+	return (
+		reference_aliases.resolve_image_ref(ref)
+		if reference_aliases is not None
+		else ref
+	)
+
+
+def _chunk_model_ref(chunk_id: str, reference_aliases: ReferenceAliaser | None) -> str:
+	return (
+		reference_aliases.chunk_ref(chunk_id)
+		if reference_aliases is not None
+		else chunk_id
+	)
+
+
+def _image_model_ref(image_id: str, reference_aliases: ReferenceAliaser | None) -> str:
+	return (
+		reference_aliases.image_ref(image_id)
+		if reference_aliases is not None
+		else image_id
+	)
+
+
+def _retrieved_chunk_payload(
+	result: RetrievedChunk,
+	rank: int,
+	reference_aliases: ReferenceAliaser | None = None,
+) -> dict[str, Any]:
 	chunk = result.chunk
 	document = result.document
-	return {
+	chunk_ref = _chunk_model_ref(chunk.dc_id, reference_aliases)
+	payload: dict[str, Any] = {
 		"rank": rank,
-		"chunk_id": chunk.dc_id,
-		"citation": f"$cite{{{chunk.dc_id}}}",
+		"chunk_id": chunk_ref,
+		"citation": f"$cite{{{chunk_ref}}}",
 		"content": chunk.content,
 		"score": result.score,
 		"matched_embedding_type": result.matched_embedding_type,
-		"matched_text": result.matched_text,
+		"matched_text": _matched_text_for_model(result),
 		"document": {
-			"doc_id": document.doc_id,
 			"name": document.name,
 			"filename": document.filename,
 		},
 		"page_start": chunk.page_start,
 		"page_end": chunk.page_end,
 		"chunk_idx": chunk.chunk_idx,
-		"above_chunk_id": chunk.above_dc_id,
-		"below_chunk_id": chunk.below_dc_id,
 		"has_above": chunk.above_dc_id is not None,
 		"has_below": chunk.below_dc_id is not None,
 		"available_tool_calls": [
@@ -3023,18 +3392,40 @@ def _retrieved_chunk_payload(result: RetrievedChunk, rank: int) -> dict[str, Any
 			"image_ids_from_page_by_chunk",
 		],
 	}
+	if payload["matched_text"] is None:
+		payload.pop("matched_text")
+	return payload
 
 
-def _neighbor_chunk_payload(chunk: RetrievedDocumentChunk) -> dict[str, Any]:
+def _matched_text_for_model(result: RetrievedChunk) -> str | None:
+	matched_text = result.matched_text
+	if result.matched_embedding_type == "direct":
+		return None
+	if not isinstance(matched_text, str) or not matched_text.strip():
+		return None
+	if matched_text == result.chunk.content:
+		return None
+	return _truncate_model_text(matched_text, MATCHED_TEXT_MODEL_MAX_CHARS)
+
+
+def _truncate_model_text(text: str, max_chars: int) -> str:
+	if len(text) <= max_chars:
+		return text
+	return f"{text[:max_chars].rstrip()}..."
+
+
+def _neighbor_chunk_payload(
+	chunk: RetrievedDocumentChunk,
+	reference_aliases: ReferenceAliaser | None = None,
+) -> dict[str, Any]:
+	chunk_ref = _chunk_model_ref(chunk.dc_id, reference_aliases)
 	payload: dict[str, Any] = {
-		"chunk_id": chunk.dc_id,
-		"citation": f"$cite{{{chunk.dc_id}}}",
+		"chunk_id": chunk_ref,
+		"citation": f"$cite{{{chunk_ref}}}",
 		"content": chunk.content,
 		"page_start": chunk.page_start,
 		"page_end": chunk.page_end,
 		"chunk_idx": chunk.chunk_idx,
-		"above_chunk_id": chunk.above_dc_id,
-		"below_chunk_id": chunk.below_dc_id,
 		"has_above": chunk.above_dc_id is not None,
 		"has_below": chunk.below_dc_id is not None,
 	}
@@ -3044,31 +3435,36 @@ def _neighbor_chunk_payload(chunk: RetrievedDocumentChunk) -> dict[str, Any]:
 		source = None
 	if source is not None:
 		payload["document"] = {
-			"doc_id": source.document_id,
 			"name": source.document_name,
 			"filename": source.filename,
 		}
 	return payload
 
 
-def _image_metadata_payload(image: PdfImageAsset) -> dict[str, Any]:
+def _image_metadata_payload(
+	image: PdfImageAsset,
+	reference_aliases: ReferenceAliaser | None = None,
+) -> dict[str, Any]:
+	image_ref = _image_model_ref(image.image_id, reference_aliases)
 	return {
-		"image_id": image.image_id,
-		"embed": f"$image{{{image.image_id}}}",
+		"image_id": image_ref,
+		"embed": f"$image{{{image_ref}}}",
 		"name": image.name,
 		"mime_type": image.mime_type,
 		"width": image.width,
 		"height": image.height,
 		"image_index": image.image_index,
-		"source": _image_source_payload(image),
+		"source": _image_source_payload(image, reference_aliases),
 	}
 
 
-def _image_source_payload(image: PdfImageAsset) -> dict[str, Any]:
+def _image_source_payload(
+	image: PdfImageAsset,
+	reference_aliases: ReferenceAliaser | None = None,
+) -> dict[str, Any]:
 	source = image.source
 	return {
-		"chunk_id": source.chunk_id,
-		"document_id": source.document_id,
+		"chunk_id": _chunk_model_ref(source.chunk_id, reference_aliases),
 		"document_name": source.document_name,
 		"filename": source.filename,
 		"page_number": source.page_number,

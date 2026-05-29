@@ -276,6 +276,10 @@ CREATE TABLE chat_rag_retrieval_observations (
 ## chat_rag_retrieval_chunks
 
 One row per returned chunk. RAG-derived fields are kept in plaintext.
+SimpleChat may send compact source references and trimmed helper text to the
+LLM for context efficiency, but retrieval observability is populated from an
+internal full-fidelity dispatch payload so `dc_id`, `doc_id`, and `matched_text`
+remain the exact internal values.
 
 ```sql
 CREATE TABLE chat_rag_retrieval_chunks (

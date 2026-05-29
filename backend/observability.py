@@ -1421,7 +1421,7 @@ def _retrieval_chunk_from_payload(
 		chunk_content=content,
 		score=_optional_float(item.get("score")),
 		matched_embedding_type=_optional_str(item.get("matched_embedding_type")),
-		matched_text=_optional_str(item.get("matched_text")),
+		matched_text=_optional_text(item.get("matched_text")),
 	)
 
 
@@ -1582,6 +1582,12 @@ def _score_stddev(scores: Sequence[float]) -> float | None:
 def _optional_str(value: Any) -> str | None:
 	if isinstance(value, str) and value.strip():
 		return value.strip()
+	return None
+
+
+def _optional_text(value: Any) -> str | None:
+	if isinstance(value, str) and value.strip():
+		return value
 	return None
 
 

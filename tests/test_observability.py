@@ -103,6 +103,8 @@ def test_turn_evaluation_supports_na_source_agreement_and_confidence_reason() ->
 
 
 def test_turn_observation_builder_resolves_compact_reference_aliases() -> None:
+	matched_text = " When should I call? \n"
+
 	def resolve_reference(reference_type: str, ref: str) -> str:
 		if reference_type == "chunk" and ref == "c1":
 			return CHUNK_ID
@@ -140,7 +142,7 @@ def test_turn_observation_builder_resolves_compact_reference_aliases() -> None:
 						"content": "Patients should call their care team.",
 						"score": 0.91,
 						"matched_embedding_type": "qa",
-						"matched_text": "When should I call?",
+						"matched_text": matched_text,
 						"document": {
 							"name": "Patient Guide",
 							"filename": "patient-guide.pdf",
@@ -195,6 +197,7 @@ def test_turn_observation_builder_resolves_compact_reference_aliases() -> None:
 
 	assert observation.tool_calls[0].retrieval is not None
 	assert observation.tool_calls[0].retrieval.chunks[0].dc_id == CHUNK_ID
+	assert observation.tool_calls[0].retrieval.chunks[0].matched_text == matched_text
 	assert observation.tool_calls[1].request_details["chunk_id"] == CHUNK_ID
 	assert observation.tool_calls[1].result_details["chunk_id"] == CHUNK_ID
 	assert observation.tool_calls[1].result_details["image_ids"] == [IMAGE_ID]

@@ -344,6 +344,18 @@ def test_enable_pgvector_adapter_registration_refreshes_pool_once(monkeypatch) -
 	assert closes == 1
 
 
+def test_postgres_identifier_shortens_long_constraint_names() -> None:
+	short_name = "simple_chats_reference_aliases_object_check"
+	long_name = "x" * 80 + "_reference_aliases_object_check"
+
+	shortened = rag_db._postgres_identifier(long_name)
+
+	assert rag_db._postgres_identifier(short_name) == short_name
+	assert len(shortened) <= 63
+	assert shortened != long_name
+	assert shortened == rag_db._postgres_identifier(long_name)
+
+
 def test_initialize_rag_schema_live_test_tables() -> None:
 	drop_rag_schema(TEST_TABLES)
 	try:

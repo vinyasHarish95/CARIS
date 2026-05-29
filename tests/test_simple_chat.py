@@ -757,6 +757,16 @@ def test_simple_chat_uses_compact_chunk_aliases_for_model_and_evidence(
 		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
 	)
 	chunk_id = "a" * 64
+	long_matched_text = "When should I call my care team? " * 40
+	base_chunk = _retrieved_chunk(chunk_id)
+	retrieved_chunk = RetrievedChunk(
+		chunk=base_chunk.chunk,
+		document=base_chunk.document,
+		score=base_chunk.score,
+		matched_embedding_type="qa",
+		matched_text=long_matched_text,
+	)
+	observations = []
 	seen_messages = []
 	responses = iter(
 		[
@@ -789,9 +799,10 @@ def test_simple_chat_uses_compact_chunk_aliases_for_model_and_evidence(
 
 	service = SimpleChatService(
 		dispatcher=SimpleChatToolDispatcher(
-			rag_query=lambda query, n_res: [_retrieved_chunk(chunk_id)]
+			rag_query=lambda query, n_res: [retrieved_chunk]
 		),
 		llm_responder=responder,
+		observation_writer=observations.append,
 	)
 
 	result = service.handle_user_message("alias-chat", "What about urgent symptoms?")
@@ -801,8 +812,16 @@ def test_simple_chat_uses_compact_chunk_aliases_for_model_and_evidence(
 	assert payload["results"][0]["chunk_id"] == "c1"
 	assert payload["results"][0]["citation"] == "$cite{c1}"
 	assert chunk_id not in seen_messages[1][-1]["content"]
+	assert payload["results"][0]["matched_text"].endswith("...")
+	assert payload["results"][0]["matched_text"] != long_matched_text
 	assert result.response == "Call your care team for urgent symptoms $cite{c1}."
 	assert chat.reference_aliases["chunks"]["c1"] == chunk_id
+	assert observations
+	retrieval = observations[0].tool_calls[0].retrieval
+	assert retrieval is not None
+	assert retrieval.chunks[0].dc_id == chunk_id
+	assert retrieval.chunks[0].doc_id == "b" * 64
+	assert retrieval.chunks[0].matched_text == long_matched_text
 
 
 def test_dispatcher_includes_rag_query_metrics_when_available() -> None:

@@ -76,8 +76,11 @@ persistent rows and foreign keys, but sends short per-chat references such as
 compact references in later tool calls, `$cite{c1}`, `$image{img1}`, and
 `citation_chunk_ids`; the backend resolves them to full internal IDs before
 database lookup, evidence validation, rendering, image loading, and
-observability writes. Old chats or model outputs that still contain full
-internal IDs remain valid.
+observability writes. Model-facing payloads may omit internal IDs and truncate
+retrieval-match helper text for context efficiency, but SimpleChat supplies
+observability with an internal full-fidelity tool payload that preserves full
+IDs, document IDs, neighbor IDs, and exact matched embedding text. Old chats or
+model outputs that still contain full internal IDs remain valid.
 
 ---
 

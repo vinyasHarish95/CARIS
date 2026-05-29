@@ -727,6 +727,7 @@ class SimpleChatTurnResult:
 class ToolDispatchResult:
 	terminal: bool
 	model_content: str | list[dict[str, str]] | None = None
+	observation_content: str | list[dict[str, str]] | None = None
 	visible_response: str | None = None
 
 
@@ -1597,34 +1598,41 @@ class SimpleChatToolDispatcher:
 			len(sliced_results),
 			top_score,
 		)
+		model_payload = {
+			"type": "rag_query_result",
+			"query": query,
+			"range_start": range_start,
+			"range_end": range_end,
+			"document_filter": {
+				"name": document_name,
+				"filename": document_filename,
+			},
+			"returned_count": len(sliced_results),
+			"range_exhausted": len(results) < range_end,
+			"candidate_embedding_count": query_result.candidate_embedding_count,
+			"unique_chunk_count": query_result.unique_chunk_count,
+			"embedding_duration_ms": query_result.embedding_duration_ms,
+			"db_duration_ms": query_result.db_duration_ms,
+			"results": [
+				_retrieved_chunk_payload(
+					result,
+					range_start + idx,
+					reference_aliases,
+				)
+				for idx, result in enumerate(sliced_results)
+			],
+		}
+		observation_payload = {
+			**model_payload,
+			"results": [
+				_observed_retrieved_chunk_payload(result, range_start + idx)
+				for idx, result in enumerate(sliced_results)
+			],
+		}
 		return ToolDispatchResult(
 			terminal=False,
-			model_content=_json_text(
-				{
-					"type": "rag_query_result",
-					"query": query,
-					"range_start": range_start,
-					"range_end": range_end,
-					"document_filter": {
-						"name": document_name,
-						"filename": document_filename,
-					},
-					"returned_count": len(sliced_results),
-					"range_exhausted": len(results) < range_end,
-					"candidate_embedding_count": query_result.candidate_embedding_count,
-					"unique_chunk_count": query_result.unique_chunk_count,
-					"embedding_duration_ms": query_result.embedding_duration_ms,
-					"db_duration_ms": query_result.db_duration_ms,
-					"results": [
-						_retrieved_chunk_payload(
-							result,
-							range_start + idx,
-							reference_aliases,
-						)
-						for idx, result in enumerate(sliced_results)
-					],
-				}
-			),
+			model_content=_json_text(model_payload),
+			observation_content=_json_text(observation_payload),
 		)
 
 	def _run_rag_query(
@@ -1660,20 +1668,27 @@ class SimpleChatToolDispatcher:
 		raw_direction = _required_str(request_data, "direction")
 		direction = _normalize_neighbor_direction(raw_direction)
 		neighbor = self.neighbor_lookup(chunk_id, direction)
+		model_payload = {
+			"type": "rag_neighbor_result",
+			"chunk_id": _chunk_model_ref(chunk_id, reference_aliases),
+			"direction": raw_direction,
+			"normalized_direction": direction,
+			"found": neighbor is not None,
+			"neighbor": _neighbor_chunk_payload(neighbor, reference_aliases)
+			if neighbor is not None
+			else None,
+		}
+		observation_payload = {
+			**model_payload,
+			"chunk_id": chunk_id,
+			"neighbor": _observed_neighbor_chunk_payload(neighbor)
+			if neighbor is not None
+			else None,
+		}
 		return ToolDispatchResult(
 			terminal=False,
-			model_content=_json_text(
-				{
-					"type": "rag_neighbor_result",
-					"chunk_id": _chunk_model_ref(chunk_id, reference_aliases),
-					"direction": raw_direction,
-					"normalized_direction": direction,
-					"found": neighbor is not None,
-					"neighbor": _neighbor_chunk_payload(neighbor, reference_aliases)
-					if neighbor is not None
-					else None,
-				}
-			),
+			model_content=_json_text(model_payload),
+			observation_content=_json_text(observation_payload),
 		)
 
 	def _dispatch_see_page(
@@ -1692,9 +1707,19 @@ class SimpleChatToolDispatcher:
 			"image": _image_metadata_payload(visual_asset.image, reference_aliases),
 			"note": "The rendered page image is attached to this backend tool result.",
 		}
+		observation_payload = {
+			**payload,
+			"chunk_id": chunk_id,
+			"page": _observed_image_source_payload(visual_asset.image),
+			"image": _observed_image_metadata_payload(visual_asset.image),
+		}
 		return ToolDispatchResult(
 			terminal=False,
 			model_content=_image_model_content(payload, visual_asset),
+			observation_content=_image_model_content(
+				observation_payload,
+				visual_asset,
+			),
 		)
 
 	def _dispatch_image_ids(
@@ -1705,23 +1730,29 @@ class SimpleChatToolDispatcher:
 		chunk_ref = _required_str(request_data, "chunk_id")
 		chunk_id = _resolve_chunk_ref(chunk_ref, reference_aliases)
 		images = self.page_image_extractor(chunk_id)
+		model_payload = {
+			"type": "image_ids_from_page_by_chunk_result",
+			"chunk_id": _chunk_model_ref(chunk_id, reference_aliases),
+			"image_count": len(images),
+			"image_ids": [
+				_image_model_ref(image.image_id, reference_aliases)
+				for image in images
+			],
+			"images": [
+				_image_metadata_payload(image, reference_aliases)
+				for image in images
+			],
+		}
+		observation_payload = {
+			**model_payload,
+			"chunk_id": chunk_id,
+			"image_ids": [image.image_id for image in images],
+			"images": [_observed_image_metadata_payload(image) for image in images],
+		}
 		return ToolDispatchResult(
 			terminal=False,
-			model_content=_json_text(
-				{
-					"type": "image_ids_from_page_by_chunk_result",
-					"chunk_id": _chunk_model_ref(chunk_id, reference_aliases),
-					"image_count": len(images),
-					"image_ids": [
-						_image_model_ref(image.image_id, reference_aliases)
-						for image in images
-					],
-					"images": [
-						_image_metadata_payload(image, reference_aliases)
-						for image in images
-					],
-				}
-			),
+			model_content=_json_text(model_payload),
+			observation_content=_json_text(observation_payload),
 		)
 
 	def _dispatch_view_image(
@@ -1739,9 +1770,18 @@ class SimpleChatToolDispatcher:
 			"source": _image_source_payload(visual_asset.image, reference_aliases),
 			"note": "The requested image is attached to this backend tool result.",
 		}
+		observation_payload = {
+			**payload,
+			"image": _observed_image_metadata_payload(visual_asset.image),
+			"source": _observed_image_source_payload(visual_asset.image),
+		}
 		return ToolDispatchResult(
 			terminal=False,
 			model_content=_image_model_content(payload, visual_asset),
+			observation_content=_image_model_content(
+				observation_payload,
+				visual_asset,
+			),
 		)
 
 	def _dispatch_response_to_user(
@@ -2014,7 +2054,11 @@ class SimpleChatService:
 							observation_builder.record_tool_call(
 								iteration=iteration,
 								request_data=record.request_data,
-								model_content=record.result.model_content,
+								model_content=(
+									record.result.observation_content
+									if record.result.observation_content is not None
+									else record.result.model_content
+								),
 								duration_ms=record.duration_ms,
 								batch_id=batch_id,
 							)
@@ -2052,7 +2096,11 @@ class SimpleChatService:
 					observation_builder.record_tool_call(
 						iteration=iteration,
 						request_data=tool_request,
-						model_content=dispatch_result.model_content,
+						model_content=(
+							dispatch_result.observation_content
+							if dispatch_result.observation_content is not None
+							else dispatch_result.model_content
+						),
 						duration_ms=dispatch_duration_ms,
 					)
 				if dispatch_result.terminal:
@@ -3397,6 +3445,40 @@ def _retrieved_chunk_payload(
 	return payload
 
 
+def _observed_retrieved_chunk_payload(
+	result: RetrievedChunk,
+	rank: int,
+) -> dict[str, Any]:
+	chunk = result.chunk
+	document = result.document
+	return {
+		"rank": rank,
+		"chunk_id": chunk.dc_id,
+		"citation": f"$cite{{{chunk.dc_id}}}",
+		"content": chunk.content,
+		"score": result.score,
+		"matched_embedding_type": result.matched_embedding_type,
+		"matched_text": result.matched_text,
+		"document": {
+			"doc_id": document.doc_id,
+			"name": document.name,
+			"filename": document.filename,
+		},
+		"page_start": chunk.page_start,
+		"page_end": chunk.page_end,
+		"chunk_idx": chunk.chunk_idx,
+		"above_chunk_id": chunk.above_dc_id,
+		"below_chunk_id": chunk.below_dc_id,
+		"has_above": chunk.above_dc_id is not None,
+		"has_below": chunk.below_dc_id is not None,
+		"available_tool_calls": [
+			"rag_neighbor",
+			"see_page_containing_chunk",
+			"image_ids_from_page_by_chunk",
+		],
+	}
+
+
 def _matched_text_for_model(result: RetrievedChunk) -> str | None:
 	matched_text = result.matched_text
 	if result.matched_embedding_type == "direct":
@@ -3441,6 +3523,32 @@ def _neighbor_chunk_payload(
 	return payload
 
 
+def _observed_neighbor_chunk_payload(chunk: RetrievedDocumentChunk) -> dict[str, Any]:
+	payload: dict[str, Any] = {
+		"chunk_id": chunk.dc_id,
+		"citation": f"$cite{{{chunk.dc_id}}}",
+		"content": chunk.content,
+		"page_start": chunk.page_start,
+		"page_end": chunk.page_end,
+		"chunk_idx": chunk.chunk_idx,
+		"above_chunk_id": chunk.above_dc_id,
+		"below_chunk_id": chunk.below_dc_id,
+		"has_above": chunk.above_dc_id is not None,
+		"has_below": chunk.below_dc_id is not None,
+	}
+	try:
+		source = load_chunk_page_source(chunk.dc_id)
+	except Exception:
+		source = None
+	if source is not None:
+		payload["document"] = {
+			"doc_id": source.document_id,
+			"name": source.document_name,
+			"filename": source.filename,
+		}
+	return payload
+
+
 def _image_metadata_payload(
 	image: PdfImageAsset,
 	reference_aliases: ReferenceAliaser | None = None,
@@ -3458,6 +3566,19 @@ def _image_metadata_payload(
 	}
 
 
+def _observed_image_metadata_payload(image: PdfImageAsset) -> dict[str, Any]:
+	return {
+		"image_id": image.image_id,
+		"embed": f"$image{{{image.image_id}}}",
+		"name": image.name,
+		"mime_type": image.mime_type,
+		"width": image.width,
+		"height": image.height,
+		"image_index": image.image_index,
+		"source": _observed_image_source_payload(image),
+	}
+
+
 def _image_source_payload(
 	image: PdfImageAsset,
 	reference_aliases: ReferenceAliaser | None = None,
@@ -3465,6 +3586,19 @@ def _image_source_payload(
 	source = image.source
 	return {
 		"chunk_id": _chunk_model_ref(source.chunk_id, reference_aliases),
+		"document_name": source.document_name,
+		"filename": source.filename,
+		"page_number": source.page_number,
+		"page_start": source.page_start,
+		"page_end": source.page_end,
+	}
+
+
+def _observed_image_source_payload(image: PdfImageAsset) -> dict[str, Any]:
+	source = image.source
+	return {
+		"chunk_id": source.chunk_id,
+		"document_id": source.document_id,
 		"document_name": source.document_name,
 		"filename": source.filename,
 		"page_number": source.page_number,

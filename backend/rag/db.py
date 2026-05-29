@@ -11,6 +11,7 @@ import atexit
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+import hashlib
 import logging
 import os
 import re
@@ -35,6 +36,7 @@ from constants import N_EMBD
 
 
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_POSTGRES_IDENTIFIER_MAX_CHARS = 63
 _POOL_LOCK = threading.Lock()
 _POOL: ConnectionPool | None = None
 _PGVECTOR_LOCK = threading.Lock()
@@ -324,6 +326,14 @@ def _refresh_rag_pool_after_connection_failure() -> None:
 
 def _serializable_retry_delay_seconds(attempt: int) -> float:
 	return _SERIALIZABLE_RETRY_BASE_DELAY_SECONDS * (2 ** max(attempt - 1, 0))
+
+
+def _postgres_identifier(value: str) -> str:
+	if len(value) <= _POSTGRES_IDENTIFIER_MAX_CHARS:
+		return value
+	digest = hashlib.sha3_256(value.encode("utf-8")).hexdigest()[:12]
+	prefix_chars = _POSTGRES_IDENTIFIER_MAX_CHARS - len(digest) - 1
+	return f"{value[:prefix_chars]}_{digest}"
 
 
 def initialize_rag_schema(tables: RagTableNames = DEFAULT_RAG_TABLES) -> None:
@@ -1236,7 +1246,7 @@ def _create_fast_track_users_table_sql(
 def _create_simple_chats_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
-	reference_aliases_constraint = (
+	reference_aliases_constraint = _postgres_identifier(
 		f"{tables.simple_chats}_reference_aliases_object_check"
 	)
 	return sql.SQL(
@@ -1267,7 +1277,9 @@ def _create_simple_chats_table_sql(
 def _migrate_simple_chats_table_sql(
 	tables: ObservabilityTableNames,
 ) -> tuple[sql.Composed, ...]:
-	constraint_name = f"{tables.simple_chats}_reference_aliases_object_check"
+	constraint_name = _postgres_identifier(
+		f"{tables.simple_chats}_reference_aliases_object_check"
+	)
 	return (
 		sql.SQL(
 			"""

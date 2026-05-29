@@ -1,6 +1,8 @@
 [project]
 name = "caris"
-version = "0.10.12"
+# IMPORTANT: Keep this exactly in sync with CARIS_VERSION in version.py.
+# Bump both values together for any release/substantive code-version change.
+version = "0.10.16"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"

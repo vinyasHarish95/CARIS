@@ -266,7 +266,7 @@ CREATE INDEX IF NOT EXISTS pdf_visual_assets_updated_at_idx
 CREATE INDEX IF NOT EXISTS rag_logs_created_at_idx ON rag_logs (created_at);
 ```
 
-Use cosine distance (`embedding <=> query_embedding`) for nearest-neighbor ordering. Store raw OpenAI embeddings unless we intentionally request a smaller dimension from the embedding API. If dimensions are manually changed after generation, normalize consistently before saving.
+Use cosine distance (`embedding <=> query_embedding`) for nearest-neighbor ordering; OpenAI [recommends](https://developers.openai.com/api/docs/guides/embeddings#which-distance-function-should-i-use) cosine similarity as the distance function. Store raw OpenAI embeddings unless we intentionally request a smaller dimension from the embedding API. If dimensions are manually changed after generation, normalize consistently before saving.
 
 ### Observability
 

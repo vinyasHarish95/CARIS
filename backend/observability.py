@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import statistics
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
 from psycopg import Connection, sql
 from psycopg.types.json import Jsonb
@@ -1535,7 +1535,7 @@ def _list_count(value: Any) -> int | None:
 	return len(value) if isinstance(value, list) else None
 
 
-def _is_hex_id(value: Any) -> bool:
+def _is_hex_id(value: Any) -> TypeGuard[str]:
 	return isinstance(value, str) and _HEX_ID_RE.fullmatch(value) is not None
 
 

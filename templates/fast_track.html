@@ -20,8 +20,6 @@
 			{% endif %}
 			<form id="fast-track-form" method="post" action="{{ url_for('fast_track') }}">
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-				<md-outlined-text-field id="first_name" name="first_name" label="First name" autocomplete="given-name" required autofocus></md-outlined-text-field>
-				<md-outlined-text-field id="last_name" name="last_name" label="Last name" autocomplete="family-name" required></md-outlined-text-field>
 				<md-filled-button type="submit" trailing-icon>
 					<md-icon slot="icon">arrow_forward</md-icon>
 					Continue
@@ -29,25 +27,5 @@
 			</form>
 		</main>
 	</div>
-	<script>
-		const fastTrackForm = document.getElementById("fast-track-form");
-
-		function eventCameFromNameField(event) {
-			return event.composedPath().some((target) => (
-				target?.tagName?.toLowerCase() === "md-outlined-text-field"
-			));
-		}
-
-		fastTrackForm?.addEventListener("keydown", (event) => {
-			if (event.key !== "Enter" || event.isComposing) {
-				return;
-			}
-			if (!eventCameFromNameField(event)) {
-				return;
-			}
-			event.preventDefault();
-			fastTrackForm.requestSubmit();
-		}, true);
-	</script>
 </body>
 </html>

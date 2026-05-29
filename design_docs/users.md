@@ -102,6 +102,11 @@ enabled because the demo and patient-access flows prioritize a QR-code-friendly
 entry point with minimal friction. Set the environment variable to `false` to
 hide the page and route.
 
+The page asks only for a single "Continue" action. It does not collect first or
+last name and does not create a `user_profiles` row; the account is identified
+by its generated username until profile collection is intentionally added to a
+separate flow.
+
 ---
 
 ## Session Lifetime

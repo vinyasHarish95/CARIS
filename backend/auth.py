@@ -124,13 +124,9 @@ def create_user(
 
 
 def create_fast_track_user(
-	first_name: str,
-	last_name: str,
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 ) -> User:
 	tables.validate()
-	clean_first_name = _validate_profile_name(first_name, "First name")
-	clean_last_name = _validate_profile_name(last_name, "Last name")
 
 	for _ in range(_FAST_TRACK_USERNAME_ATTEMPTS):
 		username = _generate_fast_track_username()
@@ -155,15 +151,6 @@ def create_fast_track_user(
 			).fetchone()
 			if row is None:
 				return False
-			conn.execute(
-				sql.SQL(
-					"""
-					INSERT INTO {} (user_id, first_name, last_name)
-					VALUES (%s, %s, %s)
-					"""
-				).format(sql.Identifier(tables.user_profiles)),
-				(user_id, clean_first_name, clean_last_name),
-			)
 			conn.execute(
 				sql.SQL("INSERT INTO {} (user_id) VALUES (%s)").format(
 					sql.Identifier(tables.fast_track_users)
@@ -547,9 +534,8 @@ def register_auth_routes(
 		if request.method == "GET" and current_user() is not None:
 			return redirect(url_for("home"), code=303)
 		if request.method == "POST":
-			first_name, last_name = _request_profile_names()
 			try:
-				user = create_fast_track_user(first_name, last_name, tables)
+				user = create_fast_track_user(tables)
 			except AuthError as exc:
 				error = str(exc)
 			else:
@@ -812,20 +798,6 @@ def _request_confirm_password() -> str:
 	return confirm_password if isinstance(confirm_password, str) else ""
 
 
-def _request_profile_names() -> tuple[str, str]:
-	if request.is_json:
-		data = request.get_json(silent=True) or {}
-		first_name = data.get("first_name", "")
-		last_name = data.get("last_name", "")
-	else:
-		first_name = request.form.get("first_name", "")
-		last_name = request.form.get("last_name", "")
-	return (
-		first_name if isinstance(first_name, str) else "",
-		last_name if isinstance(last_name, str) else "",
-	)
-
-
 def _request_agreement() -> bool:
 	if request.is_json:
 		data = request.get_json(silent=True) or {}
@@ -938,17 +910,6 @@ def _validate_password(password: str, username: str) -> None:
 		raise AuthInputError("Password must not be all whitespace.")
 	if username.casefold() in password.casefold():
 		raise AuthInputError("Password must not contain the username.")
-
-
-def _validate_profile_name(value: str, field_name: str) -> str:
-	if not isinstance(value, str):
-		raise AuthInputError(f"{field_name} must be a string.")
-	clean_value = " ".join(value.strip().split())
-	if not clean_value:
-		raise AuthInputError(f"{field_name} is required.")
-	if len(clean_value) > 100:
-		raise AuthInputError(f"{field_name} must be 100 characters or fewer.")
-	return clean_value
 
 
 def _generate_fast_track_username() -> str:

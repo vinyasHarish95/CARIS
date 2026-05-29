@@ -137,24 +137,18 @@ def test_create_and_authenticate_user_live_tables() -> None:
 		drop_rag_schema(TEST_TABLES)
 
 
-def test_fast_track_user_profile_and_set_password_live_tables() -> None:
+def test_fast_track_user_and_set_password_live_tables() -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)
 	try:
 		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
 
-		user = create_fast_track_user(
-			"  Ada  ",
-			" Lovelace ",
-			TEST_OBSERVABILITY_TABLES,
-		)
+		user = create_fast_track_user(TEST_OBSERVABILITY_TABLES)
 		profile = get_user_profile(user.user_id, TEST_OBSERVABILITY_TABLES)
 
 		assert len(user.username) == 12
 		assert user.username == user.username.lower()
-		assert profile is not None
-		assert profile.first_name == "Ada"
-		assert profile.last_name == "Lovelace"
+		assert profile is None
 		assert fast_track_password_needs_set(user.user_id, TEST_OBSERVABILITY_TABLES)
 
 		set_fast_track_user_password(
@@ -469,8 +463,6 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 			fast_track_response = client.post(
 				"/fast-track",
 				data={
-					"first_name": "Ada",
-					"last_name": "Lovelace",
 					"csrf_token": csrf_token,
 				},
 			)
@@ -504,22 +496,26 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 						SELECT
 							u.user_id,
 							u.username,
-							p.first_name,
-							p.last_name,
 							f.password_set_at IS NOT NULL
 						FROM {} u
-						JOIN {} p ON p.user_id = u.user_id
 						JOIN {} f ON f.user_id = u.user_id
 						"""
 					).format(
 						sql.Identifier(TEST_OBSERVABILITY_TABLES.users),
-						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_profiles),
 						sql.Identifier(TEST_OBSERVABILITY_TABLES.fast_track_users),
+					)
+				).fetchone()
+				profile_count = conn.execute(
+					sql.SQL("SELECT count(*) FROM {}").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_profiles)
 					)
 				).fetchone()
 
 		assert fast_track_page.status_code == 200
 		assert b"Fast track" in fast_track_page.data
+		assert b'name="first_name"' not in fast_track_page.data
+		assert b'name="last_name"' not in fast_track_page.data
+		assert b"Continue" in fast_track_page.data
 		assert fast_track_response.status_code == 303
 		assert fast_track_response.headers["Location"].startswith("/agree?next=")
 		assert agree_page.status_code == 200
@@ -536,7 +532,8 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 		assert b"Change password" in changed_account_page.data
 		assert b"Current password" in changed_account_page.data
 		assert row is not None
-		assert row[2:] == ("Ada", "Lovelace", True)
+		assert row[2:] == (True,)
+		assert profile_count == (0,)
 		assert authenticate_user(
 			row[1],
 			"correct horse battery staple",
@@ -555,6 +552,29 @@ def test_fast_track_route_can_be_disabled() -> None:
 		index_response = client.get("/")
 
 	assert response.status_code == 404
+	assert b"Fast track" not in index_response.data
+
+
+def test_fast_track_page_only_requires_continue() -> None:
+	app = create_app(auth_enabled=True, fast_track_enabled=True)
+
+	with app.test_client() as client:
+		response = client.get("/fast-track")
+
+	assert response.status_code == 200
+	assert b"Fast track" in response.data
+	assert b'name="first_name"' not in response.data
+	assert b'name="last_name"' not in response.data
+	assert b"Continue" in response.data
+
+
+def test_fast_track_link_is_not_shown_in_navbar_when_enabled() -> None:
+	app = create_app(auth_enabled=True, fast_track_enabled=True)
+
+	with app.test_client() as client:
+		index_response = client.get("/")
+
+	assert index_response.status_code == 200
 	assert b"Fast track" not in index_response.data
 
 

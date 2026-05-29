@@ -23,12 +23,6 @@
 				</md-outlined-button>
 			</form>
 		{% else %}
-			{% if fast_track_enabled %}
-				<md-filled-button href="{{ url_for('fast_track') }}">
-					<md-icon slot="icon">rocket_launch</md-icon>
-					Fast track
-				</md-filled-button>
-			{% endif %}
 			<md-outlined-button href="{{ url_for('login') }}">
 				<md-icon slot="icon">login</md-icon>
 				Login

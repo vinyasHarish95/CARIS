@@ -66,5 +66,5 @@ def test_env_import_requires_every_env_example_variable(monkeypatch, env_test_di
 	monkeypatch.setenv("PRESENT_ENV", "set")
 	monkeypatch.delenv("MISSING_ENV", raising=False)
 
-	with pytest.raises(AssertionError, match="MISSING_ENV must be set"):
+	with pytest.raises(RuntimeError, match="MISSING_ENV must be set"):
 		_import_fresh_env_module()

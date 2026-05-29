@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 
 import pytest
-from psycopg import sql
+from psycopg import OperationalError, sql
 from psycopg.errors import SerializationFailure
 
 import backend.rag.db as rag_db
@@ -87,6 +87,163 @@ def test_run_rag_transaction_retries_serialization_failure(monkeypatch) -> None:
 
 	assert run_rag_transaction(work, attempts=2) == "ok"
 	assert attempted == 2
+
+
+def test_run_rag_transaction_retries_connection_failure_on_transaction_enter(
+	monkeypatch,
+) -> None:
+	transaction_enters = 0
+	work_calls = 0
+	pool_refreshes = 0
+
+	@contextmanager
+	def fake_transaction():
+		nonlocal transaction_enters
+		transaction_enters += 1
+		if transaction_enters == 1:
+			raise OperationalError(
+				"consuming input failed: SSL connection has been closed unexpectedly"
+			)
+		yield
+
+	class FakeConnection:
+		def transaction(self):
+			return fake_transaction()
+
+	@contextmanager
+	def fake_connect_rag():
+		yield FakeConnection()
+
+	def refresh_pool():
+		nonlocal pool_refreshes
+		pool_refreshes += 1
+
+	def work(_conn):
+		nonlocal work_calls
+		work_calls += 1
+		return "ok"
+
+	monkeypatch.setattr(rag_db, "connect_rag", fake_connect_rag)
+	monkeypatch.setattr(
+		rag_db,
+		"_refresh_rag_pool_after_connection_failure",
+		refresh_pool,
+	)
+	monkeypatch.setattr(rag_db.time, "sleep", lambda _seconds: None)
+
+	assert run_rag_transaction(work, attempts=2) == "ok"
+	assert transaction_enters == 2
+	assert work_calls == 1
+	assert pool_refreshes == 1
+
+
+def test_run_rag_transaction_raises_after_connection_retries_exhausted(
+	monkeypatch,
+) -> None:
+	transaction_enters = 0
+	work_calls = 0
+	pool_refreshes = 0
+	sleep_delays = []
+
+	@contextmanager
+	def fake_transaction():
+		nonlocal transaction_enters
+		transaction_enters += 1
+		raise OperationalError("database unavailable")
+		yield
+
+	class FakeConnection:
+		def transaction(self):
+			return fake_transaction()
+
+	@contextmanager
+	def fake_connect_rag():
+		yield FakeConnection()
+
+	def refresh_pool():
+		nonlocal pool_refreshes
+		pool_refreshes += 1
+
+	def work(_conn):
+		nonlocal work_calls
+		work_calls += 1
+
+	monkeypatch.setattr(rag_db, "connect_rag", fake_connect_rag)
+	monkeypatch.setattr(
+		rag_db,
+		"_refresh_rag_pool_after_connection_failure",
+		refresh_pool,
+	)
+	monkeypatch.setattr(rag_db.time, "sleep", sleep_delays.append)
+
+	with pytest.raises(OperationalError, match="database unavailable"):
+		run_rag_transaction(work, attempts=2)
+	assert transaction_enters == 2
+	assert work_calls == 0
+	assert pool_refreshes == 2
+	assert sleep_delays == [rag_db._serializable_retry_delay_seconds(1)]
+
+
+def test_run_rag_transaction_does_not_retry_ambiguous_commit_failure(
+	monkeypatch,
+) -> None:
+	work_calls = 0
+	pool_refreshes = 0
+
+	@contextmanager
+	def fake_transaction():
+		yield
+		raise OperationalError("SSL connection closed while committing")
+
+	class FakeConnection:
+		def transaction(self):
+			return fake_transaction()
+
+	@contextmanager
+	def fake_connect_rag():
+		yield FakeConnection()
+
+	def refresh_pool():
+		nonlocal pool_refreshes
+		pool_refreshes += 1
+
+	def work(_conn):
+		nonlocal work_calls
+		work_calls += 1
+		return "maybe committed"
+
+	monkeypatch.setattr(rag_db, "connect_rag", fake_connect_rag)
+	monkeypatch.setattr(
+		rag_db,
+		"_refresh_rag_pool_after_connection_failure",
+		refresh_pool,
+	)
+	monkeypatch.setattr(rag_db.time, "sleep", lambda _seconds: None)
+
+	with pytest.raises(OperationalError, match="committing"):
+		run_rag_transaction(work, attempts=2)
+	assert work_calls == 1
+	assert pool_refreshes == 1
+
+
+def test_create_rag_connection_pool_checks_connection_quality(monkeypatch) -> None:
+	created_kwargs = {}
+
+	class FakeConnectionPool:
+		check_connection = staticmethod(lambda _conn: None)
+
+		def __init__(self, conninfo, **kwargs):
+			created_kwargs["conninfo"] = conninfo
+			created_kwargs.update(kwargs)
+
+	monkeypatch.setattr(rag_db, "ConnectionPool", FakeConnectionPool)
+	monkeypatch.setattr(rag_db, "get_postgres_url", lambda: "postgresql://example")
+
+	pool = create_rag_connection_pool()
+
+	assert isinstance(pool, FakeConnectionPool)
+	assert created_kwargs["conninfo"] == "postgresql://example"
+	assert created_kwargs["check"] is FakeConnectionPool.check_connection
 
 
 def test_initialize_rag_schema_live_test_tables() -> None:

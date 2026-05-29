@@ -637,8 +637,17 @@ def register_auth_routes(
 	@app.post("/admin/escalations/<escalation_id>")
 	@admin_required
 	def admin_escalation_review(escalation_id: str):
-		review_status = request.form.get("review_status", "")
-		review_notes = request.form.get("review_notes")
+		if request.is_json:
+			payload = request.get_json(silent=True) or {}
+			review_status = (
+				payload.get("review_status", "") if isinstance(payload, dict) else ""
+			)
+			review_notes = (
+				payload.get("review_notes") if isinstance(payload, dict) else None
+			)
+		else:
+			review_status = request.form.get("review_status", "")
+			review_notes = request.form.get("review_notes")
 		try:
 			update_escalation_review(
 				escalation_id,

@@ -19,7 +19,7 @@ import time
 from typing import TypeVar
 
 from pgvector import Vector
-from psycopg import Connection, IsolationLevel, sql
+from psycopg import Connection, IsolationLevel, OperationalError, sql
 from psycopg.errors import DeadlockDetected, SerializationFailure
 from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
@@ -150,6 +150,7 @@ def create_rag_connection_pool() -> ConnectionPool:
 		min_size=_POOL_MIN_SIZE,
 		max_size=_POOL_MAX_SIZE,
 		configure=configure_rag_connection,
+		check=ConnectionPool.check_connection,
 		open=True,
 	)
 
@@ -194,29 +195,76 @@ def run_rag_transaction(
 	if attempts < 1:
 		raise ValueError("attempts must be at least 1")
 	for attempt in range(1, attempts + 1):
+		work_completed = False
 		try:
 			with connect_rag() as conn:
 				with conn.transaction():
-					return work(conn)
+					result = work(conn)
+					work_completed = True
+				return result
 		except (SerializationFailure, DeadlockDetected) as exc:
-			if attempt >= attempts:
-				logger.exception(
-					"RAG transaction failed after retries: attempt=%s attempts=%s",
-					attempt,
-					attempts,
-				)
-				raise
-			delay_seconds = _serializable_retry_delay_seconds(attempt)
-			logger.warning(
-				"Retrying RAG transaction after transient concurrency failure: "
-				"attempt=%s attempts=%s delay_seconds=%.3f error=%s",
+			_retry_or_raise_transaction_error(
+				exc,
 				attempt,
 				attempts,
-				delay_seconds,
-				type(exc).__name__,
+				"transient concurrency failure",
 			)
-			time.sleep(delay_seconds)
+		except OperationalError as exc:
+			_refresh_rag_pool_after_connection_failure()
+			if work_completed:
+				logger.exception(
+					"RAG transaction connection failure after work completed; "
+					"commit status is unknown, so the transaction will not be retried"
+				)
+				raise
+			_retry_or_raise_transaction_error(
+				exc,
+				attempt,
+				attempts,
+				"database connection failure",
+			)
 	raise AssertionError("unreachable RAG transaction retry state")
+
+
+def _retry_or_raise_transaction_error(
+	exc: Exception,
+	attempt: int,
+	attempts: int,
+	failure_kind: str,
+) -> None:
+	if attempt >= attempts:
+		logger.exception(
+			"RAG transaction failed after retries: kind=%s attempt=%s attempts=%s",
+			failure_kind,
+			attempt,
+			attempts,
+		)
+		raise
+	delay_seconds = _serializable_retry_delay_seconds(attempt)
+	logger.warning(
+		"Retrying RAG transaction after %s: "
+		"attempt=%s attempts=%s delay_seconds=%.3f error=%s",
+		failure_kind,
+		attempt,
+		attempts,
+		delay_seconds,
+		type(exc).__name__,
+	)
+	time.sleep(delay_seconds)
+
+
+def _refresh_rag_pool_after_connection_failure() -> None:
+	with _POOL_LOCK:
+		pool = _POOL
+	if pool is None:
+		return
+	try:
+		pool.check()
+	except Exception:
+		logger.warning(
+			"Failed to check RAG connection pool after connection failure",
+			exc_info=True,
+		)
 
 
 def _serializable_retry_delay_seconds(attempt: int) -> float:

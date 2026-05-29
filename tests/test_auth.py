@@ -318,6 +318,22 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 				},
 			)
 			read_admin_response = client.get("/admin")
+			mark_unread_json_response = client.post(
+				f"/admin/escalations/{escalation_id}",
+				json={"review_status": "new"},
+				headers={"X-CSRF-Token": _extract_csrf_token(read_admin_response.data)},
+			)
+			unread_admin_response = client.get("/admin")
+			with connect_rag() as conn:
+				with conn.transaction():
+					review_status_after_json = conn.execute(
+						sql.SQL(
+							"SELECT review_status FROM {} WHERE escalation_id = %s"
+						).format(
+							sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_escalations)
+						),
+						(escalation_id,),
+					).fetchone()[0]
 
 		assert unauthenticated.status_code == 303
 		assert unauthenticated.headers["Location"].startswith("/login?next=")
@@ -395,6 +411,10 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert mark_read_response.headers["Location"] == "/admin"
 		assert b"Read escalations (1)" in read_admin_response.data
 		assert b"Mark as unread" in read_admin_response.data
+		assert mark_unread_json_response.status_code == 200
+		assert mark_unread_json_response.get_json() == {"status": "ok"}
+		assert review_status_after_json == "new"
+		assert b"Mark as read" in unread_admin_response.data
 		assert seen_user_ids == [user.user_id]
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)

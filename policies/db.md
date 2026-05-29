@@ -13,9 +13,16 @@ Always connect to Postgres with SERIALIZABLE isolation to prevent any ghost/racy
 Every production database operation must use `backend.rag.db.run_rag_transaction`
 or an equivalent wrapper that retries the entire transaction body on
 Postgres transient concurrency failures such as `serialization_failure` and
-`deadlock_detected`. Retrying only an individual SQL statement is incorrect
-because SERIALIZABLE retry safety depends on re-running all transaction decision
-logic.
+`deadlock_detected`, and transient connection failures reported by psycopg
+before the transaction body has completed. Do not auto-retry a connection
+failure after the transaction body completed, because commit status may be
+ambiguous. Retrying only an individual SQL statement is incorrect because
+SERIALIZABLE and connection-failure retry safety depend on re-running all
+transaction decision logic.
+
+Production connection pools must validate pooled connections before handing
+them to callers, for example with psycopg's `ConnectionPool.check_connection`,
+so stale/dead idle connections are discarded before use.
 
 # Rule 3: Long-running Work Musn't Be In a DB Transaction
 
@@ -42,12 +49,19 @@ run safely.
 
 - **PostgreSQL transaction isolation** (SERIALIZABLE semantics, SSI, expected
   `serialization_failure` errors): <https://www.postgresql.org/docs/current/transaction-iso.html>
+- **PostgreSQL serialization failure handling** (retry `serialization_failure`
+  and sometimes `deadlock_detected`; retry the complete transaction including
+  decision logic): <https://www.postgresql.org/docs/current/mvcc-serialization-failure-handling.html>
 - **PostgreSQL `SET TRANSACTION`** (isolation level syntax / scope):
   <https://www.postgresql.org/docs/current/sql-set-transaction.html>
 - **psycopg 3 connection pools** (the `psycopg_pool.ConnectionPool` we use in
   `backend/rag/db.py`, including `configure` callback, `min_size` / `max_size`,
-  and the "return connection to pool immediately after each discrete unit of
-  work" guidance): <https://www.psycopg.org/psycopg3/docs/advanced/pool.html>
+  background connection creation/replacement, connection quality checks, and
+  the "return connection to pool immediately after each discrete unit of work"
+  guidance): <https://www.psycopg.org/psycopg3/docs/advanced/pool.html>
+- **psycopg pool API reference** (`ConnectionPool` constructor `check`
+  callback, `check()`, `check_connection()`, `min_size` replacement behavior,
+  and `reconnect_timeout`): <https://www.psycopg.org/psycopg3/docs/api/pool.html#psycopg_pool.ConnectionPool>
 - **psycopg 3 transactions** (`with conn.transaction():` semantics and
   nesting): <https://www.psycopg.org/psycopg3/docs/basic/transactions.html>
 - **pgvector / pgvector-python** (PostgreSQL extension and `register_vector`

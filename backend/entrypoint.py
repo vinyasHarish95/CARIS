@@ -516,7 +516,47 @@ def _register_pillow_heif() -> None:
 		logger.warning("pillow_heif unavailable; HEIF/HEIC PDF images will not decode")
 
 
+# Operand for the assertion self-probe in `assertions_enabled`. It is always
+# False, but it is declared as a module-level `bool` instead of being inlined as
+# a literal `assert False` so static type checkers do not treat the
+# assertions-stripped fall-through as unreachable dead code.
+_ASSERT_PROBE_FALSE: bool = False
+
+
+def assertions_enabled() -> bool:
+	"""Empirically report whether `assert` statements execute in this interpreter.
+
+	Returns ``True`` under a normal interpreter and ``False`` when Python runs
+	with ``-O`` / ``-OO`` (or ``PYTHONOPTIMIZE``), which strips every ``assert``
+	from the compiled bytecode. The check probes the actual runtime behavior
+	rather than only reading ``__debug__`` / ``sys.flags.optimize`` so the guard
+	verifies the exact property CARIS relies on.
+	"""
+	try:
+		assert _ASSERT_PROBE_FALSE, "CARIS assertion self-probe"
+	except AssertionError:
+		return True
+	return False
+
+
+def ensure_assertions_enabled() -> None:
+	"""Fail fast if Python assertions are stripped (``-O`` / ``-OO``).
+
+	CARIS treats ``assert`` as a load-bearing runtime check in places (for example
+	type-narrowing guards), so silently running with assertions disabled could
+	mask real failures instead of surfacing them. Refuse to start in that mode.
+	"""
+	if not assertions_enabled():
+		raise EntrypointConfigError(
+			"CARIS refuses to start with Python assertions disabled. Detected an "
+			f"optimized interpreter (sys.flags.optimize={sys.flags.optimize}, "
+			f"__debug__={__debug__}); -O/-OO strip 'assert' statements. Re-run "
+			"without -O/-OO and unset PYTHONOPTIMIZE."
+		)
+
+
 def main() -> int:
+	ensure_assertions_enabled()
 	configure_logging()
 	_register_pillow_heif()
 	logger.info("Starting CARIS backend")

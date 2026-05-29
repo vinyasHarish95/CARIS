@@ -1,5 +1,7 @@
 import logging
 import string
+import subprocess
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -11,8 +13,10 @@ from backend.entrypoint import (
 	EntrypointConfigError,
 	RagIngestionResult,
 	ServerSettings,
+	assertions_enabled,
 	configure_logging,
 	create_app,
+	ensure_assertions_enabled,
 	load_or_create_secret_key,
 	load_server_settings,
 	main,
@@ -304,6 +308,53 @@ def test_main_runs_rag_sanity_check_before_waitress(monkeypatch) -> None:
 			},
 		),
 	]
+
+
+def test_assertions_enabled_true_under_normal_interpreter() -> None:
+	assert assertions_enabled() is True
+
+
+def test_ensure_assertions_enabled_is_noop_under_normal_interpreter() -> None:
+	# Normal pytest runs with assertions enabled, so the guard must not raise.
+	ensure_assertions_enabled()
+
+
+def test_main_fails_fast_when_assertions_disabled(monkeypatch) -> None:
+	events: list[str] = []
+	monkeypatch.setattr(entrypoint, "assertions_enabled", lambda: False)
+	monkeypatch.setattr(entrypoint, "configure_logging", lambda: events.append("logging"))
+	monkeypatch.setattr(entrypoint, "run_rag_setup", lambda: events.append("rag_setup"))
+
+	with pytest.raises(EntrypointConfigError):
+		main()
+
+	# The guard must fire before any startup work runs.
+	assert events == []
+
+
+def test_optimized_interpreter_strips_asserts_and_guard_rejects() -> None:
+	# Under `python -O`, `assert` statements are stripped from the bytecode, so
+	# the empirical probe must report disabled assertions and the guard must
+	# refuse to start. pytest itself always runs with assertions enabled, so the
+	# only way to exercise this path is a separate optimized subprocess.
+	script = (
+		"import backend.entrypoint as e\n"
+		"enabled = e.assertions_enabled()\n"
+		"try:\n"
+		"    e.ensure_assertions_enabled()\n"
+		"    rejected = False\n"
+		"except e.EntrypointConfigError:\n"
+		"    rejected = True\n"
+		"print(f'enabled={enabled} rejected={rejected}')\n"
+	)
+	result = subprocess.run(
+		[sys.executable, "-O", "-c", script],
+		capture_output=True,
+		text=True,
+		cwd=Path(__file__).resolve().parents[1],
+	)
+	assert result.returncode == 0, result.stderr
+	assert "enabled=False rejected=True" in result.stdout
 
 
 def _secret_key_test_path(name: str) -> Path:

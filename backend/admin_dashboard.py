@@ -765,29 +765,50 @@ def _load_activity_days(
 	rows = conn.execute(
 		sql.SQL(
 			"""
+			WITH turn_days AS (
+				SELECT
+					date_trunc('day', t.started_at)::date AS day,
+					count(*) AS turn_count,
+					avg(t.duration_ms) AS avg_duration_ms,
+					avg(e.confidence_score) AS avg_confidence_score,
+					avg(e.source_agreement_score) AS avg_source_agreement_score,
+					sum(
+						(NULLIF(t.details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
+					) AS total_estimated_cost_usd,
+					coalesce(sum(
+						(NULLIF(t.details #>> '{{llm_usage,total,total_tokens}}', ''))::numeric
+					), 0) AS total_tokens
+				FROM {} t
+				LEFT JOIN {} e ON e.turn_id = t.turn_id
+				WHERE t.started_at >= now() - interval '30 days'
+				GROUP BY day
+			),
+			escalation_days AS (
+				SELECT
+					date_trunc('day', t.started_at)::date AS day,
+					count(es.escalation_id) AS escalation_count
+				FROM {} t
+				JOIN {} es ON es.turn_id = t.turn_id
+				WHERE t.started_at >= now() - interval '30 days'
+				GROUP BY day
+			)
 			SELECT
-				date_trunc('day', t.started_at)::date AS day,
-				count(*) AS turn_count,
-				count(es.escalation_id) AS escalation_count,
-				avg(t.duration_ms) AS avg_duration_ms,
-				avg(e.confidence_score) AS avg_confidence_score,
-				avg(e.source_agreement_score) AS avg_source_agreement_score,
-				sum(
-					(NULLIF(t.details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
-				) AS total_estimated_cost_usd,
-				coalesce(sum(
-					(NULLIF(t.details #>> '{{llm_usage,total,total_tokens}}', ''))::numeric
-				), 0) AS total_tokens
-			FROM {} t
-			LEFT JOIN {} e ON e.turn_id = t.turn_id
-			LEFT JOIN {} es ON es.turn_id = t.turn_id
-			WHERE t.started_at >= now() - interval '30 days'
-			GROUP BY day
-			ORDER BY day
+				td.day,
+				td.turn_count,
+				coalesce(ed.escalation_count, 0) AS escalation_count,
+				td.avg_duration_ms,
+				td.avg_confidence_score,
+				td.avg_source_agreement_score,
+				td.total_estimated_cost_usd,
+				td.total_tokens
+			FROM turn_days td
+			LEFT JOIN escalation_days ed ON ed.day = td.day
+			ORDER BY td.day
 			"""
 		).format(
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.chat_turn_evaluations),
+			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.chat_turn_escalations),
 		)
 	).fetchall()

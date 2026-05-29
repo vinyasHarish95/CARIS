@@ -28,3 +28,9 @@ OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS: dict[str, dict[str, float]] = {
 		"output": 4.50,
 	},
 }
+
+OPENAI_SERVICE_TIER_COST_MULTIPLIERS: dict[str, float] = {
+	"default": 1.0,
+	"auto": 1.0,
+	"priority": 2.0,
+}

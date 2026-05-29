@@ -6,12 +6,14 @@ from dataclasses import dataclass
 import logging
 from pathlib import Path
 import re
+import threading
 
 from pdfminer.high_level import extract_pages
 from pdfminer.layout import LAParams, LTTextContainer
 
 
 logger = logging.getLogger(__name__)
+_PDFMINER_LOCK = threading.Lock()
 
 
 class PdfExtractionError(Exception):
@@ -75,17 +77,18 @@ def extract_pdf_text(source_path: str | Path) -> PdfText:
 
 	logger.info("Extracting RAG PDF text: %s", path)
 	pages: list[PdfPageText] = []
-	for page_idx, page_layout in enumerate(
-		extract_pages(str(path), laparams=LAParams(all_texts=True))
-	):
-		text_parts = [
-			element.get_text()
-			for element in _iter_text_containers(page_layout)
-		]
-		raw_text = "\n".join(part.strip() for part in text_parts if part.strip())
-		text = normalize_extracted_text(raw_text)
-		if text:
-			pages.append(PdfPageText(page_number=page_idx + 1, text=text))
+	with _PDFMINER_LOCK:
+		for page_idx, page_layout in enumerate(
+			extract_pages(str(path), laparams=LAParams(all_texts=True))
+		):
+			text_parts = [
+				element.get_text()
+				for element in _iter_text_containers(page_layout)
+			]
+			raw_text = "\n".join(part.strip() for part in text_parts if part.strip())
+			text = normalize_extracted_text(raw_text)
+			if text:
+				pages.append(PdfPageText(page_number=page_idx + 1, text=text))
 
 	if not pages:
 		logger.warning("RAG PDF has no usable extracted text: %s", path)

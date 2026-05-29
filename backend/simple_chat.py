@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import logging
-from queue import Queue
+import os
 import re
 import secrets
 import threading
@@ -70,6 +71,14 @@ from backend.rag import (
 	user_input_log_details,
 )
 from backend.rag.pdf_assets import PdfImageAsset, PdfRenderedPage, PdfVisualAsset
+from config import (
+	SIMPLE_CHAT_JOB_WORKERS_DEFAULT,
+	SIMPLE_CHAT_JOB_WORKERS_ENV,
+	SIMPLE_CHAT_MAX_QUEUED_JOBS_DEFAULT,
+	SIMPLE_CHAT_MAX_QUEUED_JOBS_ENV,
+	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_DEFAULT,
+	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_ENV,
+)
 from constants import MAX_RAG_RESULTS
 from version import CARIS_VERSION
 
@@ -757,6 +766,10 @@ class SimpleChatJob:
 	status_message: str = "Queued."
 	error: str | None = None
 	messages: list[dict[str, str]] = field(default_factory=list)
+	created_at: float = field(default_factory=time.time)
+	started_at: float | None = None
+	completed_at: float | None = None
+	last_progress_at: float = field(default_factory=time.time)
 
 
 class SimpleChatStore:
@@ -783,6 +796,20 @@ class SimpleChatStore:
 				raise SimpleChatInputError("chat not found")
 			return chat
 
+	def get(self, chat_id: str, user_id: str | None = None) -> SimpleChat | None:
+		_validate_chat_id(chat_id)
+		with self._lock:
+			chat = self._chats.get(chat_id)
+			if chat is None:
+				return None
+			if (
+				chat.user_id is not None
+				and user_id is not None
+				and chat.user_id != user_id
+			):
+				raise SimpleChatInputError("chat not found")
+			return chat
+
 	def new_chat_id(self) -> str:
 		chat_id = secrets.token_hex(32)
 		with self._lock:
@@ -797,7 +824,7 @@ class SimpleChatStore:
 			chats = [
 				chat
 				for chat in self._chats.values()
-				if chat.user_id == user_id
+				if chat.user_id == user_id and chat.visible_messages
 			]
 		items: list[SimpleChatListItem] = []
 		for chat in chats:
@@ -936,6 +963,64 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			lock=self._lock_for(chat_id),
 		)
 
+	def get(self, chat_id: str, user_id: str | None = None) -> SimpleChat | None:
+		_validate_chat_id(chat_id)
+		clean_user_id = _clean_user_id(user_id)
+		def _load(conn):
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						chat_id,
+						user_id,
+						created_at,
+						updated_at,
+						model_messages,
+						reference_aliases
+					FROM {}
+					WHERE chat_id = %s
+					"""
+				).format(sql.Identifier(self.tables.simple_chats)),
+				(chat_id,),
+			).fetchone()
+			if row is None:
+				return None, []
+			if (
+				row[1] is not None
+				and clean_user_id is not None
+				and row[1] != clean_user_id
+			):
+				raise SimpleChatInputError("chat not found")
+			visible_rows = conn.execute(
+				sql.SQL(
+					"""
+					SELECT role, content
+					FROM {}
+					WHERE chat_id = %s
+					ORDER BY message_idx
+					"""
+				).format(sql.Identifier(self.tables.simple_chat_visible_messages)),
+				(chat_id,),
+			).fetchall()
+			return row, visible_rows
+
+		row, visible_rows = run_rag_transaction(_load)
+		if row is None:
+			return None
+		return SimpleChat(
+			chat_id=row[0],
+			user_id=row[1],
+			created_at=_datetime_to_epoch(row[2]),
+			updated_at=_datetime_to_epoch(row[3]),
+			messages=_json_message_list(row[4]),
+			reference_aliases=_normalize_reference_aliases(row[5]),
+			visible_messages=[
+				{"role": visible_row[0], "content": visible_row[1]}
+				for visible_row in visible_rows
+			],
+			lock=self._lock_for(chat_id),
+		)
+
 	def new_chat_id(self) -> str:
 		chat_id = secrets.token_hex(32)
 		self.get_or_create(chat_id)
@@ -1041,6 +1126,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 					LEFT JOIN {} vm ON vm.chat_id = sc.chat_id
 					WHERE {}
 					GROUP BY sc.chat_id, sc.created_at, sc.updated_at
+					HAVING count(vm.message_idx) > 0
 					ORDER BY sc.created_at DESC, sc.chat_id DESC
 					"""
 				).format(
@@ -1316,14 +1402,54 @@ def _snapshot_chat_for_save(chat: SimpleChat) -> SimpleChat:
 
 
 class SimpleChatJobQueue:
-	"""Single-worker background queue for long-running SimpleChat turns."""
+	"""Keyed background queue for long-running SimpleChat turns.
 
-	def __init__(self, service: "SimpleChatService") -> None:
+	Jobs for different chats can run in parallel, but jobs for the same chat are
+	processed one at a time in FIFO order so turn indexes and chat history remain
+	linear.
+	"""
+
+	_TERMINAL_STATUSES = {"finished", "failed"}
+
+	def __init__(
+		self,
+		service: "SimpleChatService",
+		worker_count: int | None = None,
+		max_queued_jobs: int | None = None,
+		terminal_job_retention_seconds: float | None = None,
+	) -> None:
 		self._service = service
-		self._lock = threading.Lock()
-		self._queue: Queue[str] = Queue()
+		if worker_count is None:
+			worker_count = _read_positive_int_env(
+				SIMPLE_CHAT_JOB_WORKERS_ENV,
+				SIMPLE_CHAT_JOB_WORKERS_DEFAULT,
+			)
+		if max_queued_jobs is None:
+			max_queued_jobs = _read_positive_int_env(
+				SIMPLE_CHAT_MAX_QUEUED_JOBS_ENV,
+				SIMPLE_CHAT_MAX_QUEUED_JOBS_DEFAULT,
+			)
+		if terminal_job_retention_seconds is None:
+			terminal_job_retention_seconds = _read_positive_float_env(
+				SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_ENV,
+				SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_DEFAULT,
+			)
+		if worker_count <= 0:
+			raise ValueError("worker_count must be positive")
+		if max_queued_jobs <= 0:
+			raise ValueError("max_queued_jobs must be positive")
+		if terminal_job_retention_seconds <= 0:
+			raise ValueError("terminal_job_retention_seconds must be positive")
+		self._worker_count = worker_count
+		self._max_queued_jobs = max_queued_jobs
+		self._terminal_job_retention_seconds = terminal_job_retention_seconds
+		self._condition = threading.Condition(threading.Lock())
 		self._jobs: dict[str, SimpleChatJob] = {}
-		self._worker: threading.Thread | None = None
+		self._pending_by_chat: dict[str, deque[str]] = {}
+		self._ready_chat_ids: deque[str] = deque()
+		self._active_chat_ids: set[str] = set()
+		self._queued_job_count = 0
+		self._workers: list[threading.Thread] = []
 
 	def enqueue(self, chat_id: str, message: str, user_id: str | None) -> SimpleChatJob:
 		if not isinstance(message, str) or not message.strip():
@@ -1335,60 +1461,122 @@ class SimpleChatJobQueue:
 			message=message.strip(),
 			user_id=user_id,
 		)
-		with self._lock:
+		with self._condition:
+			self._evict_terminal_jobs_locked()
+			if self._queued_job_count >= self._max_queued_jobs:
+				raise SimpleChatInputError(
+					"Too many chat turns are already queued. Please try again shortly."
+				)
 			self._jobs[job.job_id] = job
 			self._ensure_worker_locked()
-		self._queue.put(job.job_id)
-		return self.snapshot(job.job_id) or job
+			pending = self._pending_by_chat.setdefault(chat_id, deque())
+			was_empty = not pending
+			pending.append(job.job_id)
+			self._queued_job_count += 1
+			if was_empty and chat_id not in self._active_chat_ids:
+				self._ready_chat_ids.append(chat_id)
+			queued_snapshot = self._copy_job_locked(job)
+			self._condition.notify()
+		return queued_snapshot
 
 	def snapshot(self, job_id: str) -> SimpleChatJob | None:
-		with self._lock:
+		with self._condition:
+			self._evict_terminal_jobs_locked()
 			job = self._jobs.get(job_id)
 			if job is None:
 				return None
-			return SimpleChatJob(
-				job_id=job.job_id,
-				chat_id=job.chat_id,
-				message=job.message,
-				user_id=job.user_id,
-				status=job.status,
-				status_message=job.status_message,
-				error=job.error,
-				messages=list(job.messages),
-			)
+			return self._copy_job_locked(job)
+
+	def _copy_job_locked(self, job: SimpleChatJob) -> SimpleChatJob:
+		return SimpleChatJob(
+			job_id=job.job_id,
+			chat_id=job.chat_id,
+			message=job.message,
+			user_id=job.user_id,
+			status=job.status,
+			status_message=job.status_message,
+			error=job.error,
+			messages=list(job.messages),
+			created_at=job.created_at,
+			started_at=job.started_at,
+			completed_at=job.completed_at,
+			last_progress_at=job.last_progress_at,
+		)
 
 	def _set_job_progress(self, job_id: str, status_message: str) -> None:
-		with self._lock:
+		with self._condition:
 			job = self._jobs.get(job_id)
 			if job is not None:
 				job.status_message = status_message
+				job.last_progress_at = time.time()
 
 	def _ensure_worker_locked(self) -> None:
-		if self._worker is not None and self._worker.is_alive():
-			return
-		self._worker = threading.Thread(
-			target=self._run_worker,
-			name="simple-chat-worker",
-			daemon=True,
-		)
-		self._worker.start()
+		self._workers = [worker for worker in self._workers if worker.is_alive()]
+		while len(self._workers) < self._worker_count:
+			worker = threading.Thread(
+				target=self._run_worker,
+				name=f"simple-chat-worker-{len(self._workers) + 1}",
+				daemon=True,
+			)
+			worker.start()
+			self._workers.append(worker)
 
 	def _run_worker(self) -> None:
 		while True:
-			job_id = self._queue.get()
 			try:
-				self._run_job(job_id)
-			finally:
-				self._queue.task_done()
+				chat_id, job_id = self._take_next_job()
+				try:
+					self._run_job(job_id)
+				finally:
+					self._release_chat(chat_id)
+			except Exception:
+				logger.exception("SimpleChat worker loop failed unexpectedly")
+				time.sleep(0.1)
+
+	def _take_next_job(self) -> tuple[str, str]:
+		with self._condition:
+			while True:
+				self._evict_terminal_jobs_locked()
+				while not self._ready_chat_ids:
+					self._condition.wait(timeout=60.0)
+					self._evict_terminal_jobs_locked()
+				chat_id = self._ready_chat_ids.popleft()
+				if chat_id in self._active_chat_ids:
+					continue
+				pending = self._pending_by_chat.get(chat_id)
+				if not pending:
+					self._pending_by_chat.pop(chat_id, None)
+					continue
+				job_id = pending.popleft()
+				self._queued_job_count -= 1
+				if not pending:
+					self._pending_by_chat.pop(chat_id, None)
+				job = self._jobs.get(job_id)
+				if job is None:
+					if pending:
+						self._ready_chat_ids.append(chat_id)
+					continue
+				self._active_chat_ids.add(chat_id)
+				now = time.time()
+				job.status = "running"
+				job.status_message = "Starting chat turn..."
+				job.started_at = now
+				job.last_progress_at = now
+				job.messages = [{"role": "user", "content": job.message}]
+				return chat_id, job_id
+
+	def _release_chat(self, chat_id: str) -> None:
+		with self._condition:
+			self._active_chat_ids.discard(chat_id)
+			if self._pending_by_chat.get(chat_id):
+				self._ready_chat_ids.append(chat_id)
+				self._condition.notify()
+			self._evict_terminal_jobs_locked()
 
 	def _run_job(self, job_id: str) -> None:
-		with self._lock:
-			job = self._jobs.get(job_id)
-			if job is None:
-				return
-			job.status = "running"
-			job.status_message = "Starting chat turn..."
-			job.messages = [{"role": "user", "content": job.message}]
+		job = self.snapshot(job_id)
+		if job is None:
+			return
 		try:
 			self._service.handle_user_message(
 				job.chat_id,
@@ -1405,19 +1593,35 @@ class SimpleChatJobQueue:
 			)
 		except Exception as exc:
 			logger.exception("SimpleChat background job failed: job_id=%s", job_id)
-			with self._lock:
+			with self._condition:
 				job = self._jobs.get(job_id)
 				if job is not None:
 					job.status = "failed"
 					job.status_message = "Unable to complete the response."
 					job.error = str(exc)
+					job.completed_at = time.time()
+					job.last_progress_at = job.completed_at
 			return
-		with self._lock:
+		with self._condition:
 			job = self._jobs.get(job_id)
 			if job is not None:
 				job.status = "finished"
 				job.status_message = "Answer ready."
 				job.messages = messages
+				job.completed_at = time.time()
+				job.last_progress_at = job.completed_at
+
+	def _evict_terminal_jobs_locked(self) -> None:
+		now = time.time()
+		expired_job_ids = [
+			job_id
+			for job_id, job in self._jobs.items()
+			if job.status in self._TERMINAL_STATUSES
+			and job.completed_at is not None
+			and now - job.completed_at >= self._terminal_job_retention_seconds
+		]
+		for job_id in expired_job_ids:
+			del self._jobs[job_id]
 
 
 class SimpleChatToolDispatcher:
@@ -1832,12 +2036,21 @@ class SimpleChatService:
 	) -> SimpleChat:
 		return self.store.get_or_create(chat_id, user_id=user_id)
 
+	def get_chat(
+		self,
+		chat_id: str,
+		user_id: str | None = None,
+	) -> SimpleChat | None:
+		return self.store.get(chat_id, user_id=user_id)
+
 	def snapshot_visible_messages(
 		self,
 		chat_id: str,
 		user_id: str | None = None,
 	) -> list[dict[str, str]]:
-		chat = self.store.get_or_create(chat_id, user_id=user_id)
+		chat = self.store.get(chat_id, user_id=user_id)
+		if chat is None:
+			return []
 		with chat.lock:
 			return [dict(message) for message in chat.visible_messages]
 
@@ -2280,7 +2493,9 @@ class SimpleChatService:
 	) -> ReferenceAliaser | None:
 		if chat_id is None:
 			return None
-		chat = self.store.get_or_create(chat_id, user_id=user_id)
+		chat = self.store.get(chat_id, user_id=user_id)
+		if chat is None:
+			return None
 		with chat.lock:
 			return ReferenceAliaser(chat.reference_aliases)
 
@@ -2386,7 +2601,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 	def simple_chat(chat_id: str):
 		user_id = current_user_id()
 		try:
-			service.get_or_create_chat(chat_id, user_id=user_id)
+			_validate_chat_id(chat_id)
 		except SimpleChatInputError:
 			abort(404)
 
@@ -2394,6 +2609,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		if request.method == "POST":
 			message = _request_message()
 			try:
+				service.get_chat(chat_id, user_id=user_id)
 				job = job_queue.enqueue(chat_id, message, user_id=user_id)
 			except SimpleChatError as exc:
 				error = str(exc)
@@ -3677,6 +3893,32 @@ def _optional_str(data: Mapping[str, Any], key: str) -> str | None:
 def _validate_chat_id(chat_id: str) -> None:
 	if not isinstance(chat_id, str) or not _CHAT_ID_RE.fullmatch(chat_id):
 		raise SimpleChatInputError("chat_id must be 1-128 URL-safe characters")
+
+
+def _read_positive_int_env(env_var: str, default: int) -> int:
+	raw_value = os.environ.get(env_var)
+	if raw_value is None or not raw_value.strip():
+		return default
+	try:
+		value = int(raw_value)
+	except ValueError as exc:
+		raise SimpleChatInputError(f"{env_var} must be an integer") from exc
+	if value < 1:
+		raise SimpleChatInputError(f"{env_var} must be at least 1")
+	return value
+
+
+def _read_positive_float_env(env_var: str, default: float) -> float:
+	raw_value = os.environ.get(env_var)
+	if raw_value is None or not raw_value.strip():
+		return default
+	try:
+		value = float(raw_value)
+	except ValueError as exc:
+		raise SimpleChatInputError(f"{env_var} must be a number") from exc
+	if value <= 0:
+		raise SimpleChatInputError(f"{env_var} must be greater than 0")
+	return value
 
 
 def _json_text(data: Mapping[str, Any]) -> str:

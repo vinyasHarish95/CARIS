@@ -176,12 +176,14 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.total_tokens == 120
 	assert result.usage.output_token_details == {"reasoning_tokens": 5}
 	assert result.usage.estimated_cost_usd == pytest.approx(0.0005275)
+	assert result.usage.service_tier_cost_multiplier == 1.0
 	assert result.usage.as_details()["reasoning_effort"] == "low"
 	assert result.usage.as_details()["temperature_requested"] is None
 	assert result.usage.as_details()["temperature_actual"] == 1.0
 	assert result.usage.as_details()["top_p_actual"] == 0.98
 	assert result.usage.service_tier_requested == "default"
 	assert result.usage.service_tier_actual == "default"
+	assert result.usage.as_details()["service_tier_cost_multiplier"] == 1.0
 	assert result.usage.as_details()["service_tier_requested"] == "default"
 	assert result.usage.as_details()["service_tier_actual"] == "default"
 
@@ -361,6 +363,8 @@ def test_user_facing_tier_honors_service_tier_env(monkeypatch) -> None:
 	assert result.usage is not None
 	assert result.usage.service_tier_requested == "priority"
 	assert result.usage.service_tier_actual == "priority"
+	assert result.usage.service_tier_cost_multiplier == 2.0
+	assert result.usage.estimated_cost_usd == pytest.approx(0.000065)
 
 
 def test_invalid_service_tier_env_is_rejected(monkeypatch) -> None:

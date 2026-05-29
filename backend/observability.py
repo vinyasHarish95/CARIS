@@ -563,7 +563,10 @@ class TurnObservationBuilder:
 					claim_idx=len(claims),
 					claim=_text_storage(claim.strip()),
 					citation_chunk_ids=citation_chunk_ids,
-					details={"source_index": idx},
+					details={
+						"source_index": idx,
+						"citation_chunk_ids": citation_chunk_ids,
+					},
 				)
 			)
 		return claims
@@ -1099,8 +1102,14 @@ def _insert_claim_citations(
 			)
 	for claim in observation.claims:
 		linked_citation_ids: set[str] = set()
+		linked_chunk_ids: list[str] = []
+		unlinked_chunk_ids: list[str] = []
 		for chunk_id in claim.citation_chunk_ids:
-			for turn_citation_id in citation_ids_by_chunk.get(chunk_id, []):
+			turn_citation_ids = citation_ids_by_chunk.get(chunk_id, [])
+			target_chunk_ids = linked_chunk_ids if turn_citation_ids else unlinked_chunk_ids
+			if chunk_id not in target_chunk_ids:
+				target_chunk_ids.append(chunk_id)
+			for turn_citation_id in turn_citation_ids:
 				if turn_citation_id in linked_citation_ids:
 					continue
 				linked_citation_ids.add(turn_citation_id)
@@ -1116,6 +1125,26 @@ def _insert_claim_citations(
 					),
 					(claim.claim_id, turn_citation_id),
 				)
+		conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {}
+				SET details = details || %s
+				WHERE claim_id = %s
+				"""
+			).format(sql.Identifier(tables.chat_response_claims)),
+			(
+				Jsonb(
+					_json_safe(
+						{
+							"linked_citation_chunk_ids": linked_chunk_ids,
+							"unlinked_citation_chunk_ids": unlinked_chunk_ids,
+						}
+					)
+				),
+				claim.claim_id,
+			),
+		)
 
 
 def _insert_note(

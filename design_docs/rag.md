@@ -521,7 +521,7 @@ If a stored neighbor ID points to a chunk with a different `source_doc_id`, trea
 - **pdfminer.six** (text extraction layer used by `backend/rag/pdf_helper.py`):
   <https://pdfminersix.readthedocs.io/>
 - **pypdfium2** (page rendering and image extraction used by
-  `backend/rag/pdf_assets.py`):
+  `backend/rag/pdf_assets.py`, including the PDFium threading warning):
   <https://pypdfium2.readthedocs.io/>
 - **pypdf** (the in-PDF image-extraction primary path; PDFium is the
   fallback): <https://pypdf.readthedocs.io/>

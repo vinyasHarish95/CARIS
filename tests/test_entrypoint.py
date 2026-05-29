@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 import backend.entrypoint as entrypoint
-from config import MAX_REQUEST_BODY_BYTES, MAX_REQUEST_HEADER_BYTES, SESSION_REFRESH_DAYS
+from config import (
+	MAX_REQUEST_BODY_BYTES,
+	MAX_REQUEST_HEADER_BYTES,
+	SESSION_REFRESH_DAYS,
+	WAITRESS_THREADS_DEFAULT,
+	WAITRESS_THREADS_ENV,
+)
 from backend.entrypoint import (
 	EntrypointConfigError,
 	RagIngestionResult,
@@ -187,24 +193,26 @@ def test_create_app_reads_fast_track_enabled_env(monkeypatch) -> None:
 	assert app.config["CARIS_FAST_TRACK_ENABLED"] is False
 
 
-def test_load_server_settings_reads_host_port_env_but_uses_default_threads(monkeypatch) -> None:
+def test_load_server_settings_reads_host_port_and_threads_env(monkeypatch) -> None:
 	monkeypatch.setenv("CARIS_HOST", "0.0.0.0")
 	monkeypatch.setenv("CARIS_PORT", "8080")
+	monkeypatch.setenv(WAITRESS_THREADS_ENV, "96")
 
 	settings = load_server_settings()
 
 	assert settings.host == "0.0.0.0"
 	assert settings.port == 8080
-	assert settings.threads == 32
+	assert settings.threads == 96
 
 
-def test_load_server_settings_defaults_to_32_waitress_threads(monkeypatch) -> None:
+def test_load_server_settings_defaults_to_configured_waitress_threads(monkeypatch) -> None:
 	monkeypatch.delenv("CARIS_HOST", raising=False)
 	monkeypatch.delenv("CARIS_PORT", raising=False)
+	monkeypatch.delenv(WAITRESS_THREADS_ENV, raising=False)
 
 	settings = load_server_settings()
 
-	assert settings.threads == 32
+	assert settings.threads == WAITRESS_THREADS_DEFAULT
 
 
 def test_load_server_settings_rejects_invalid_port(monkeypatch) -> None:

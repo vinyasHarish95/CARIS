@@ -9,19 +9,40 @@ A simple chat for initial prototyping. The chat is "fresh" with no user-specific
 Future work may extend off of `SimpleChat`, copy it into `Chat`, or modify it directly. But for now, `SimpleChat` is sufficient for basic prototyping.
 
 ```python
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import threading
+import time
 from typing import Any
+
+
+def _new_reference_aliases() -> dict[str, Any]: ...
 
 
 @dataclass
 class SimpleChat:
 	chat_id: str # token_hex(32)
-	messages: list[dict[str, Any]] # Responses input history, including assistant phase and current-turn reasoning items
-	visible_messages: list[dict[str, str]] # user-visible user/assistant transcript
-	reference_aliases: dict[str, Any] # per-chat cN/imgN aliases to full internal IDs
+	user_id: str | None = None
+	created_at: float = field(default_factory=time.time)
+	updated_at: float = field(default_factory=time.time)
+	messages: list[dict[str, Any]] = field(default_factory=list) # Responses input history, including assistant phase and current-turn reasoning items
+	visible_messages: list[dict[str, str]] = field(default_factory=list) # user-visible user/assistant transcript
+	reference_aliases: dict[str, Any] = field(default_factory=_new_reference_aliases) # per-chat cN/imgN aliases to full internal IDs
+	lock: Any = field(default_factory=threading.Lock, repr=False)
 ```
 
 Served by `/simple_chat/<chat_id>` as a basic chat interface, no streaming.
+
+`GET /simple_chat/<chat_id>` validates the chat ID and renders the chat page
+without creating a persistent chat row. The first non-empty `POST` for that ID
+creates or adopts the durable row through `SimpleChatService.handle_user_message`;
+`/home` lists only chats that already have at least one visible transcript
+message.
+
+User turns run through a keyed background job queue. Jobs for different chats
+may run in parallel, while jobs for the same chat are serialized FIFO so turn
+indexes, replay history, and visible transcript order remain linear. Terminal
+job snapshots (`finished` / `failed`) are retained for one day by default and
+then evicted; non-terminal jobs are not evicted by TTL.
 
 SimpleChat product state is Postgres-backed in normal application wiring. The
 in-memory store remains available only for narrow tests or explicit injection.

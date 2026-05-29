@@ -7,27 +7,48 @@ This should go without saying, but still saying to be explicit and careful. Alwa
 Threads are more predictable/memory-shareable; when background work is needed,
 use threads rather than extra processes unless a design doc explicitly approves
 otherwise. Waitress runs one process with a bounded request thread pool, and
-long-running work moves to background threads coordinated by `Queue` and `Lock`.
+long-running work moves to background threads coordinated by explicit scheduler
+state, `threading.Condition`, and `threading.Lock`.
 
 # Rule 3: Waitress Serves A Bounded Request Thread Pool
 
-Run Waitress with one process and 32 request threads by default. Do not rely on
-request-thread serialization for correctness; shared mutable state must still be
-protected by narrow `threading.Lock` critical sections.
+Run Waitress with one process and `CARIS_WAITRESS_THREADS` request threads,
+defaulting to 64. Do not rely on request-thread serialization for correctness;
+shared mutable state must still be protected by narrow `threading.Lock`
+critical sections.
 
 # Rule 4: Long-Running Work Uses Background Threads And Polling
 
 Do not run long chat turns, LLM calls, PDF work, or other long-running jobs in
-the request thread. Start the work in a background `threading.Thread`, coordinate
-with `Queue` and `Lock`, and return a job ID immediately. Browser clients should
-use ordinary HTTP polling to check status and retrieve results.
+the request thread. Start the work in a background `threading.Thread`,
+coordinate with bounded queue state and `threading` synchronization primitives,
+and return a job ID immediately. Browser clients should use ordinary HTTP
+polling to check status and retrieve results.
 
 Keep locks scoped to state reads/writes. Do not hold application locks while
 performing LLM/API calls, database queries, PDF rendering/extraction, or other
 blocking work.
+
+SimpleChat uses a keyed background scheduler. The default
+`CARIS_SIMPLE_CHAT_JOB_WORKERS` value is 32, so independent chats can progress
+in parallel. Jobs for a single chat are serialized FIFO under the scheduler
+lock to preserve turn order. Terminal job snapshots are retained for one day by
+default; running or queued jobs are never TTL-evicted.
 
 # Rule 5: No Keep-Alive Transports For Product Flows
 
 Do not rely on native SSE, WebSockets, long polling, or another transport that
 requires a held-open request for core product behavior. Use short HTTP requests
 and polling so request threads stay available under concurrent browser activity.
+
+---
+
+## Sources
+
+- Python `threading` documentation for `Thread`, daemon-thread behavior,
+  `Lock`, context-manager use, and the Python 3.13 free-threaded-build note:
+  <https://docs.python.org/3.13/library/threading.html>
+- Python `collections.deque` documentation for efficient FIFO append/pop queue
+  state: <https://docs.python.org/3.13/library/collections.html#collections.deque>
+- Waitress `serve` arguments for request-thread count and request header/body
+  limits: <https://docs.pylonsproject.org/projects/waitress/en/v3.0.2/arguments.html>

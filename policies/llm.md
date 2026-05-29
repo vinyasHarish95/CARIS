@@ -39,7 +39,9 @@ latest-model guidance highlights newer GPT-5.5 models because GPT-5.5 is built o
 `CARIS_OPENAI_SERVICE_TIER`. The default is `"default"`; allowed runtime values
 are `"default"`, `"priority"`, and `"auto"`. The knob is scoped to the
 patient-facing loop so offline RAG ingestion does not accidentally run at
-priority pricing. `rag_ingestion` always requests `"default"`.
+priority pricing. `rag_ingestion` always requests `"default"`. Local cost
+accounting applies a 2x multiplier when the reported or requested service tier
+is `"priority"`.
 
 ## Required Responses Settings
 
@@ -111,11 +113,11 @@ incomplete response details, requested/actual reasoning effort, requested/actual
 requested/actual text verbosity and format type, actual truncation strategy,
 requested/actual `store`, and a local estimated USD cost. Usage records also
 include the requested and actual OpenAI `service_tier` values when reported.
-Pricing constants live in `values.py`; update them when model pricing changes.
-The OpenAI organization costs endpoint can be used for provider-side
-accounting, but CARIS still keeps local per-turn estimates so the admin
-dashboard can attribute cost by user, model, service tier, and turn without
-calling an external endpoint.
+Pricing constants and service-tier multipliers live in `values.py`; update them
+when model pricing or priority-processing pricing changes. The OpenAI
+organization costs endpoint can be used for provider-side accounting, but CARIS
+still keeps local per-turn estimates so the admin dashboard can attribute cost
+by user, model, service tier, and turn without calling an external endpoint.
 
 Images are accounted for through the same token usage fields when they are sent
 to a generative model. CARIS also tracks response image count in observability

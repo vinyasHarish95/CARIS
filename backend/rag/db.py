@@ -32,6 +32,12 @@ from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
 
 from backend.rag.preparation import PreparedRagDocument, validate_prepared_rag_document
+from config import (
+	POSTGRES_POOL_MAX_SIZE_DEFAULT,
+	POSTGRES_POOL_MAX_SIZE_ENV,
+	POSTGRES_POOL_MIN_SIZE_DEFAULT,
+	POSTGRES_POOL_MIN_SIZE_ENV,
+)
 from constants import N_EMBD
 
 
@@ -41,8 +47,6 @@ _POOL_LOCK = threading.Lock()
 _POOL: ConnectionPool | None = None
 _PGVECTOR_LOCK = threading.Lock()
 _PGVECTOR_ADAPTER_REGISTRATION_ENABLED = False
-_POOL_MIN_SIZE: int = 2
-_POOL_MAX_SIZE: int = 8
 _SERIALIZABLE_TRANSACTION_ATTEMPTS: int = 5
 _SERIALIZABLE_RETRY_BASE_DELAY_SECONDS: float = 0.05
 logger = logging.getLogger(__name__)
@@ -145,6 +149,19 @@ def get_postgres_url() -> str:
 	return os.environ["POSTGRES_URL"]
 
 
+def _read_positive_int_env(env_var: str, default: int) -> int:
+	raw_value = os.environ.get(env_var)
+	if raw_value is None or not raw_value.strip():
+		return default
+	try:
+		value = int(raw_value)
+	except ValueError as exc:
+		raise RagDbError(f"{env_var} must be an integer") from exc
+	if value < 1:
+		raise RagDbError(f"{env_var} must be at least 1")
+	return value
+
+
 def configure_rag_connection(conn: Connection) -> None:
 	conn.set_isolation_level(IsolationLevel.SERIALIZABLE)
 	if _pgvector_adapter_registration_enabled():
@@ -196,16 +213,29 @@ def _pgvector_extension_error_message() -> str:
 
 
 def create_rag_connection_pool() -> ConnectionPool:
+	min_size = _read_positive_int_env(
+		POSTGRES_POOL_MIN_SIZE_ENV,
+		POSTGRES_POOL_MIN_SIZE_DEFAULT,
+	)
+	max_size = _read_positive_int_env(
+		POSTGRES_POOL_MAX_SIZE_ENV,
+		POSTGRES_POOL_MAX_SIZE_DEFAULT,
+	)
+	if min_size > max_size:
+		raise RagDbError(
+			f"{POSTGRES_POOL_MIN_SIZE_ENV} must be less than or equal to "
+			f"{POSTGRES_POOL_MAX_SIZE_ENV}"
+		)
 	logger.info(
 		"Creating RAG Postgres connection pool: min_size=%s max_size=%s",
-		_POOL_MIN_SIZE,
-		_POOL_MAX_SIZE,
+		min_size,
+		max_size,
 	)
 	return ConnectionPool(
 		get_postgres_url(),
 		kwargs={"autocommit": False},
-		min_size=_POOL_MIN_SIZE,
-		max_size=_POOL_MAX_SIZE,
+		min_size=min_size,
+		max_size=max_size,
 		configure=configure_rag_connection,
 		check=ConnectionPool.check_connection,
 		open=True,

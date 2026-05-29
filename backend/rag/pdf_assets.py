@@ -28,24 +28,12 @@ DEFAULT_PAGE_RENDER_SCALE: float = 2.0
 PDF_VISUAL_ASSET_GENERATOR_SLUG: str = "caris/pdf-visual-asset-data-url-v1"
 _CHUNK_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _IMAGE_ID_RE = re.compile(r"^(?:pdfpage_[0-9a-f]{64}|pdfimg_[0-9a-f]{64}_[0-9]+)$")
-# pypdfium2 / PDFium is not safe to use concurrently on the same document, but
-# different documents can be rendered in parallel. We keep one lock per source
-# path so a chat turn touching two PDFs can saturate CPU instead of serializing
-# on a single global lock. The dict itself is small (one entry per RAG PDF) and
-# guarded by `_PDFIUM_LOCK_GUARD`
-_PDFIUM_LOCK_GUARD = threading.Lock()
-_PDFIUM_LOCKS: dict[str, threading.Lock] = {}
+# pypdfium2 / PDFium is not thread-safe across threads, even for different
+# documents. pypdf does not document a thread-safety guarantee either, so keep
+# the two PDF backends behind conservative process-wide mutexes.
+_PDFIUM_LOCK = threading.Lock()
+_PYPDF_LOCK = threading.Lock()
 logger = logging.getLogger(__name__)
-
-
-def _pdfium_lock_for(path: Path) -> threading.Lock:
-	key = str(Path(path).resolve())
-	with _PDFIUM_LOCK_GUARD:
-		lock = _PDFIUM_LOCKS.get(key)
-		if lock is None:
-			lock = threading.Lock()
-			_PDFIUM_LOCKS[key] = lock
-		return lock
 
 
 class PdfAssetError(Exception):
@@ -655,9 +643,44 @@ def _extract_images_with_pypdf(source: PdfChunkPageSource) -> tuple[PdfImageAsse
 		return ()
 
 	try:
-		reader = PdfReader(str(source.source_path))
-		page = reader.pages[source.page_number - 1]
-		page_images = list(page.images)
+		with _PYPDF_LOCK:
+			reader = PdfReader(str(source.source_path))
+			try:
+				page = reader.pages[source.page_number - 1]
+				page_images = list(page.images)
+				images: list[PdfImageAsset] = []
+				for idx, image_file in enumerate(page_images):
+					try:
+						data = bytes(image_file.data)
+						if not data:
+							continue
+						name = image_file.name or f"image-{idx}"
+						width: int | None = None
+						height: int | None = None
+						if image_file.image is not None:
+							width, height = image_file.image.size
+						images.append(
+							PdfImageAsset(
+								image_id=_extracted_image_asset_id(source.chunk_id, idx),
+								source=source,
+								image_index=idx,
+								name=name,
+								mime_type=_guess_image_mime_type(name),
+								data=data,
+								width=width,
+								height=height,
+							)
+						)
+					except Exception:
+						logger.exception(
+							"Failed to extract PDF page image with pypdf: filename=%s page=%s image=%s",
+							source.filename,
+							source.page_number,
+							idx,
+						)
+				return tuple(images)
+			finally:
+				_close_if_possible(reader)
 	except Exception:
 		logger.exception(
 			"Failed to inspect PDF page images with pypdf: filename=%s page=%s",
@@ -666,45 +689,13 @@ def _extract_images_with_pypdf(source: PdfChunkPageSource) -> tuple[PdfImageAsse
 		)
 		return ()
 
-	images: list[PdfImageAsset] = []
-	for idx, image_file in enumerate(page_images):
-		try:
-			data = bytes(image_file.data)
-			if not data:
-				continue
-			name = image_file.name or f"image-{idx}"
-			width: int | None = None
-			height: int | None = None
-			if image_file.image is not None:
-				width, height = image_file.image.size
-			images.append(
-				PdfImageAsset(
-					image_id=_extracted_image_asset_id(source.chunk_id, idx),
-					source=source,
-					image_index=idx,
-					name=name,
-					mime_type=_guess_image_mime_type(name),
-					data=data,
-					width=width,
-					height=height,
-				)
-			)
-		except Exception:
-			logger.exception(
-				"Failed to extract PDF page image with pypdf: filename=%s page=%s image=%s",
-				source.filename,
-				source.page_number,
-				idx,
-			)
-	return tuple(images)
-
 
 def _extract_images_with_pdfium(source: PdfChunkPageSource) -> tuple[PdfImageAsset, ...]:
 	import pypdfium2 as pdfium
 	import pypdfium2.raw as pdfium_c
 
 	images: list[PdfImageAsset] = []
-	with _pdfium_lock_for(source.source_path):
+	with _PDFIUM_LOCK:
 		pdf = pdfium.PdfDocument(str(source.source_path))
 		try:
 			page = pdf[source.page_number - 1]
@@ -754,7 +745,7 @@ def _render_pdf_page_to_png(
 		raise PdfPageRenderError("scale must be positive")
 	import pypdfium2 as pdfium
 
-	with _pdfium_lock_for(source_path):
+	with _PDFIUM_LOCK:
 		pdf = pdfium.PdfDocument(str(source_path))
 		try:
 			page = pdf[page_number - 1]

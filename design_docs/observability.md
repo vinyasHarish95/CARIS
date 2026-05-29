@@ -31,7 +31,8 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
    - request and response metadata that can affect output shape, including
      `max_output_tokens`, `temperature`, `top_p`, text verbosity, truncation,
      response status, incomplete details, service tier, and `store`
-   - local estimated cost in USD using `values.py` pricing constants
+   - local estimated cost in USD using `values.py` pricing constants and the
+     recorded service-tier cost multiplier (`priority` is currently 2x)
    - response image count, because image inputs/outputs are accounted for as tokens by the model provider when they are part of a generative call
 
 ## Internal monitoring
@@ -189,6 +190,7 @@ dashboard-consumed payload includes:
 				"output_tokens": 0,
 				"total_tokens": 0,
 				"estimated_cost_usd": 0.0,
+				"service_tier_cost_multiplier": 1.0,
 				"service_tier_requested": "default",
 				"service_tier_actual": "default",
 				"input_token_details": {
@@ -341,7 +343,17 @@ CREATE TABLE chat_response_claim_citations (
 	support_role text NOT NULL DEFAULT 'supporting' CHECK (support_role IN ('supporting', 'context', 'contradicting')),
 	PRIMARY KEY (claim_id, turn_citation_id)
 );
+```
 
+`chat_response_claims.details` stores claim-support audit metadata:
+`source_index`, the resolved `citation_chunk_ids` emitted in the hidden
+`response_to_user.key_claims` payload, `linked_citation_chunk_ids` that also
+matched visible `$cite{...}` markers in the user-facing response, and
+`unlinked_citation_chunk_ids` that were hidden claim support but not visibly
+cited in the response text. `chat_response_claim_citations` remains the
+normalized link table for visible citation rows.
+
+```sql
 CREATE TABLE chat_turn_notes (
 	note_id char(64) PRIMARY KEY,
 	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
@@ -423,3 +435,20 @@ Using the above collected info, the admin/medical-facing dashboard can show:
 4. escalation queues for mental, medical, and other review categories
 5. recent claims, assumptions, and open questions that indicate missing patient context or missing RAG source coverage
 6. model, token, image, and estimated-cost accounting by day, turn, and model
+
+# Sources
+
+- PostgreSQL JSON functions and operators:
+  <https://www.postgresql.org/docs/current/functions-json.html>
+- PostgreSQL date/time functions, including `date_trunc`:
+  <https://www.postgresql.org/docs/current/functions-datetime.html>
+- PostgreSQL aggregate functions:
+  <https://www.postgresql.org/docs/current/functions-aggregate.html>
+- Python `secrets` for cryptographically strong random identifiers:
+  <https://docs.python.org/3/library/secrets.html>
+- Python `hashlib` for SHA3-256 hashing:
+  <https://docs.python.org/3/library/hashlib.html>
+- OpenAI Responses API reference:
+  <https://developers.openai.com/api/reference/resources/responses/methods/create>
+- OpenAI API pricing:
+  <https://openai.com/api/pricing/>

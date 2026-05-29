@@ -8,6 +8,12 @@ For the initial prototype, the frontend is server-rendered HTML.
 
 Use Material Web 3 components consistently across CARIS pages.
 
+CARIS intentionally allows runtime frontend dependencies from CDNJS, JSDelivr,
+and Google Fonts. Resources served by these providers are considered reliable
+for availability and trusted for security in CARIS' current deployment model.
+Subresource Integrity hashes and Content-Security-Policy headers are not
+required for these approved external resources at this stage.
+
 If this becomes a limitation, we may consider moving to Next.js or similar in the future.
 
 ---
@@ -41,3 +47,10 @@ See `design_docs/rag.md`.
 ## How Chatting Works
 
 See `design_docs/chat.md`.
+
+---
+
+## Sources
+
+- Flask documentation: <https://flask.palletsprojects.com/en/stable/>
+- Material Web documentation: <https://material-web.dev/>

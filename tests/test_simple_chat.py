@@ -92,6 +92,16 @@ def _wait_for_job(client, poll_url: str):
 	raise AssertionError(f"job did not finish: {poll_url}")
 
 
+def _wait_for_queue_status(queue, job_id: str, status: str):
+	deadline = time.time() + 5
+	while time.time() < deadline:
+		job = queue.snapshot(job_id)
+		if job is not None and job.status == status:
+			return job
+		time.sleep(0.01)
+	raise AssertionError(f"job {job_id} did not reach status {status!r}")
+
+
 def _chunk(dc_id: str = "a" * 64) -> RetrievedDocumentChunk:
 	return RetrievedDocumentChunk(
 		dc_id=dc_id,
@@ -402,13 +412,109 @@ def test_simple_chat_store_lists_chats_by_creation_time_not_update_time() -> Non
 	with older.lock:
 		older.created_at = 100.0
 		older.updated_at = 300.0
+		older.visible_messages.append({"role": "user", "content": "older"})
 	with newer.lock:
 		newer.created_at = 200.0
 		newer.updated_at = 200.0
+		newer.visible_messages.append({"role": "user", "content": "newer"})
 
 	items = store.list_for_user(None)
 
 	assert [item.chat_id for item in items] == ["newer-chat", "older-chat"]
+
+
+def test_simple_chat_job_queue_parallelizes_across_chats_and_serializes_per_chat() -> None:
+	class BlockingService:
+		def __init__(self) -> None:
+			self.lock = threading.Lock()
+			self.release = threading.Event()
+			self.two_active = threading.Event()
+			self.active_chats: set[str] = set()
+			self.started: list[tuple[str, str]] = []
+			self.finished: list[tuple[str, str]] = []
+			self.same_chat_overlap = False
+
+		def handle_user_message(self, chat_id, message, user_id=None, progress_callback=None):
+			with self.lock:
+				if chat_id in self.active_chats:
+					self.same_chat_overlap = True
+				self.active_chats.add(chat_id)
+				self.started.append((chat_id, message))
+				if len(self.active_chats) >= 2:
+					self.two_active.set()
+			if message in {"a1", "b1"}:
+				assert self.release.wait(timeout=5)
+			with self.lock:
+				self.active_chats.remove(chat_id)
+				self.finished.append((chat_id, message))
+
+		def snapshot_visible_messages(self, chat_id, user_id=None):
+			with self.lock:
+				return [
+					{"role": "assistant", "content": f"{chat_id}:{message}"}
+					for finished_chat_id, message in self.finished
+					if finished_chat_id == chat_id
+				]
+
+	service = BlockingService()
+	queue = simple_chat_module.SimpleChatJobQueue(
+		service,
+		worker_count=2,
+		max_queued_jobs=10,
+		terminal_job_retention_seconds=60.0,
+	)
+
+	job_a1 = queue.enqueue("chat-a", "a1", user_id=None)
+	job_b1 = queue.enqueue("chat-b", "b1", user_id=None)
+	job_a2 = queue.enqueue("chat-a", "a2", user_id=None)
+
+	assert service.two_active.wait(timeout=5)
+	assert queue.snapshot(job_a2.job_id).status == "queued"
+	service.release.set()
+	_wait_for_queue_status(queue, job_a1.job_id, "finished")
+	_wait_for_queue_status(queue, job_b1.job_id, "finished")
+	_wait_for_queue_status(queue, job_a2.job_id, "finished")
+
+	assert not service.same_chat_overlap
+	assert [message for chat_id, message in service.started if chat_id == "chat-a"] == [
+		"a1",
+		"a2",
+	]
+
+
+def test_simple_chat_job_queue_evicts_only_terminal_jobs_after_ttl() -> None:
+	class BlockingService:
+		def __init__(self) -> None:
+			self.started = threading.Event()
+			self.release = threading.Event()
+
+		def handle_user_message(self, chat_id, message, user_id=None, progress_callback=None):
+			self.started.set()
+			assert self.release.wait(timeout=5)
+
+		def snapshot_visible_messages(self, chat_id, user_id=None):
+			return [{"role": "assistant", "content": "done"}]
+
+	service = BlockingService()
+	queue = simple_chat_module.SimpleChatJobQueue(
+		service,
+		worker_count=1,
+		max_queued_jobs=10,
+		terminal_job_retention_seconds=60.0,
+	)
+
+	job = queue.enqueue("ttl-chat", "hello", user_id=None)
+	assert service.started.wait(timeout=5)
+	time.sleep(0.03)
+	running_snapshot = queue.snapshot(job.job_id)
+	assert running_snapshot is not None
+	assert running_snapshot.status == "running"
+
+	service.release.set()
+	_wait_for_queue_status(queue, job.job_id, "finished")
+	with queue._condition:  # noqa: SLF001
+		queue._jobs[job.job_id].completed_at = time.time() - 61.0  # noqa: SLF001
+	assert queue.snapshot(job.job_id) is None
 
 
 def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() -> None:
@@ -1526,8 +1632,11 @@ def test_simple_chat_get_renders_template() -> None:
 
 	with app.test_client() as client:
 		response = client.get("/simple_chat/test-chat")
+		home_response = client.get("/home")
 
 	assert response.status_code == 200
+	assert service.get_chat("test-chat") is None
+	assert b"test-chat" not in home_response.data
 	assert b"CARIS SimpleChat" not in response.data
 	assert b"Chat ID:" not in response.data
 	assert b"md-linear-progress" in response.data

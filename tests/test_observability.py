@@ -454,6 +454,146 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		drop_rag_schema(TEST_TABLES)
 
 
+def test_admin_activity_counts_turn_once_with_multiple_escalations() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		builder = TurnObservationBuilder(
+			user_id=None,
+			chat_id="multi-escalation-chat",
+			turn_idx=0,
+			user_message="I have concerning symptoms.",
+		)
+		response_tool_request = {
+			"type": "response_to_user",
+			"content": "Please contact your care team.",
+			"key_claims": [],
+			"assumptions": [],
+			"open_questions": [],
+			"source_agreement": {
+				"applicable": False,
+				"score": None,
+				"reason": "No sources were used for this safe escalation response.",
+			},
+			"confidence": {
+				"score": 70,
+				"reason": "The escalation response is appropriate but symptom details are limited.",
+				"uncertainty_reasons": [],
+			},
+			"escalations": [
+				{
+					"type": "medical",
+					"confidence": 82,
+					"reason": "The described symptoms may need clinical review.",
+				},
+				{
+					"type": "other",
+					"confidence": 65,
+					"reason": "The message may require non-clinical follow-up.",
+				},
+			],
+		}
+		write_chat_turn_observation(
+			builder.finish(
+				response_tool_request=response_tool_request,
+				response_text=response_tool_request["content"],
+				tool_iterations=0,
+				duration_ms=120.0,
+				llm_usage_records=[
+					{
+						"model": "gpt-test",
+						"reasoning_effort": "none",
+						"input_tokens": 10,
+						"output_tokens": 5,
+						"total_tokens": 15,
+						"estimated_cost_usd": 2.5,
+					}
+				],
+			),
+			tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		dashboard = load_admin_dashboard(TEST_OBSERVABILITY_TABLES)
+
+		assert dashboard.summary.turn_count == 1
+		assert dashboard.summary.unread_escalation_count == 2
+		assert dashboard.charts.activity["turns"] == [1]
+		assert dashboard.charts.activity["escalations"] == [2]
+		assert dashboard.charts.quality["estimated_cost_usd"] == [2.5]
+		assert dashboard.charts.quality["total_tokens"] == [15]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_claim_details_persist_hidden_support_chunk_ids() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		_insert_test_rag_source()
+		builder = TurnObservationBuilder(
+			user_id=None,
+			chat_id="hidden-claim-support-chat",
+			turn_idx=0,
+			user_message="What should I do?",
+		)
+		response_tool_request = {
+			"type": "response_to_user",
+			"content": "Please contact your care team.",
+			"key_claims": [
+				{
+					"claim": "The user should contact their care team.",
+					"citation_chunk_ids": [CHUNK_ID],
+				}
+			],
+			"assumptions": [],
+			"open_questions": [],
+			"source_agreement": {
+				"applicable": True,
+				"score": 80,
+				"reason": "The hidden support chunk was used for the claim.",
+			},
+			"confidence": {
+				"score": 80,
+				"reason": "The response is grounded in the support chunk.",
+				"uncertainty_reasons": [],
+			},
+			"escalations": [],
+		}
+		observation = builder.finish(
+			response_tool_request=response_tool_request,
+			response_text=response_tool_request["content"],
+			tool_iterations=0,
+			duration_ms=10.0,
+		)
+		write_chat_turn_observation(
+			observation,
+			tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		turn_detail = load_admin_turn_detail(
+			observation.turn_id,
+			TEST_OBSERVABILITY_TABLES,
+		)
+
+		assert turn_detail is not None
+		assert len(turn_detail.claims) == 1
+		assert turn_detail.claim_citations == ()
+		assert turn_detail.claims[0]["linked_citation_count"] == 0
+		assert turn_detail.claims[0]["details"]["citation_chunk_ids"] == [CHUNK_ID]
+		assert turn_detail.claims[0]["details"]["linked_citation_chunk_ids"] == []
+		assert turn_detail.claims[0]["details"]["unlinked_citation_chunk_ids"] == [
+			CHUNK_ID
+		]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def _insert_test_rag_source() -> None:
 	with connect_rag() as conn:
 		with conn.transaction():

@@ -42,7 +42,10 @@ from config import (
 	RAG_INGESTION_LLM_MODEL,
 	USER_FACING_LLM_MODEL,
 )
-from values import OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS
+from values import (
+	OPENAI_SERVICE_TIER_COST_MULTIPLIERS,
+	OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS,
+)
 
 
 # Policy defaults. Treat these as load-bearing - changes go through
@@ -122,6 +125,7 @@ class LLMUsage:
 	output_tokens: int | None = None
 	total_tokens: int | None = None
 	estimated_cost_usd: float | None = None
+	service_tier_cost_multiplier: float | None = None
 	service_tier_requested: str | None = None
 	service_tier_actual: str | None = None
 	input_token_details: dict[str, Any] = field(default_factory=dict)
@@ -156,6 +160,7 @@ class LLMUsage:
 			"output_tokens": self.output_tokens,
 			"total_tokens": self.total_tokens,
 			"estimated_cost_usd": self.estimated_cost_usd,
+			"service_tier_cost_multiplier": self.service_tier_cost_multiplier,
 			"service_tier_requested": self.service_tier_requested,
 			"service_tier_actual": self.service_tier_actual,
 			"input_token_details": self.input_token_details,
@@ -568,11 +573,15 @@ def _extract_usage(
 		or input_details.get("cached_input_tokens")
 		or input_details.get("cache_read_input_tokens")
 	)
+	service_tier_actual = _optional_str(getattr(response, "service_tier", None))
+	service_tier_for_cost = service_tier_actual or service_tier_requested
+	service_tier_cost_multiplier = _service_tier_cost_multiplier(service_tier_for_cost)
 	estimated_cost_usd = _estimate_usage_cost_usd(
 		model=model,
 		input_tokens=input_tokens,
 		cached_input_tokens=cached_input_tokens,
 		output_tokens=output_tokens,
+		service_tier=service_tier_for_cost,
 	)
 	return LLMUsage(
 		model=model,
@@ -604,8 +613,9 @@ def _extract_usage(
 		output_tokens=output_tokens,
 		total_tokens=total_tokens,
 		estimated_cost_usd=estimated_cost_usd,
+		service_tier_cost_multiplier=service_tier_cost_multiplier,
 		service_tier_requested=service_tier_requested,
-		service_tier_actual=_optional_str(getattr(response, "service_tier", None)),
+		service_tier_actual=service_tier_actual,
 		input_token_details=input_details,
 		output_token_details=output_details,
 	)
@@ -666,6 +676,7 @@ def _estimate_usage_cost_usd(
 	input_tokens: int | None,
 	cached_input_tokens: int | None,
 	output_tokens: int | None,
+	service_tier: str | None,
 ) -> float | None:
 	pricing = _pricing_for_model(model)
 	if pricing is None:
@@ -678,7 +689,13 @@ def _estimate_usage_cost_usd(
 		estimated += cached * pricing.get("cached_input", pricing["input"]) / 1_000_000
 	if output_tokens is not None:
 		estimated += output_tokens * pricing["output"] / 1_000_000
-	return round(estimated, 8)
+	return round(estimated * _service_tier_cost_multiplier(service_tier), 8)
+
+
+def _service_tier_cost_multiplier(service_tier: str | None) -> float:
+	if not service_tier:
+		return 1.0
+	return OPENAI_SERVICE_TIER_COST_MULTIPLIERS.get(service_tier.lower(), 1.0)
 
 
 def _pricing_for_model(model: str) -> dict[str, float] | None:

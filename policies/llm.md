@@ -43,6 +43,11 @@ priority pricing. `rag_ingestion` always requests `"default"`. Local cost
 accounting applies a 2x multiplier when the reported or requested service tier
 is `"priority"`.
 
+The shared OpenAI SDK client is configured with explicit network bounds:
+`CARIS_OPENAI_TIMEOUT_SECONDS` defaults to 120 seconds and
+`CARIS_OPENAI_MAX_RETRIES` defaults to 1. This avoids relying on SDK defaults
+for patient-facing reliability while still allowing deployment-specific tuning.
+
 ## Required Responses Settings
 
 `backend.llm` must set these on every generative call:
@@ -149,3 +154,5 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/models/gpt-5.4>
 - GPT-5.4 mini model reference:
   <https://developers.openai.com/api/docs/models/gpt-5.4-mini>
+- OpenAI Python SDK timeout and retry configuration:
+  <https://github.com/openai/openai-python#timeouts>

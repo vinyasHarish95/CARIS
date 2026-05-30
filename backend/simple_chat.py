@@ -7,8 +7,10 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import inspect
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -74,6 +76,8 @@ from backend.rag.pdf_assets import PdfImageAsset, PdfRenderedPage, PdfVisualAsse
 from config import (
 	SIMPLE_CHAT_JOB_WORKERS_DEFAULT,
 	SIMPLE_CHAT_JOB_WORKERS_ENV,
+	SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_DEFAULT,
+	SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_ENV,
 	SIMPLE_CHAT_MAX_QUEUED_JOBS_DEFAULT,
 	SIMPLE_CHAT_MAX_QUEUED_JOBS_ENV,
 	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_DEFAULT,
@@ -704,6 +708,14 @@ class SimpleChatModelError(SimpleChatError):
 	"""Raised when the LLM response cannot be used."""
 
 
+class SimpleChatTimeoutError(SimpleChatError):
+	"""Raised when a chat turn exceeds its configured wall-clock deadline."""
+
+
+class SimpleChatStaleTurnError(SimpleChatError):
+	"""Raised when an old worker tries to complete a superseded chat turn."""
+
+
 @dataclass
 class SimpleChat:
 	chat_id: str
@@ -769,6 +781,7 @@ class SimpleChatJob:
 	created_at: float = field(default_factory=time.time)
 	started_at: float | None = None
 	completed_at: float | None = None
+	deadline_at: float | None = None
 	last_progress_at: float = field(default_factory=time.time)
 
 
@@ -1417,6 +1430,7 @@ class SimpleChatJobQueue:
 		worker_count: int | None = None,
 		max_queued_jobs: int | None = None,
 		terminal_job_retention_seconds: float | None = None,
+		job_timeout_seconds: float | None = None,
 	) -> None:
 		self._service = service
 		if worker_count is None:
@@ -1434,22 +1448,31 @@ class SimpleChatJobQueue:
 				SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_ENV,
 				SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_DEFAULT,
 			)
+		if job_timeout_seconds is None:
+			job_timeout_seconds = _read_positive_float_env(
+				SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_ENV,
+				SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_DEFAULT,
+			)
 		if worker_count <= 0:
 			raise ValueError("worker_count must be positive")
 		if max_queued_jobs <= 0:
 			raise ValueError("max_queued_jobs must be positive")
 		if terminal_job_retention_seconds <= 0:
 			raise ValueError("terminal_job_retention_seconds must be positive")
+		if job_timeout_seconds <= 0:
+			raise ValueError("job_timeout_seconds must be positive")
 		self._worker_count = worker_count
 		self._max_queued_jobs = max_queued_jobs
 		self._terminal_job_retention_seconds = terminal_job_retention_seconds
+		self._job_timeout_seconds = job_timeout_seconds
 		self._condition = threading.Condition(threading.Lock())
 		self._jobs: dict[str, SimpleChatJob] = {}
 		self._pending_by_chat: dict[str, deque[str]] = {}
 		self._ready_chat_ids: deque[str] = deque()
-		self._active_chat_ids: set[str] = set()
+		self._active_chat_job_ids: dict[str, str] = {}
 		self._queued_job_count = 0
 		self._workers: list[threading.Thread] = []
+		self._watchdog: threading.Thread | None = None
 
 	def enqueue(self, chat_id: str, message: str, user_id: str | None) -> SimpleChatJob:
 		if not isinstance(message, str) or not message.strip():
@@ -1473,13 +1496,14 @@ class SimpleChatJobQueue:
 			was_empty = not pending
 			pending.append(job.job_id)
 			self._queued_job_count += 1
-			if was_empty and chat_id not in self._active_chat_ids:
+			if was_empty and chat_id not in self._active_chat_job_ids:
 				self._ready_chat_ids.append(chat_id)
 			queued_snapshot = self._copy_job_locked(job)
 			self._condition.notify()
 		return queued_snapshot
 
 	def snapshot(self, job_id: str) -> SimpleChatJob | None:
+		self._expire_running_jobs()
 		with self._condition:
 			self._evict_terminal_jobs_locked()
 			job = self._jobs.get(job_id)
@@ -1500,18 +1524,20 @@ class SimpleChatJobQueue:
 			created_at=job.created_at,
 			started_at=job.started_at,
 			completed_at=job.completed_at,
+			deadline_at=job.deadline_at,
 			last_progress_at=job.last_progress_at,
 		)
 
 	def _set_job_progress(self, job_id: str, status_message: str) -> None:
 		with self._condition:
 			job = self._jobs.get(job_id)
-			if job is not None:
+			if job is not None and job.status == "running":
 				job.status_message = status_message
 				job.last_progress_at = time.time()
 
 	def _ensure_worker_locked(self) -> None:
 		self._workers = [worker for worker in self._workers if worker.is_alive()]
+		self._ensure_watchdog_locked()
 		while len(self._workers) < self._worker_count:
 			worker = threading.Thread(
 				target=self._run_worker,
@@ -1521,6 +1547,25 @@ class SimpleChatJobQueue:
 			worker.start()
 			self._workers.append(worker)
 
+	def _ensure_watchdog_locked(self) -> None:
+		if self._watchdog is not None and self._watchdog.is_alive():
+			return
+		self._watchdog = threading.Thread(
+			target=self._run_watchdog,
+			name="simple-chat-watchdog",
+			daemon=True,
+		)
+		self._watchdog.start()
+
+	def _run_watchdog(self) -> None:
+		sleep_seconds = min(5.0, max(0.25, self._job_timeout_seconds / 20.0))
+		while True:
+			try:
+				self._expire_running_jobs()
+			except Exception:
+				logger.exception("SimpleChat watchdog failed unexpectedly")
+			time.sleep(sleep_seconds)
+
 	def _run_worker(self) -> None:
 		while True:
 			try:
@@ -1528,7 +1573,7 @@ class SimpleChatJobQueue:
 				try:
 					self._run_job(job_id)
 				finally:
-					self._release_chat(chat_id)
+					self._release_chat(chat_id, job_id)
 			except Exception:
 				logger.exception("SimpleChat worker loop failed unexpectedly")
 				time.sleep(0.1)
@@ -1541,7 +1586,7 @@ class SimpleChatJobQueue:
 					self._condition.wait(timeout=60.0)
 					self._evict_terminal_jobs_locked()
 				chat_id = self._ready_chat_ids.popleft()
-				if chat_id in self._active_chat_ids:
+				if chat_id in self._active_chat_job_ids:
 					continue
 				pending = self._pending_by_chat.get(chat_id)
 				if not pending:
@@ -1556,18 +1601,21 @@ class SimpleChatJobQueue:
 					if pending:
 						self._ready_chat_ids.append(chat_id)
 					continue
-				self._active_chat_ids.add(chat_id)
 				now = time.time()
+				self._active_chat_job_ids[chat_id] = job_id
 				job.status = "running"
 				job.status_message = "Starting chat turn..."
 				job.started_at = now
+				job.deadline_at = now + self._job_timeout_seconds
 				job.last_progress_at = now
 				job.messages = [{"role": "user", "content": job.message}]
 				return chat_id, job_id
 
-	def _release_chat(self, chat_id: str) -> None:
+	def _release_chat(self, chat_id: str, job_id: str) -> None:
 		with self._condition:
-			self._active_chat_ids.discard(chat_id)
+			if self._active_chat_job_ids.get(chat_id) != job_id:
+				return
+			self._active_chat_job_ids.pop(chat_id, None)
 			if self._pending_by_chat.get(chat_id):
 				self._ready_chat_ids.append(chat_id)
 				self._condition.notify()
@@ -1578,15 +1626,17 @@ class SimpleChatJobQueue:
 		if job is None:
 			return
 		try:
-			self._service.handle_user_message(
-				job.chat_id,
-				job.message,
-				user_id=job.user_id,
-				progress_callback=lambda status_message: self._set_job_progress(
+			handle_kwargs: dict[str, Any] = {
+				"user_id": job.user_id,
+				"progress_callback": lambda status_message: self._set_job_progress(
 					job_id,
 					status_message,
 				),
-			)
+			}
+			if self._service_accepts_turn_control():
+				handle_kwargs["deadline_at"] = job.deadline_at
+				handle_kwargs["turn_token"] = job.job_id
+			self._service.handle_user_message(job.chat_id, job.message, **handle_kwargs)
 			messages = self._service.snapshot_visible_messages(
 				job.chat_id,
 				user_id=job.user_id,
@@ -1595,21 +1645,81 @@ class SimpleChatJobQueue:
 			logger.exception("SimpleChat background job failed: job_id=%s", job_id)
 			with self._condition:
 				job = self._jobs.get(job_id)
-				if job is not None:
+				if job is not None and job.status == "running":
 					job.status = "failed"
-					job.status_message = "Unable to complete the response."
-					job.error = str(exc)
+					if isinstance(exc, SimpleChatTimeoutError):
+						job.status_message = "The response timed out."
+						job.error = (
+							"Chat turn exceeded the configured timeout. "
+							"Please try again."
+						)
+					else:
+						job.status_message = "Unable to complete the response."
+						job.error = str(exc)
 					job.completed_at = time.time()
 					job.last_progress_at = job.completed_at
 			return
 		with self._condition:
 			job = self._jobs.get(job_id)
-			if job is not None:
+			if job is not None and job.status == "running":
 				job.status = "finished"
 				job.status_message = "Answer ready."
 				job.messages = messages
 				job.completed_at = time.time()
 				job.last_progress_at = job.completed_at
+
+	def _expire_running_jobs(self) -> None:
+		with self._condition:
+			expired_jobs = self._expire_running_jobs_locked(time.time())
+			if expired_jobs:
+				self._condition.notify_all()
+		for chat_id, user_id, job_id in expired_jobs:
+			cancel_active_turn = getattr(self._service, "cancel_active_turn", None)
+			if cancel_active_turn is not None:
+				cancel_active_turn(chat_id, user_id, job_id)
+
+	def _service_accepts_turn_control(self) -> bool:
+		try:
+			parameters = inspect.signature(self._service.handle_user_message).parameters
+		except (TypeError, ValueError):
+			return False
+		if any(
+			parameter.kind == inspect.Parameter.VAR_KEYWORD
+			for parameter in parameters.values()
+		):
+			return True
+		return "deadline_at" in parameters and "turn_token" in parameters
+
+	def _expire_running_jobs_locked(
+		self,
+		now: float,
+	) -> list[tuple[str, str | None, str]]:
+		expired_jobs: list[tuple[str, str | None, str]] = []
+		for job in self._jobs.values():
+			if (
+				job.status == "running"
+				and job.deadline_at is not None
+				and now >= job.deadline_at
+			):
+				logger.warning(
+					"SimpleChat background job timed out: job_id=%s chat_hash=%s",
+					job.job_id,
+					_chat_hash(job.chat_id),
+				)
+				job.status = "failed"
+				job.status_message = "The response timed out."
+				job.error = (
+					"Chat turn exceeded the configured timeout. "
+					"Please try again."
+				)
+				job.completed_at = now
+				job.last_progress_at = now
+				if self._active_chat_job_ids.get(job.chat_id) == job.job_id:
+					self._active_chat_job_ids.pop(job.chat_id, None)
+					if self._pending_by_chat.get(job.chat_id):
+						self._ready_chat_ids.append(job.chat_id)
+				expired_jobs.append((job.chat_id, job.user_id, job.job_id))
+		return expired_jobs
 
 	def _evict_terminal_jobs_locked(self) -> None:
 		now = time.time()
@@ -2028,6 +2138,8 @@ class SimpleChatService:
 		self.dispatcher = dispatcher or SimpleChatToolDispatcher()
 		self.llm_responder = llm_responder or generate_simple_chat_llm_response
 		self.observation_writer = observation_writer
+		self._active_turn_lock = threading.Lock()
+		self._active_turn_tokens: dict[str, str] = {}
 
 	def get_or_create_chat(
 		self,
@@ -2054,6 +2166,34 @@ class SimpleChatService:
 		with chat.lock:
 			return [dict(message) for message in chat.visible_messages]
 
+	def cancel_active_turn(
+		self,
+		chat_id: str,
+		user_id: str | None,
+		turn_token: str,
+	) -> None:
+		del user_id
+		self._clear_active_turn_token(chat_id, turn_token)
+
+	def _set_active_turn_token(self, chat_id: str, turn_token: str | None) -> None:
+		if turn_token is None:
+			return
+		with self._active_turn_lock:
+			self._active_turn_tokens[chat_id] = turn_token
+
+	def _turn_token_is_current(self, chat_id: str, turn_token: str | None) -> bool:
+		if turn_token is None:
+			return True
+		with self._active_turn_lock:
+			return self._active_turn_tokens.get(chat_id) == turn_token
+
+	def _clear_active_turn_token(self, chat_id: str, turn_token: str | None) -> None:
+		if turn_token is None:
+			return
+		with self._active_turn_lock:
+			if self._active_turn_tokens.get(chat_id) == turn_token:
+				self._active_turn_tokens.pop(chat_id, None)
+
 	def list_chats_for_user(self, user_id: str | None) -> list[SimpleChatListItem]:
 		return self.store.list_for_user(user_id)
 
@@ -2063,6 +2203,8 @@ class SimpleChatService:
 		message: str,
 		user_id: str | None = None,
 		progress_callback: Callable[[str], None] | None = None,
+		deadline_at: float | None = None,
+		turn_token: str | None = None,
 	) -> SimpleChatTurnResult:
 		if not isinstance(message, str) or not message.strip():
 			raise SimpleChatInputError("message must be a non-empty string")
@@ -2072,10 +2214,35 @@ class SimpleChatService:
 			if progress_callback is not None:
 				progress_callback(status_message)
 
+		def ensure_turn_not_expired() -> None:
+			if deadline_at is not None and time.time() >= deadline_at:
+				raise SimpleChatTimeoutError(
+					"SimpleChat turn exceeded the configured timeout"
+				)
+
+		def ensure_turn_current() -> None:
+			if not self._turn_token_is_current(chat_id, turn_token):
+				raise SimpleChatStaleTurnError(
+					"SimpleChat turn was superseded before completion"
+				)
+
+		def ensure_turn_can_continue() -> None:
+			ensure_turn_not_expired()
+			ensure_turn_current()
+
+		def turn_current_locked() -> bool:
+			return self._turn_token_is_current(chat_id, turn_token)
+
+		def clear_turn_token_locked() -> None:
+			self._clear_active_turn_token(chat_id, turn_token)
+
 		report_progress("Preparing your message...")
 		started_at = time.perf_counter()
 		clean_message = message.strip()
 		chat_hash = _chat_hash(chat_id)
+		ensure_turn_not_expired()
+		self._set_active_turn_token(chat_id, turn_token)
+		ensure_turn_can_continue()
 		with chat.lock:
 			turn_idx = sum(
 				1 for visible_message in chat.visible_messages
@@ -2134,12 +2301,14 @@ class SimpleChatService:
 		try:
 			for iteration in range(1, MAX_SIMPLE_CHAT_TOOL_ITERATIONS + 1):
 				last_iteration = iteration
+				ensure_turn_can_continue()
 				model_messages = _rehydrate_persisted_image_replays(
 					model_messages,
 					self.dispatcher.get_visual_asset,
 					self.dispatcher.tables,
 					reference_aliases,
 				)
+				ensure_turn_can_continue()
 				logger.info(
 					"Starting SimpleChat LLM call: chat_hash=%s iteration=%s model_messages=%s",
 					chat_hash,
@@ -2149,6 +2318,7 @@ class SimpleChatService:
 				report_progress("Thinking through the next step...")
 				llm_started_at = time.perf_counter()
 				responder_result = self.llm_responder(tuple(model_messages))
+				ensure_turn_can_continue()
 				raw_response, response_items, llm_usage = _coerce_llm_responder_result(
 					responder_result
 				)
@@ -2257,11 +2427,13 @@ class SimpleChatService:
 						len(validated_calls),
 					)
 					report_progress(_progress_message_for_batch(validated_calls))
+					ensure_turn_can_continue()
 					combined_content, batch_records = _dispatch_batch_parallel(
 						self.dispatcher,
 						validated_calls,
 						reference_aliases,
 					)
+					ensure_turn_can_continue()
 					if observation_builder is not None:
 						for record in batch_records:
 							observation_builder.record_tool_call(
@@ -2300,10 +2472,12 @@ class SimpleChatService:
 					continue
 
 				dispatch_started_at = time.perf_counter()
+				ensure_turn_can_continue()
 				dispatch_result = self.dispatcher.dispatch(
 					tool_request,
 					reference_aliases,
 				)
+				ensure_turn_can_continue()
 				dispatch_duration_ms = _elapsed_ms(dispatch_started_at)
 				if observation_builder is not None:
 					observation_builder.record_tool_call(
@@ -2387,12 +2561,17 @@ class SimpleChatService:
 						},
 					)
 					with chat.lock:
+						if not turn_current_locked():
+							raise SimpleChatStaleTurnError(
+								"SimpleChat turn was superseded before completion"
+							)
 						chat.messages = [dict(message) for message in model_messages]
 						chat.visible_messages.append(
 							{"role": "assistant", "content": dispatch_result.visible_response}
 						)
 						chat.reference_aliases = reference_aliases.snapshot()
 						chat.updated_at = time.time()
+						clear_turn_token_locked()
 						chat_snapshot = _snapshot_chat_for_save(chat)
 					self.store.save(chat_snapshot)
 					if observation_builder is not None:
@@ -2417,13 +2596,19 @@ class SimpleChatService:
 				report_progress("Reviewing the retrieved context...")
 		except Exception as exc:
 			duration_ms = _elapsed_ms(started_at)
+			chat_snapshot: SimpleChat | None = None
+			write_failed_observation = turn_token is None
 			with chat.lock:
-				chat.messages = [dict(message) for message in model_messages]
-				chat.reference_aliases = reference_aliases.snapshot()
-				chat.updated_at = time.time()
-				chat_snapshot = _snapshot_chat_for_save(chat)
-			self.store.save(chat_snapshot)
-			if observation_builder is not None:
+				if turn_current_locked():
+					chat.messages = [dict(message) for message in model_messages]
+					chat.reference_aliases = reference_aliases.snapshot()
+					chat.updated_at = time.time()
+					clear_turn_token_locked()
+					chat_snapshot = _snapshot_chat_for_save(chat)
+					write_failed_observation = True
+			if chat_snapshot is not None:
+				self.store.save(chat_snapshot)
+			if observation_builder is not None and write_failed_observation:
 				_write_observation_safely(
 					self.observation_writer,
 					observation_builder.failed(
@@ -2457,10 +2642,15 @@ class SimpleChatService:
 			},
 		)
 		with chat.lock:
+			if not turn_current_locked():
+				raise SimpleChatStaleTurnError(
+					"SimpleChat turn was superseded before completion"
+				)
 			chat.messages = [dict(message) for message in model_messages]
 			chat.visible_messages.append({"role": "assistant", "content": fallback})
 			chat.reference_aliases = reference_aliases.snapshot()
 			chat.updated_at = time.time()
+			clear_turn_token_locked()
 			chat_snapshot = _snapshot_chat_for_save(chat)
 		self.store.save(chat_snapshot)
 		if observation_builder is not None:
@@ -3916,8 +4106,8 @@ def _read_positive_float_env(env_var: str, default: float) -> float:
 		value = float(raw_value)
 	except ValueError as exc:
 		raise SimpleChatInputError(f"{env_var} must be a number") from exc
-	if value <= 0:
-		raise SimpleChatInputError(f"{env_var} must be greater than 0")
+	if not math.isfinite(value) or value <= 0:
+		raise SimpleChatInputError(f"{env_var} must be a finite number greater than 0")
 	return value
 
 

@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 from io import BytesIO
 import json
@@ -31,8 +32,10 @@ from backend.rag.pdf_assets import PdfChunkPageSource, PdfImageAsset, PdfRendere
 from backend.simple_chat import (
 	PostgresSimpleChatStore,
 	SYSTEM_PROMPT,
+	SimpleChat,
 	SimpleChatModelError,
 	SimpleChatService,
+	SimpleChatStaleTurnError,
 	SimpleChatStore,
 	SimpleChatToolDispatcher,
 	parse_assistant_json,
@@ -515,6 +518,166 @@ def test_simple_chat_job_queue_evicts_only_terminal_jobs_after_ttl() -> None:
 	with queue._condition:  # noqa: SLF001
 		queue._jobs[job.job_id].completed_at = time.time() - 61.0  # noqa: SLF001
 	assert queue.snapshot(job.job_id) is None
+
+
+def test_simple_chat_job_queue_rejects_nonfinite_timeout(monkeypatch) -> None:
+	monkeypatch.setenv("CARIS_SIMPLE_CHAT_JOB_TIMEOUT_SECONDS", "inf")
+	with pytest.raises(simple_chat_module.SimpleChatInputError, match="finite number"):
+		simple_chat_module.SimpleChatJobQueue(
+			object(),
+			worker_count=1,
+			max_queued_jobs=1,
+			terminal_job_retention_seconds=60.0,
+		)
+
+
+def test_simple_chat_job_queue_times_out_and_preserves_same_chat_serialization() -> None:
+	class BlockingService:
+		def __init__(self) -> None:
+			self.lock = threading.Lock()
+			self.hang_started = threading.Event()
+			self.slow_started = threading.Event()
+			self.release_hang = threading.Event()
+			self.release_slow = threading.Event()
+			self.cancelled: list[tuple[str, str | None, str]] = []
+			self.finished: list[str] = []
+
+		def handle_user_message(
+			self,
+			chat_id,
+			message,
+			user_id=None,
+			progress_callback=None,
+			deadline_at=None,
+			turn_token=None,
+		):
+			if message == "hang":
+				self.hang_started.set()
+				assert self.release_hang.wait(timeout=5)
+				return
+			if message == "slow":
+				self.slow_started.set()
+				assert self.release_slow.wait(timeout=5)
+			with self.lock:
+				self.finished.append(message)
+
+		def cancel_active_turn(self, chat_id, user_id, turn_token):
+			with self.lock:
+				self.cancelled.append((chat_id, user_id, turn_token))
+
+		def snapshot_visible_messages(self, chat_id, user_id=None):
+			with self.lock:
+				return [
+					{"role": "assistant", "content": message}
+					for message in self.finished
+				]
+
+	service = BlockingService()
+	queue = simple_chat_module.SimpleChatJobQueue(
+		service,
+		worker_count=2,
+		max_queued_jobs=10,
+		terminal_job_retention_seconds=60.0,
+		job_timeout_seconds=0.2,
+	)
+
+	job_hang = queue.enqueue("timeout-chat", "hang", user_id=None)
+	assert service.hang_started.wait(timeout=5)
+	_wait_for_queue_status(queue, job_hang.job_id, "failed")
+	assert queue.snapshot(job_hang.job_id).status_message == "The response timed out."
+	assert service.cancelled == [("timeout-chat", None, job_hang.job_id)]
+
+	job_slow = queue.enqueue("timeout-chat", "slow", user_id=None)
+	assert service.slow_started.wait(timeout=5)
+	job_after = queue.enqueue("timeout-chat", "after", user_id=None)
+	time.sleep(0.03)
+	assert queue.snapshot(job_after.job_id).status == "queued"
+
+	service.release_hang.set()
+	time.sleep(0.03)
+	assert queue.snapshot(job_after.job_id).status == "queued"
+
+	service.release_slow.set()
+	_wait_for_queue_status(queue, job_slow.job_id, "finished")
+	_wait_for_queue_status(queue, job_after.job_id, "finished")
+
+
+def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	responder_started = threading.Event()
+	responder_release = threading.Event()
+
+	def responder(_messages):
+		responder_started.set()
+		assert responder_release.wait(timeout=5)
+		return json.dumps({"type": "response_to_user", "content": "Too late."})
+
+	class DetachedCopyStore(SimpleChatStore):
+		def __init__(self) -> None:
+			self._state_lock = threading.Lock()
+			self._chat_lock = threading.Lock()
+			self._chat: SimpleChat | None = None
+
+		def get_or_create(self, chat_id: str, user_id: str | None = None) -> SimpleChat:
+			with self._state_lock:
+				if self._chat is None:
+					self._chat = SimpleChat(chat_id=chat_id, user_id=user_id)
+				return self._copy_chat(self._chat)
+
+		def get(self, chat_id: str, user_id: str | None = None) -> SimpleChat | None:
+			del chat_id, user_id
+			with self._state_lock:
+				if self._chat is None:
+					return None
+				return self._copy_chat(self._chat)
+
+		def save(self, chat: SimpleChat) -> None:
+			with self._state_lock:
+				self._chat = self._copy_chat(chat)
+
+		def _copy_chat(self, chat: SimpleChat) -> SimpleChat:
+			return SimpleChat(
+				chat_id=chat.chat_id,
+				user_id=chat.user_id,
+				created_at=chat.created_at,
+				updated_at=chat.updated_at,
+				messages=copy.deepcopy(chat.messages),
+				visible_messages=copy.deepcopy(chat.visible_messages),
+				reference_aliases=copy.deepcopy(chat.reference_aliases),
+				lock=self._chat_lock,
+			)
+
+	service = SimpleChatService(store=DetachedCopyStore(), llm_responder=responder)
+	exceptions: list[Exception] = []
+
+	def run_turn() -> None:
+		try:
+			service.handle_user_message(
+				"stale-chat",
+				"Hi",
+				turn_token="old-turn",
+				deadline_at=time.time() + 60.0,
+			)
+		except Exception as exc:
+			exceptions.append(exc)
+
+	thread = threading.Thread(target=run_turn)
+	thread.start()
+	assert responder_started.wait(timeout=5)
+
+	service.cancel_active_turn("stale-chat", None, "old-turn")
+	responder_release.set()
+	thread.join(timeout=5)
+
+	assert not thread.is_alive()
+	assert len(exceptions) == 1
+	assert isinstance(exceptions[0], SimpleChatStaleTurnError)
+	chat = service.get_chat("stale-chat")
+	assert chat is not None
+	with chat.lock:
+		assert chat.visible_messages == [{"role": "user", "content": "Hi"}]
 
 
 def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() -> None:

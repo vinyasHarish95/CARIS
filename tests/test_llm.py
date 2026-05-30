@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import backend.openai_client as openai_client_module
 import backend.llm as llm_module
 from backend.llm import (
 	LLMOutputParseError,
@@ -536,3 +537,29 @@ def test_generate_structured_llm_response_rag_ingestion_uses_mini_and_effort_non
 
 	assert calls[0]["model"] == "gpt-5.4-mini-2026-03-17"
 	assert calls[0]["reasoning"] == {"effort": "none"}
+
+
+def test_openai_client_uses_configured_timeout_and_retries(monkeypatch) -> None:
+	calls = []
+
+	class FakeOpenAI:
+		def __init__(self, **kwargs):
+			calls.append(kwargs)
+
+	monkeypatch.setenv("CARIS_OPENAI_TIMEOUT_SECONDS", "45.5")
+	monkeypatch.setenv("CARIS_OPENAI_MAX_RETRIES", "0")
+	monkeypatch.setattr(openai_client_module, "OpenAI", FakeOpenAI)
+	monkeypatch.setattr(openai_client_module, "_client", None)
+
+	client = openai_client_module.get_openai_client()
+
+	assert isinstance(client, FakeOpenAI)
+	assert calls == [{"timeout": 45.5, "max_retries": 0}]
+
+
+def test_openai_client_rejects_nonfinite_timeout(monkeypatch) -> None:
+	monkeypatch.setenv("CARIS_OPENAI_TIMEOUT_SECONDS", "nan")
+	monkeypatch.setattr(openai_client_module, "_client", None)
+
+	with pytest.raises(ValueError, match="finite number"):
+		openai_client_module.get_openai_client()

@@ -26,11 +26,21 @@ Powered by Flask. Lives in `backend`.
 
 Uses `pytest`. Lives in `tests`.
 
+The default test suite is intentionally live by default. It exercises the real
+Postgres-backed paths and includes live OpenAI smoke tests for RAG augmentation
+and embeddings, so a valid `.env`, reachable Postgres database, and usable
+`OPENAI_API_KEY` are expected when running the full suite. This is deliberate
+end-to-end coverage, not a test bug or accidental external dependency.
+
 Run tests with:
 
 ```powershell
 uv run python -m pytest
 ```
+
+Relevant live OpenAI tests are in `tests/test_augmentation.py` and
+`tests/test_embeddings.py`; live Postgres coverage is spread across the database,
+auth, observability, ingestion, retrieval, and SimpleChat tests.
 
 # Running CARIS
 

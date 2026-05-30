@@ -560,18 +560,21 @@ def _extract_usage(
 		or usage.get("completion_tokens_details")
 	)
 	input_tokens = _optional_int(
-		usage.get("input_tokens") or usage.get("prompt_tokens")
+		_first_present(usage, "input_tokens", "prompt_tokens")
 	)
 	output_tokens = _optional_int(
-		usage.get("output_tokens") or usage.get("completion_tokens")
+		_first_present(usage, "output_tokens", "completion_tokens")
 	)
 	total_tokens = _optional_int(usage.get("total_tokens"))
 	if total_tokens is None and input_tokens is not None and output_tokens is not None:
 		total_tokens = input_tokens + output_tokens
 	cached_input_tokens = _optional_int(
-		input_details.get("cached_tokens")
-		or input_details.get("cached_input_tokens")
-		or input_details.get("cache_read_input_tokens")
+		_first_present(
+			input_details,
+			"cached_tokens",
+			"cached_input_tokens",
+			"cache_read_input_tokens",
+		)
 	)
 	service_tier_actual = _optional_str(getattr(response, "service_tier", None))
 	service_tier_for_cost = service_tier_actual or service_tier_requested
@@ -668,6 +671,13 @@ def _dump_json_mapping(value: Any) -> dict[str, Any]:
 def _details_dict(value: Any) -> dict[str, Any]:
 	details = _dump_mapping_like(value)
 	return details if isinstance(details, dict) else {}
+
+
+def _first_present(mapping: Mapping[str, Any], *keys: str) -> Any:
+	for key in keys:
+		if key in mapping and mapping[key] is not None:
+			return mapping[key]
+	return None
 
 
 def _estimate_usage_cost_usd(

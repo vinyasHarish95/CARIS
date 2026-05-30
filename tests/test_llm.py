@@ -189,6 +189,42 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.as_details()["service_tier_actual"] == "default"
 
 
+def test_generate_structured_llm_response_preserves_zero_usage_fields(
+	monkeypatch,
+) -> None:
+	response = _fake_response(
+		output_text='{"type":"z"}',
+		usage={
+			"input_tokens": 0,
+			"prompt_tokens": 999,
+			"output_tokens": 0,
+			"completion_tokens": 999,
+			"total_tokens": 0,
+			"input_tokens_details": {
+				"cached_tokens": 0,
+				"cached_input_tokens": 999,
+			},
+		},
+	)
+	_install_fake_client(monkeypatch, response)
+
+	result = generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert result.usage is not None
+	assert result.usage.input_tokens == 0
+	assert result.usage.cached_input_tokens == 0
+	assert result.usage.output_tokens == 0
+	assert result.usage.total_tokens == 0
+	assert result.usage.estimated_cost_usd == 0.0
+
+
 def test_generate_structured_llm_response_raises_when_no_output(monkeypatch) -> None:
 	response = _fake_response(output_text=None, output=[])
 	_install_fake_client(monkeypatch, response)
@@ -562,4 +598,13 @@ def test_openai_client_rejects_nonfinite_timeout(monkeypatch) -> None:
 	monkeypatch.setattr(openai_client_module, "_client", None)
 
 	with pytest.raises(ValueError, match="finite number"):
+		openai_client_module.get_openai_client()
+
+
+@pytest.mark.parametrize("raw_value", ["-1", "1.5", "many"])
+def test_openai_client_rejects_invalid_max_retries(monkeypatch, raw_value) -> None:
+	monkeypatch.setenv("CARIS_OPENAI_MAX_RETRIES", raw_value)
+	monkeypatch.setattr(openai_client_module, "_client", None)
+
+	with pytest.raises(ValueError, match="CARIS_OPENAI_MAX_RETRIES"):
 		openai_client_module.get_openai_client()

@@ -12,6 +12,7 @@ from backend.rag import (
 	PdfText,
 	PreparedRagDocument,
 	RagTableNames,
+	RetrievalError,
 	RetrievalInputError,
 	connect_rag,
 	drop_rag_schema,
@@ -194,6 +195,26 @@ def test_find_similar_chunks_validates_inputs_before_db_lookup() -> None:
 			tables=TEST_TABLES,
 			embedder=fail_embedder,
 			document_filename="",
+		)
+
+
+@pytest.mark.parametrize(
+	"embedder, expected_message",
+	[
+		(lambda _texts: (), "Expected one query embedding, got 0"),
+		(lambda _texts: ((0.0,),), f"Expected embedding dimension {N_EMBD}, got 1"),
+	],
+)
+def test_find_similar_chunks_rejects_invalid_query_embedding_shape(
+	embedder,
+	expected_message,
+) -> None:
+	with pytest.raises(RetrievalError, match=expected_message):
+		find_similar_chunks(
+			"query text",
+			1,
+			tables=TEST_TABLES,
+			embedder=embedder,
 		)
 
 

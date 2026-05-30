@@ -70,6 +70,12 @@ def test_embed_texts_rejects_empty_text_before_openai_call() -> None:
 		embed_texts([""])
 
 
+@pytest.mark.parametrize("texts", [["valid", "   "], ["valid", None], [123]])
+def test_embed_texts_rejects_invalid_batch_items_before_openai_call(texts) -> None:
+	with pytest.raises(EmptyEmbeddingTextError):
+		embed_texts(texts)
+
+
 def test_embed_texts_live_openai_smoke() -> None:
 	embeddings = embed_texts(["CARIS embedding smoke test"])
 

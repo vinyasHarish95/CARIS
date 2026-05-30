@@ -1,6 +1,16 @@
 from pathlib import Path
 
-from backend.rag import PdfPageText, PdfText, chunk_pdf_text, extract_pdf_text, hash_text
+from hypothesis import given, settings, strategies as st
+import pytest
+
+from backend.rag import (
+	EmptyChunksError,
+	PdfPageText,
+	PdfText,
+	chunk_pdf_text,
+	extract_pdf_text,
+	hash_text,
+)
 from backend.rag.chunking import split_page_text
 from constants import MAX_CHUNK_CHARS
 
@@ -57,3 +67,40 @@ def test_split_page_text_splits_without_exceeding_limit() -> None:
 	assert all(chunk.strip() == chunk for chunk in chunks)
 	assert all(len(chunk) <= 10 for chunk in chunks)
 	assert chunks[-3:] == ("xxxxxxxxxx", "xxxxxxxxxx", "xxxxx")
+
+
+@given(
+	text=st.text(
+		alphabet=st.characters(min_codepoint=32, max_codepoint=126) | st.just("\n"),
+		max_size=300,
+	),
+	max_chars=st.integers(min_value=1, max_value=40),
+)
+@settings(max_examples=100, database=None)
+def test_split_page_text_property_invariants(text: str, max_chars: int) -> None:
+	chunks = split_page_text(text, max_chars=max_chars)
+
+	assert all(chunk for chunk in chunks)
+	assert all(chunk.strip() == chunk for chunk in chunks)
+	assert all(len(chunk) <= max_chars for chunk in chunks)
+	assert "".join("".join(chunk.split()) for chunk in chunks) == "".join(
+		text.strip().split()
+	)
+	if not text.strip():
+		assert chunks == ()
+
+
+def test_split_page_text_rejects_nonpositive_max_chars() -> None:
+	with pytest.raises(ValueError, match="max_chars"):
+		split_page_text("content", max_chars=0)
+
+
+def test_chunk_pdf_text_rejects_empty_extracted_pages() -> None:
+	pdf_text = PdfText(
+		filename="empty.pdf",
+		pages=(PdfPageText(page_number=1, text="   "),),
+		full_text="",
+	)
+
+	with pytest.raises(EmptyChunksError, match="empty.pdf"):
+		chunk_pdf_text(pdf_text)

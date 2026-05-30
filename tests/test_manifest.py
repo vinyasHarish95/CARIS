@@ -92,3 +92,56 @@ def test_load_manifest_rejects_nested_filenames(workspace_tmp_dir) -> None:
 
 	with pytest.raises(ManifestFormatError):
 		load_manifest(rag_docs_dir)
+
+
+def test_load_manifest_rejects_non_list_manifest(workspace_tmp_dir) -> None:
+	rag_docs_dir = workspace_tmp_dir / "rag_docs"
+	rag_docs_dir.mkdir()
+	(rag_docs_dir / "manifest.json").write_text(
+		json.dumps({"name": "Guide", "filename": "guide.pdf"}),
+		encoding="utf-8",
+	)
+
+	with pytest.raises(ManifestFormatError, match="must be a list"):
+		load_manifest(rag_docs_dir)
+
+
+def test_load_manifest_rejects_non_object_entry(workspace_tmp_dir) -> None:
+	rag_docs_dir = workspace_tmp_dir / "rag_docs"
+	rag_docs_dir.mkdir()
+	(rag_docs_dir / "manifest.json").write_text(
+		json.dumps(["guide.pdf"]),
+		encoding="utf-8",
+	)
+
+	with pytest.raises(ManifestFormatError, match="entry 0"):
+		load_manifest(rag_docs_dir)
+
+
+@pytest.mark.parametrize(
+	"entry, expected_message",
+	[
+		({"name": "", "filename": "guide.pdf"}, "invalid name"),
+		({"name": "Guide", "filename": ""}, "invalid filename"),
+		({"name": "Guide", "filename": "guide.txt"}, "must end in .pdf"),
+		({"name": "Guide", "filename": "missing.pdf"}, "missing PDF"),
+	],
+)
+def test_load_manifest_rejects_invalid_entry_values(
+	workspace_tmp_dir,
+	entry,
+	expected_message,
+) -> None:
+	rag_docs_dir = workspace_tmp_dir / "rag_docs"
+	rag_docs_dir.mkdir()
+	(rag_docs_dir / "manifest.json").write_text(
+		json.dumps([entry]),
+		encoding="utf-8",
+	)
+	if entry["filename"] == "guide.txt":
+		(rag_docs_dir / "guide.txt").write_bytes(b"not a pdf")
+	elif entry["filename"] == "guide.pdf":
+		(rag_docs_dir / "guide.pdf").write_bytes(b"%PDF-1.7\n")
+
+	with pytest.raises(ManifestFormatError, match=expected_message):
+		load_manifest(rag_docs_dir)

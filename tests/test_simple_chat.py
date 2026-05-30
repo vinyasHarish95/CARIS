@@ -992,6 +992,38 @@ def test_reference_aliaser_reuses_compact_refs() -> None:
 	assert aliaser.resolve_image_ref("img1") == image_id
 
 
+def test_reference_aliaser_normalizes_invalid_persisted_aliases() -> None:
+	chunk_id = "b" * 64
+	image_id = "pdfpage_" + "c" * 64
+	aliaser = simple_chat_module.ReferenceAliaser(
+		{
+			"chunks": {
+				"c2": chunk_id,
+				"c0": "a" * 64,
+				"bad": "d" * 64,
+				"c4": "not-a-chunk-id",
+			},
+			"images": {
+				"img5": image_id,
+				"img0": "pdfimg_" + "e" * 64 + "_0",
+				"img6": "not-an-image-id",
+			},
+			"next_chunk": 1,
+			"next_image": "bad",
+		}
+	)
+
+	assert aliaser.snapshot() == {
+		"chunks": {"c2": chunk_id},
+		"images": {"img5": image_id},
+		"next_chunk": 3,
+		"next_image": 6,
+	}
+	assert aliaser.chunk_ref(chunk_id) == "c2"
+	assert aliaser.image_ref(image_id) == "img5"
+	assert aliaser.chunk_ref("a" * 64) == "c3"
+
+
 def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> None:
 	dispatcher = SimpleChatToolDispatcher(
 		rag_query=lambda query, n_res: [_retrieved_chunk()],
@@ -1122,6 +1154,19 @@ def test_dispatcher_includes_rag_query_metrics_when_available() -> None:
 	assert payload["db_duration_ms"] == 8.25
 
 
+def test_dispatcher_returns_tool_error_for_unknown_tool() -> None:
+	dispatcher = SimpleChatToolDispatcher()
+
+	result = dispatcher.dispatch({"type": "unknown_tool"})
+	payload = json.loads(result.model_content)
+
+	assert not result.terminal
+	assert payload["type"] == "tool_error"
+	assert payload["tool_type"] == "unknown_tool"
+	assert payload["error_type"] == "SimpleChatToolInputError"
+	assert "Unknown tool type" in payload["message"]
+
+
 def test_batch_dispatch_caps_background_worker_count() -> None:
 	active_count = 0
 	max_active_count = 0
@@ -1158,6 +1203,41 @@ def test_batch_dispatch_caps_background_worker_count() -> None:
 	assert len(combined) == len(calls)
 	assert len(records) == len(calls)
 	assert max_active_count <= simple_chat_module.MAX_BATCH_TOOL_WORKERS
+
+
+@pytest.mark.parametrize(
+	"request_data, expected_message",
+	[
+		({"type": "batch", "calls": []}, "non-empty"),
+		({"type": "batch", "calls": [None]}, "must be an object"),
+		({"type": "batch", "calls": [{"type": "batch"}]}, "cannot itself be a batch"),
+		(
+			{"type": "batch", "calls": [{"type": "response_to_user"}]},
+			"cannot be response_to_user",
+		),
+		({"type": "batch", "calls": [{"type": "unknown_tool"}]}, "unknown type"),
+	],
+)
+def test_validate_batch_calls_rejects_invalid_batch_shapes(
+	request_data,
+	expected_message,
+) -> None:
+	with pytest.raises(
+		simple_chat_module.SimpleChatToolInputError,
+		match=expected_message,
+	):
+		simple_chat_module._validate_batch_calls(request_data)  # noqa: SLF001
+
+
+def test_validate_batch_calls_returns_defensive_copies() -> None:
+	request_call = {"type": "rag_neighbor", "chunk_id": "a" * 64, "direction": "above"}
+
+	calls = simple_chat_module._validate_batch_calls(  # noqa: SLF001
+		{"type": "batch", "calls": [request_call]}
+	)
+	calls[0]["chunk_id"] = "b" * 64
+
+	assert request_call["chunk_id"] == "a" * 64
 
 
 def test_dispatcher_passes_rag_query_document_filters() -> None:
@@ -1782,6 +1862,18 @@ def test_simple_chat_logs_json_parse_failure_details(monkeypatch, caplog) -> Non
 	)
 	assert parse_failure_events[0][2]["output_preview"] == (
 		"I should call RAG but this is not JSON."
+	)
+
+
+def test_coerce_llm_responder_result_rejects_unexpected_return_type() -> None:
+	with pytest.raises(SimpleChatModelError, match="llm_responder must return"):
+		simple_chat_module._coerce_llm_responder_result(object())  # noqa: SLF001
+
+
+def test_progress_message_for_unknown_tool_uses_generic_fallback() -> None:
+	assert (
+		simple_chat_module._progress_message_for_tool("unknown_tool")  # noqa: SLF001
+		== "Working on the request..."
 	)
 
 

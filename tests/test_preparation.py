@@ -117,6 +117,19 @@ def test_prepare_rag_document_aborts_after_augmented_chunk_retries() -> None:
 	assert generator_calls == 3
 
 
+def test_prepare_rag_document_rejects_invalid_retry_attempt_count() -> None:
+	entry = load_manifest()[0]
+
+	with pytest.raises(ValueError, match="positive integer"):
+		prepare_rag_document(
+			entry,
+			direct_embedder=_direct_embedder,
+			augmentation_generator=_augmentation_generator,
+			augmentation_embedder=_augmentation_embedder,
+			augmented_chunk_preparation_attempts=0,
+		)
+
+
 def test_validate_prepared_rag_document_rejects_missing_direct_embedding() -> None:
 	entry = load_manifest()[0]
 	prepared = prepare_rag_document(
@@ -158,3 +171,61 @@ def test_validate_prepared_rag_document_rejects_unknown_chunk_reference() -> Non
 
 	with pytest.raises(PreparationError):
 		validate_prepared_rag_document(broken)
+
+
+def test_validate_prepared_rag_document_rejects_invalid_embedding_types() -> None:
+	entry = load_manifest()[0]
+	prepared = prepare_rag_document(
+		entry,
+		direct_embedder=_direct_embedder,
+		augmentation_generator=_augmentation_generator,
+		augmentation_embedder=_augmentation_embedder,
+	)
+	bad_direct = DocumentChunkEmbeddingDraft(
+		dce_id="b" * 64,
+		source_dc_id=prepared.document.chunks[0].dc_id,
+		embedded_text="bad",
+		embedding=_embedding(),
+		typ="qa",
+	)
+	bad_augmented = DocumentChunkEmbeddingDraft(
+		dce_id="c" * 64,
+		source_dc_id=prepared.document.chunks[0].dc_id,
+		embedded_text="bad",
+		embedding=_embedding(),
+		typ="direct",
+	)
+
+	with pytest.raises(PreparationError, match="non-direct"):
+		validate_prepared_rag_document(
+			type(prepared)(
+				document=prepared.document,
+				direct_embeddings=(bad_direct,),
+				augmented_embeddings=prepared.augmented_embeddings,
+			)
+		)
+	with pytest.raises(PreparationError, match="invalid embedding type"):
+		validate_prepared_rag_document(
+			type(prepared)(
+				document=prepared.document,
+				direct_embeddings=prepared.direct_embeddings,
+				augmented_embeddings=(bad_augmented,),
+			)
+		)
+
+
+def test_validate_prepared_rag_document_requires_every_chunk_augmented() -> None:
+	entry = load_manifest()[0]
+	prepared = prepare_rag_document(
+		entry,
+		direct_embedder=_direct_embedder,
+		augmentation_generator=_augmentation_generator,
+		augmentation_embedder=_augmentation_embedder,
+	)
+	missing_chunk_id = prepared.document.chunks[-1].dc_id
+
+	with pytest.raises(PreparationError, match="augmented generation"):
+		validate_prepared_rag_document(
+			prepared,
+			{chunk.dc_id for chunk in prepared.document.chunks} - {missing_chunk_id},
+		)

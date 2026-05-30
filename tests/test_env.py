@@ -68,3 +68,11 @@ def test_env_import_requires_every_env_example_variable(monkeypatch, env_test_di
 
 	with pytest.raises(RuntimeError, match="MISSING_ENV must be set"):
 		_import_fresh_env_module()
+
+
+def test_env_import_rejects_empty_env_example(monkeypatch, env_test_dir) -> None:
+	monkeypatch.chdir(env_test_dir)
+	(env_test_dir / ".env.example").write_text("", encoding="utf-8")
+
+	with pytest.raises(RuntimeError, match=".env.example must define"):
+		_import_fresh_env_module()

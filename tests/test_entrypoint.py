@@ -11,6 +11,7 @@ import backend.entrypoint as entrypoint
 from config import (
 	MAX_REQUEST_BODY_BYTES,
 	MAX_REQUEST_HEADER_BYTES,
+	SESSION_COOKIE_SECURE_ENV,
 	SESSION_REFRESH_DAYS,
 	WAITRESS_THREADS_DEFAULT,
 	WAITRESS_THREADS_ENV,
@@ -193,6 +194,14 @@ def test_create_app_reads_fast_track_enabled_env(monkeypatch) -> None:
 	assert app.config["CARIS_FAST_TRACK_ENABLED"] is False
 
 
+def test_create_app_reads_secure_cookie_env(monkeypatch) -> None:
+	monkeypatch.setenv(SESSION_COOKIE_SECURE_ENV, "true")
+
+	app = create_app(secret_key_path=_secret_key_test_path("secure_cookie_env"))
+
+	assert app.config["SESSION_COOKIE_SECURE"] is True
+
+
 def test_load_server_settings_reads_host_port_and_threads_env(monkeypatch) -> None:
 	monkeypatch.setenv("CARIS_HOST", "0.0.0.0")
 	monkeypatch.setenv("CARIS_PORT", "8080")
@@ -222,10 +231,51 @@ def test_load_server_settings_rejects_invalid_port(monkeypatch) -> None:
 		load_server_settings()
 
 
+@pytest.mark.parametrize(
+	"env_var",
+	["CARIS_PORT", WAITRESS_THREADS_ENV],
+)
+def test_load_server_settings_rejects_nonpositive_integer_env(
+	monkeypatch,
+	env_var: str,
+) -> None:
+	monkeypatch.setenv(env_var, "0")
+
+	with pytest.raises(EntrypointConfigError, match="at least 1"):
+		load_server_settings()
+
+
+def test_create_app_rejects_invalid_bool_env(monkeypatch) -> None:
+	monkeypatch.setenv("CARIS_FAST_TRACK_ENABLED", "sometimes")
+
+	with pytest.raises(EntrypointConfigError, match="true or false"):
+		create_app(secret_key_path=_secret_key_test_path("invalid_bool_env"))
+
+
 def test_configure_logging_accepts_warn_alias() -> None:
 	configure_logging("WARN")
 
 	assert logging.getLogger().level == logging.WARNING
+
+
+def test_configure_logging_rejects_unknown_level() -> None:
+	with pytest.raises(EntrypointConfigError, match="CARIS_LOG_LEVEL"):
+		configure_logging("VERBOSE")
+
+
+def test_truncating_formatter_limits_long_console_lines() -> None:
+	formatter = entrypoint._TruncatingColorFormatter("%(message)s", max_chars=12)
+	record = logging.LogRecord(
+		name="test",
+		level=logging.INFO,
+		pathname=__file__,
+		lineno=1,
+		msg="abcdefghijklmnopqrstuvwxyz",
+		args=(),
+		exc_info=None,
+	)
+
+	assert formatter.format(record) == "abcdefghi..."
 
 
 class _CapturingLogHandler(logging.Handler):

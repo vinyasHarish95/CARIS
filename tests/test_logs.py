@@ -110,6 +110,33 @@ def test_write_rag_log_rejects_invalid_level(live_test_schema) -> None:
 		)
 
 
+@pytest.mark.parametrize(
+	"kwargs, expected_message",
+	[
+		({"event": ""}, "event"),
+		({"source": ""}, "source"),
+		({"run_id": "not-hex"}, "run_id"),
+		({"details": "not a mapping"}, "details"),
+	],
+)
+def test_write_rag_log_rejects_invalid_metadata(
+	live_test_schema,
+	kwargs,
+	expected_message,
+) -> None:
+	arguments = {
+		"level": "INFO",
+		"event": "test.event",
+		"details": {},
+		"tables": TEST_TABLES,
+		"source": "tests",
+	}
+	arguments.update(kwargs)
+
+	with pytest.raises(RagLogError, match=expected_message):
+		write_rag_log(**arguments)
+
+
 def test_user_input_log_details_hashes_text_by_default(monkeypatch) -> None:
 	monkeypatch.delenv(RAG_LOG_USER_INPUTS_PLAINTEXT_ENV, raising=False)
 
@@ -129,6 +156,20 @@ def test_user_input_log_details_can_include_plaintext(monkeypatch) -> None:
 	assert details["mode"] == "plaintext"
 	assert details["text"] == "patient-specific question"
 	assert len(details["sha3_256"]) == 64
+
+
+def test_user_input_log_details_explicit_plaintext_override(monkeypatch) -> None:
+	monkeypatch.setenv(RAG_LOG_USER_INPUTS_PLAINTEXT_ENV, "false")
+
+	details = user_input_log_details("patient-specific question", plaintext=True)
+
+	assert details["mode"] == "plaintext"
+	assert details["text"] == "patient-specific question"
+
+
+def test_user_input_log_details_requires_string() -> None:
+	with pytest.raises(TypeError, match="string"):
+		user_input_log_details(123)  # type: ignore[arg-type]
 
 
 def _log_details(rl_id: str) -> dict:

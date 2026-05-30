@@ -1,10 +1,13 @@
 import json
+from pathlib import Path
 import re
 import time
 
+import pytest
 from psycopg import sql
 
 from backend.auth import (
+	AuthInputError,
 	authenticate_user,
 	change_user_password,
 	create_fast_track_user,
@@ -182,6 +185,57 @@ def test_fast_track_user_and_set_password_live_tables() -> None:
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
+
+
+@pytest.mark.parametrize(
+	"username, password, role, expected_message",
+	[
+		("Patient", "correct horse battery staple", "user", "Username"),
+		("_patient", "correct horse battery staple", "user", "Username"),
+		("pa", "correct horse battery staple", "user", "Username"),
+		("patient", "short", "user", "Password"),
+		("patient", "patient correct horse battery staple", "user", "username"),
+		("patient", "correct horse battery staple", "doctor", "Role"),
+	],
+)
+def test_create_user_rejects_invalid_inputs_before_db_write(
+	username,
+	password,
+	role,
+	expected_message,
+) -> None:
+	with pytest.raises(AuthInputError, match=expected_message):
+		create_user(username, password, role, TEST_OBSERVABILITY_TABLES)
+
+
+def test_authenticate_user_rejects_invalid_inputs_without_db_lookup() -> None:
+	assert authenticate_user("Bad Username", "password", TEST_OBSERVABILITY_TABLES) is None
+	assert authenticate_user("patient", "", TEST_OBSERVABILITY_TABLES) is None
+
+
+def test_unsafe_requests_require_valid_csrf_token() -> None:
+	secret_key_path = Path(".test_tmp") / f"auth-csrf-secret-{time.time_ns()}"
+	secret_key_path.parent.mkdir(exist_ok=True)
+	try:
+		app = create_app(auth_enabled=True, secret_key_path=secret_key_path)
+
+		with app.test_client() as client:
+			response = client.post(
+				"/login",
+				json={
+					"username": "patient",
+					"password": "correct horse battery staple",
+				},
+			)
+	finally:
+		secret_key_path.unlink(missing_ok=True)
+		try:
+			secret_key_path.parent.rmdir()
+		except OSError:
+			pass
+
+	assert response.status_code == 400
+	assert b"Invalid CSRF token" in response.data
 
 
 def test_simple_chat_routes_require_login_and_pass_user_id() -> None:

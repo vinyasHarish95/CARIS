@@ -5,7 +5,11 @@ import pytest
 from psycopg import sql
 
 import backend.simple_chat as simple_chat_module
-from backend.admin_dashboard import load_admin_dashboard, load_admin_turn_detail
+from backend.admin_dashboard import (
+	load_admin_dashboard,
+	load_admin_turn_detail,
+	resolve_admin_time_window,
+)
 from backend.auth import create_user
 from backend.llm import LLMStructuredResponse, LLMUsage
 from backend.observability import TurnObservationBuilder, write_chat_turn_observation
@@ -528,6 +532,70 @@ def test_admin_activity_counts_turn_once_with_multiple_escalations() -> None:
 		drop_rag_schema(TEST_TABLES)
 
 
+def test_admin_dashboard_time_window_filters_turn_observability() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		recent_turn_id = _write_basic_observation(
+			"window-recent-chat",
+			"Recent dashboard turn.",
+			15,
+			0.15,
+		)
+		old_turn_id = _write_basic_observation(
+			"window-old-chat",
+			"Old dashboard turn.",
+			40,
+			0.4,
+		)
+		with connect_rag() as conn:
+			with conn.transaction():
+				conn.execute(
+					sql.SQL(
+						"""
+						UPDATE {}
+						SET started_at = now() - interval '2 hours',
+							responded_at = now() - interval '2 hours' + interval '1 second'
+						WHERE turn_id = %s
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_observations)
+					),
+					(old_turn_id,),
+				)
+
+		last_hour = load_admin_dashboard(
+			TEST_OBSERVABILITY_TABLES,
+			resolve_admin_time_window("1h"),
+		)
+		all_time = load_admin_dashboard(
+			TEST_OBSERVABILITY_TABLES,
+			resolve_admin_time_window("all"),
+		)
+
+		assert last_hour.time_window.key == "1h"
+		assert last_hour.summary.turn_count == 1
+		assert last_hour.summary.total_llm_calls == 1
+		assert last_hour.summary.total_tokens == 15
+		assert last_hour.summary.total_estimated_cost_usd == pytest.approx(0.15)
+		assert [row.turn_id for row in last_hour.recent_turns] == [recent_turn_id]
+		assert [row.turn_id for row in last_hour.recent_evaluations] == [recent_turn_id]
+		assert last_hour.charts.activity["turns"] == [1]
+		assert all_time.time_window.key == "all"
+		assert all_time.summary.turn_count == 2
+		assert all_time.summary.total_llm_calls == 2
+		assert all_time.summary.total_tokens == 55
+		assert all_time.summary.total_estimated_cost_usd == pytest.approx(0.55)
+		assert {row.turn_id for row in all_time.recent_turns} == {
+			recent_turn_id,
+			old_turn_id,
+		}
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def test_claim_details_persist_hidden_support_chunk_ids() -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)
@@ -592,6 +660,60 @@ def test_claim_details_persist_hidden_support_chunk_ids() -> None:
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
+
+
+def _write_basic_observation(
+	chat_id: str,
+	response_text: str,
+	total_tokens: int,
+	estimated_cost_usd: float,
+) -> str:
+	builder = TurnObservationBuilder(
+		user_id=None,
+		chat_id=chat_id,
+		turn_idx=0,
+		user_message=f"Message for {chat_id}",
+	)
+	response_tool_request = {
+		"type": "response_to_user",
+		"content": response_text,
+		"key_claims": [],
+		"assumptions": [],
+		"open_questions": [],
+		"source_agreement": {
+			"applicable": False,
+			"score": None,
+			"reason": "No sources were needed for this dashboard fixture.",
+		},
+		"confidence": {
+			"score": 90,
+			"reason": "Deterministic dashboard fixture.",
+			"uncertainty_reasons": [],
+		},
+		"escalations": [],
+	}
+	observation = builder.finish(
+		response_tool_request=response_tool_request,
+		response_text=response_text,
+		tool_iterations=0,
+		duration_ms=100.0,
+		llm_usage_records=[
+			{
+				"model": "gpt-test",
+				"reasoning_effort": "none",
+				"input_tokens": total_tokens - 5,
+				"output_tokens": 5,
+				"total_tokens": total_tokens,
+				"estimated_cost_usd": estimated_cost_usd,
+			}
+		],
+	)
+	write_chat_turn_observation(
+		observation,
+		tables=TEST_OBSERVABILITY_TABLES,
+		rag_tables=TEST_TABLES,
+	)
+	return observation.turn_id
 
 
 def _insert_test_rag_source() -> None:

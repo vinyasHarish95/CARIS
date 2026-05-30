@@ -793,6 +793,36 @@ md-checkbox {
 	margin-bottom: 16px;
 }
 
+.dashboard-controls {
+	align-items: center;
+	background: var(--caris-surface);
+	border: 1px solid var(--caris-border);
+	border-radius: var(--md-sys-shape-corner-large);
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	justify-content: space-between;
+	margin-bottom: 16px;
+	padding: 12px;
+}
+
+.filter-form {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.filter-form md-outlined-select {
+	min-width: 180px;
+}
+
+.filter-summary {
+	color: var(--caris-muted);
+	font-size: 0.88rem;
+	font-weight: 650;
+}
+
 .chart-wrap {
 	height: 280px;
 	padding: 12px;

@@ -27,6 +27,42 @@ _VALID_REVIEW_STATUSES: set[str] = {"new", "read"}
 
 
 @dataclass(frozen=True)
+class AdminTimeWindow:
+	key: str
+	label: str
+	interval_sql: str | None
+
+
+ADMIN_TIME_WINDOWS: tuple[AdminTimeWindow, ...] = (
+	AdminTimeWindow("1h", "Last 1h", "1 hour"),
+	AdminTimeWindow("24h", "Last 24h", "24 hours"),
+	AdminTimeWindow("3d", "Last 3d", "3 days"),
+	AdminTimeWindow("7d", "Last 7d", "7 days"),
+	AdminTimeWindow("14d", "Last 14d", "14 days"),
+	AdminTimeWindow("30d", "Last 30d", "30 days"),
+	AdminTimeWindow("all", "All time", None),
+)
+DEFAULT_ADMIN_TIME_WINDOW_KEY = "all"
+_ADMIN_TIME_WINDOWS_BY_KEY = {
+	time_window.key: time_window for time_window in ADMIN_TIME_WINDOWS
+}
+
+
+def admin_time_window_options() -> tuple[AdminTimeWindow, ...]:
+	return ADMIN_TIME_WINDOWS
+
+
+def resolve_admin_time_window(raw_key: str | None) -> AdminTimeWindow:
+	key = raw_key.strip().lower() if isinstance(raw_key, str) else ""
+	if not key:
+		key = DEFAULT_ADMIN_TIME_WINDOW_KEY
+	return _ADMIN_TIME_WINDOWS_BY_KEY.get(
+		key,
+		_ADMIN_TIME_WINDOWS_BY_KEY[DEFAULT_ADMIN_TIME_WINDOW_KEY],
+	)
+
+
+@dataclass(frozen=True)
 class AdminSummary:
 	user_count: int
 	admin_count: int
@@ -222,6 +258,7 @@ class AdminCharts:
 
 @dataclass(frozen=True)
 class AdminDashboard:
+	time_window: AdminTimeWindow
 	summary: AdminSummary
 	tool_usage: tuple[ToolUsageRow, ...]
 	recent_turns: tuple[RecentTurnRow, ...]
@@ -256,25 +293,32 @@ class AdminTurnDetail:
 
 def load_admin_dashboard(
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+	time_window: AdminTimeWindow | None = None,
 ) -> AdminDashboard:
 	tables.validate()
+	resolved_time_window = time_window or resolve_admin_time_window(None)
 	def _load(conn):
 		return (
-			_load_summary(conn, tables),
-			_load_tool_usage(conn, tables),
-			_load_recent_turns(conn, tables),
-			_load_escalations(conn, tables),
-			_load_top_documents(conn, tables),
-			_load_activity_days(conn, tables),
-			_load_score_buckets(conn, tables, "confidence_score"),
-			_load_score_buckets(conn, tables, "source_agreement_score"),
-			_load_retrieval_score_buckets(conn, tables),
-			_load_retrieval_issues(conn, tables),
-			_load_recent_text(conn, tables),
-			_load_recent_evaluations(conn, tables),
-			_load_user_summaries(conn, tables),
-			_load_model_usage(conn, tables),
-			_load_costly_turns(conn, tables),
+			_load_summary(conn, tables, resolved_time_window),
+			_load_tool_usage(conn, tables, resolved_time_window),
+			_load_recent_turns(conn, tables, resolved_time_window),
+			_load_escalations(conn, tables, resolved_time_window),
+			_load_top_documents(conn, tables, resolved_time_window),
+			_load_activity_days(conn, tables, resolved_time_window),
+			_load_score_buckets(conn, tables, "confidence_score", resolved_time_window),
+			_load_score_buckets(
+				conn,
+				tables,
+				"source_agreement_score",
+				resolved_time_window,
+			),
+			_load_retrieval_score_buckets(conn, tables, resolved_time_window),
+			_load_retrieval_issues(conn, tables, resolved_time_window),
+			_load_recent_text(conn, tables, resolved_time_window),
+			_load_recent_evaluations(conn, tables, resolved_time_window),
+			_load_user_summaries(conn, tables, resolved_time_window),
+			_load_model_usage(conn, tables, resolved_time_window),
+			_load_costly_turns(conn, tables, resolved_time_window),
 		)
 
 	(
@@ -304,6 +348,7 @@ def load_admin_dashboard(
 		model_usage,
 	)
 	return AdminDashboard(
+		time_window=resolved_time_window,
 		summary=summary,
 		tool_usage=tool_usage,
 		recent_turns=recent_turns,
@@ -411,127 +456,170 @@ def update_escalation_review(
 	run_rag_transaction(_update)
 
 
-def _load_summary(conn, tables: ObservabilityTableNames) -> AdminSummary:
+def _time_window_filter(
+	time_window: AdminTimeWindow,
+	table_alias: str = "t",
+	column_name: str = "started_at",
+):
+	if time_window.interval_sql is None:
+		return sql.SQL("TRUE")
+	return sql.SQL("{}.{} >= now() - {}::interval").format(
+		sql.Identifier(table_alias),
+		sql.Identifier(column_name),
+		sql.Literal(time_window.interval_sql),
+	)
+
+
+def _load_summary(
+	conn,
+	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
+) -> AdminSummary:
 	row = conn.execute(
 		sql.SQL(
 			"""
+			WITH window_turns AS (
+				SELECT t.*
+				FROM {} t
+				WHERE {}
+			),
+			window_evaluations AS (
+				SELECT e.*
+				FROM {} e
+				JOIN window_turns t ON t.turn_id = e.turn_id
+			),
+			window_tools AS (
+				SELECT tc.*
+				FROM {} tc
+				JOIN window_turns t ON t.turn_id = tc.turn_id
+			),
+			window_retrievals AS (
+				SELECT r.*
+				FROM {} r
+				JOIN window_tools tc ON tc.tool_call_id = r.tool_call_id
+			),
+			window_claims AS (
+				SELECT c.*
+				FROM {} c
+				JOIN window_turns t ON t.turn_id = c.turn_id
+			),
+			window_notes AS (
+				SELECT n.*
+				FROM {} n
+				JOIN window_turns t ON t.turn_id = n.turn_id
+			),
+			window_escalations AS (
+				SELECT es.*
+				FROM {} es
+				JOIN window_turns t ON t.turn_id = es.turn_id
+			)
 			SELECT
 				(SELECT count(*) FROM {}) AS user_count,
 				(SELECT count(*) FROM {} WHERE role = 'admin') AS admin_count,
-				(SELECT count(*) FROM {}) AS turn_count,
-				(SELECT count(*) FROM {} WHERE status = 'finished') AS finished_turn_count,
-				(SELECT count(*) FROM {} WHERE status = 'failed') AS failed_turn_count,
-				(SELECT count(*) FROM {} WHERE status = 'iteration_cap') AS iteration_cap_count,
-				(SELECT avg(duration_ms) FROM {} WHERE duration_ms IS NOT NULL) AS avg_duration_ms,
+				(SELECT count(*) FROM window_turns) AS turn_count,
+				(SELECT count(*) FROM window_turns WHERE status = 'finished')
+					AS finished_turn_count,
+				(SELECT count(*) FROM window_turns WHERE status = 'failed')
+					AS failed_turn_count,
+				(SELECT count(*) FROM window_turns WHERE status = 'iteration_cap')
+					AS iteration_cap_count,
+				(SELECT avg(duration_ms) FROM window_turns WHERE duration_ms IS NOT NULL)
+					AS avg_duration_ms,
 				(
 					SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
-					FROM {}
+					FROM window_turns
 					WHERE duration_ms IS NOT NULL
 				) AS p95_duration_ms,
-				(SELECT avg(confidence_score) FROM {}) AS avg_confidence_score,
-				(SELECT avg(source_agreement_score) FROM {}) AS avg_source_agreement_score,
+				(SELECT avg(confidence_score) FROM window_evaluations)
+					AS avg_confidence_score,
+				(SELECT avg(source_agreement_score) FROM window_evaluations)
+					AS avg_source_agreement_score,
 				(
 					SELECT avg(evidence_density_per_100_words)
-					FROM {}
+					FROM window_turns
 					WHERE evidence_density_per_100_words IS NOT NULL
 				) AS avg_evidence_density,
-				(SELECT count(*) FROM {}) AS total_tool_calls,
+				(SELECT count(*) FROM window_tools) AS total_tool_calls,
 				(
 					SELECT coalesce(sum(
 						(NULLIF(details #>> '{{llm_usage,total,call_count}}', ''))::numeric
 					), 0)
-					FROM {}
+					FROM window_turns
 				) AS total_llm_calls,
 				(
 					SELECT coalesce(sum(
 						(NULLIF(details #>> '{{llm_usage,total,input_tokens}}', ''))::numeric
 					), 0)
-					FROM {}
+					FROM window_turns
 				) AS total_input_tokens,
 				(
 					SELECT coalesce(sum(
 						(NULLIF(details #>> '{{llm_usage,total,output_tokens}}', ''))::numeric
 					), 0)
-					FROM {}
+					FROM window_turns
 				) AS total_output_tokens,
 				(
 					SELECT coalesce(sum(
 						(NULLIF(details #>> '{{llm_usage,total,total_tokens}}', ''))::numeric
 					), 0)
-					FROM {}
+					FROM window_turns
 				) AS total_tokens,
 				(
 					SELECT sum(
 						(NULLIF(details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
 					)
-					FROM {}
+					FROM window_turns
 				) AS total_estimated_cost_usd,
 				(
 					SELECT avg(
 						(NULLIF(details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
 					)
-					FROM {}
+					FROM window_turns
 				) AS avg_estimated_cost_usd,
 				(
 					SELECT coalesce(sum((NULLIF(details ->> 'image_count', ''))::numeric), 0)
-					FROM {}
+					FROM window_turns
 				) AS total_response_image_count,
-				(SELECT coalesce(sum(citation_count), 0) FROM {}) AS total_citations,
-				(SELECT count(*) FROM {}) AS total_claims,
-				(SELECT count(*) FROM {}) AS total_notes,
-				(SELECT count(*) FROM {}) AS retrieval_count,
-				(SELECT count(*) FROM {} WHERE returned_count = 0) AS empty_retrieval_count,
+				(SELECT coalesce(sum(citation_count), 0) FROM window_turns)
+					AS total_citations,
+				(SELECT count(*) FROM window_claims) AS total_claims,
+				(SELECT count(*) FROM window_notes) AS total_notes,
+				(SELECT count(*) FROM window_retrievals) AS retrieval_count,
+				(SELECT count(*) FROM window_retrievals WHERE returned_count = 0)
+					AS empty_retrieval_count,
 				(
 					SELECT count(*)
-					FROM {}
+					FROM window_retrievals
 					WHERE score_top IS NOT NULL AND score_top < {}
 				) AS low_retrieval_score_count,
-				(SELECT count(*) FROM {} WHERE review_status = 'new') AS unread_escalation_count,
-				(SELECT count(*) FROM {}) AS total_escalation_count,
+				(SELECT count(*) FROM window_escalations WHERE review_status = 'new')
+					AS unread_escalation_count,
+				(SELECT count(*) FROM window_escalations) AS total_escalation_count,
 				(
 					SELECT count(*)
-					FROM {}
+					FROM window_evaluations
 					WHERE confidence_score IS NOT NULL AND confidence_score < {}
 				) AS low_confidence_turn_count,
 				(
 					SELECT count(*)
-					FROM {}
+					FROM window_evaluations
 					WHERE source_agreement_score IS NOT NULL
 						AND source_agreement_score < {}
 				) AS low_agreement_turn_count
 			"""
 		).format(
-			sql.Identifier(tables.users),
-			sql.Identifier(tables.users),
 			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
+			_time_window_filter(time_window),
 			sql.Identifier(tables.chat_turn_evaluations),
-			sql.Identifier(tables.chat_turn_evaluations),
-			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.chat_tool_call_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.chat_turn_observations),
+			sql.Identifier(tables.chat_rag_retrieval_observations),
 			sql.Identifier(tables.chat_response_claims),
 			sql.Identifier(tables.chat_turn_notes),
-			sql.Identifier(tables.chat_rag_retrieval_observations),
-			sql.Identifier(tables.chat_rag_retrieval_observations),
-			sql.Identifier(tables.chat_rag_retrieval_observations),
+			sql.Identifier(tables.chat_turn_escalations),
+			sql.Identifier(tables.users),
+			sql.Identifier(tables.users),
 			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
-			sql.Identifier(tables.chat_turn_escalations),
-			sql.Identifier(tables.chat_turn_escalations),
-			sql.Identifier(tables.chat_turn_evaluations),
 			sql.Literal(ADMIN_LOW_CONFIDENCE_THRESHOLD),
-			sql.Identifier(tables.chat_turn_evaluations),
 			sql.Literal(ADMIN_LOW_AGREEMENT_THRESHOLD),
 		)
 	).fetchone()
@@ -571,23 +659,30 @@ def _load_summary(conn, tables: ObservabilityTableNames) -> AdminSummary:
 def _load_tool_usage(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[ToolUsageRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
 			"""
 			SELECT
-				tool_type,
+				tc.tool_type,
 				count(*) AS call_count,
-				avg(duration_ms) AS avg_duration_ms,
-				percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
-					FILTER (WHERE duration_ms IS NOT NULL) AS p95_duration_ms,
-				count(*) FILTER (WHERE status = 'failed') AS failed_count
-			FROM {}
-			GROUP BY tool_type
-			ORDER BY tool_type
+				avg(tc.duration_ms) AS avg_duration_ms,
+				percentile_cont(0.95) WITHIN GROUP (ORDER BY tc.duration_ms)
+					FILTER (WHERE tc.duration_ms IS NOT NULL) AS p95_duration_ms,
+				count(*) FILTER (WHERE tc.status = 'failed') AS failed_count
+			FROM {} tc
+			JOIN {} t ON t.turn_id = tc.turn_id
+			WHERE {}
+			GROUP BY tc.tool_type
+			ORDER BY tc.tool_type
 			LIMIT 30
 			"""
-		).format(sql.Identifier(tables.chat_tool_call_observations))
+		).format(
+			sql.Identifier(tables.chat_tool_call_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			_time_window_filter(time_window),
+		)
 	).fetchall()
 	return tuple(
 		ToolUsageRow(
@@ -605,6 +700,7 @@ def _load_tool_usage(
 def _load_recent_turns(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[RecentTurnRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -626,6 +722,7 @@ def _load_recent_turns(
 			LEFT JOIN {} u ON u.user_id = t.user_id
 			LEFT JOIN {} e ON e.turn_id = t.turn_id
 			LEFT JOIN {} es ON es.turn_id = t.turn_id
+			WHERE {}
 			GROUP BY
 				t.turn_id,
 				t.started_at,
@@ -646,6 +743,7 @@ def _load_recent_turns(
 			sql.Identifier(tables.users),
 			sql.Identifier(tables.chat_turn_evaluations),
 			sql.Identifier(tables.chat_turn_escalations),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	return tuple(
@@ -670,6 +768,7 @@ def _load_recent_turns(
 def _load_escalations(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[EscalationRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -689,6 +788,7 @@ def _load_escalations(
 			FROM {} es
 			JOIN {} t ON t.turn_id = es.turn_id
 			LEFT JOIN {} u ON u.user_id = t.user_id
+			WHERE {}
 			ORDER BY
 				CASE es.review_status
 					WHEN 'new' THEN 0
@@ -702,6 +802,7 @@ def _load_escalations(
 			sql.Identifier(tables.chat_turn_escalations),
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.users),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	return tuple(
@@ -725,25 +826,34 @@ def _load_escalations(
 def _load_top_documents(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[TopDocumentRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
 			"""
 			SELECT
-				document_name,
-				filename,
+				rc.document_name,
+				rc.filename,
 				count(*) AS chunk_count,
-				avg(score) AS avg_score,
-				count(*) FILTER (WHERE score IS NOT NULL AND score < {})
+				avg(rc.score) AS avg_score,
+				count(*) FILTER (WHERE rc.score IS NOT NULL AND rc.score < {})
 					AS low_score_count
-			FROM {}
-			GROUP BY document_name, filename
-			ORDER BY chunk_count DESC, document_name ASC, filename ASC
+			FROM {} rc
+			JOIN {} r ON r.retrieval_id = rc.retrieval_id
+			JOIN {} tc ON tc.tool_call_id = r.tool_call_id
+			JOIN {} t ON t.turn_id = tc.turn_id
+			WHERE {}
+			GROUP BY rc.document_name, rc.filename
+			ORDER BY chunk_count DESC, rc.document_name ASC, rc.filename ASC
 			LIMIT 30
 			"""
 		).format(
 			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
 			sql.Identifier(tables.chat_rag_retrieval_chunks),
+			sql.Identifier(tables.chat_rag_retrieval_observations),
+			sql.Identifier(tables.chat_tool_call_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	return tuple(
@@ -761,6 +871,7 @@ def _load_top_documents(
 def _load_activity_days(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[ActivityDayRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -780,7 +891,7 @@ def _load_activity_days(
 					), 0) AS total_tokens
 				FROM {} t
 				LEFT JOIN {} e ON e.turn_id = t.turn_id
-				WHERE t.started_at >= now() - interval '30 days'
+				WHERE {}
 				GROUP BY day
 			),
 			escalation_days AS (
@@ -789,7 +900,7 @@ def _load_activity_days(
 					count(es.escalation_id) AS escalation_count
 				FROM {} t
 				JOIN {} es ON es.turn_id = t.turn_id
-				WHERE t.started_at >= now() - interval '30 days'
+				WHERE {}
 				GROUP BY day
 			)
 			SELECT
@@ -808,8 +919,10 @@ def _load_activity_days(
 		).format(
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.chat_turn_evaluations),
+			_time_window_filter(time_window),
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.chat_turn_escalations),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	return tuple(
@@ -831,9 +944,11 @@ def _load_score_buckets(
 	conn,
 	tables: ObservabilityTableNames,
 	column_name: str,
+	time_window: AdminTimeWindow,
 ) -> tuple[ScoreBucketRow, ...]:
 	if column_name not in {"confidence_score", "source_agreement_score"}:
 		raise ValueError("unsupported score column")
+	score_column = sql.SQL("e.{}").format(sql.Identifier(column_name))
 	rows = conn.execute(
 		sql.SQL(
 			"""
@@ -846,7 +961,9 @@ def _load_score_buckets(
 						WHEN {} < 75 THEN '50-74'
 						ELSE '75-100'
 					END AS bucket
-				FROM {}
+				FROM {} e
+				JOIN {} t ON t.turn_id = e.turn_id
+				WHERE {}
 			)
 			SELECT bucket, count(*) AS count
 			FROM scored
@@ -861,11 +978,13 @@ def _load_score_buckets(
 				END
 			"""
 		).format(
-			sql.Identifier(column_name),
-			sql.Identifier(column_name),
-			sql.Identifier(column_name),
-			sql.Identifier(column_name),
+			score_column,
+			score_column,
+			score_column,
+			score_column,
 			sql.Identifier(tables.chat_turn_evaluations),
+			sql.Identifier(tables.chat_turn_observations),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	return tuple(ScoreBucketRow(bucket=row[0], count=int(row[1])) for row in rows)
@@ -874,6 +993,7 @@ def _load_score_buckets(
 def _load_retrieval_score_buckets(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[ScoreBucketRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -881,13 +1001,17 @@ def _load_retrieval_score_buckets(
 			WITH scored AS (
 				SELECT
 					CASE
-						WHEN score IS NULL THEN 'missing'
-						WHEN score < 0.50 THEN '<0.50'
-						WHEN score < 0.70 THEN '0.50-0.69'
-						WHEN score < 0.85 THEN '0.70-0.84'
+						WHEN rc.score IS NULL THEN 'missing'
+						WHEN rc.score < 0.50 THEN '<0.50'
+						WHEN rc.score < 0.70 THEN '0.50-0.69'
+						WHEN rc.score < 0.85 THEN '0.70-0.84'
 						ELSE '0.85-1.00'
 					END AS bucket
-				FROM {}
+				FROM {} rc
+				JOIN {} r ON r.retrieval_id = rc.retrieval_id
+				JOIN {} tc ON tc.tool_call_id = r.tool_call_id
+				JOIN {} t ON t.turn_id = tc.turn_id
+				WHERE {}
 			)
 			SELECT bucket, count(*) AS count
 			FROM scored
@@ -901,7 +1025,13 @@ def _load_retrieval_score_buckets(
 					ELSE 4
 				END
 			"""
-		).format(sql.Identifier(tables.chat_rag_retrieval_chunks))
+		).format(
+			sql.Identifier(tables.chat_rag_retrieval_chunks),
+			sql.Identifier(tables.chat_rag_retrieval_observations),
+			sql.Identifier(tables.chat_tool_call_observations),
+			sql.Identifier(tables.chat_turn_observations),
+			_time_window_filter(time_window),
+		)
 	).fetchall()
 	return tuple(ScoreBucketRow(bucket=row[0], count=int(row[1])) for row in rows)
 
@@ -909,6 +1039,7 @@ def _load_retrieval_score_buckets(
 def _load_retrieval_issues(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[RetrievalQualityRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -930,9 +1061,10 @@ def _load_retrieval_issues(
 			JOIN {} tc ON tc.tool_call_id = r.tool_call_id
 			JOIN {} t ON t.turn_id = tc.turn_id
 			LEFT JOIN {} u ON u.user_id = t.user_id
-			WHERE r.returned_count = 0
+			WHERE {}
+				AND (r.returned_count = 0
 				OR (r.score_top IS NOT NULL AND r.score_top < {})
-				OR r.range_exhausted = true
+				OR r.range_exhausted = true)
 			ORDER BY t.started_at DESC
 			LIMIT 30
 			"""
@@ -941,6 +1073,7 @@ def _load_retrieval_issues(
 			sql.Identifier(tables.chat_tool_call_observations),
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.users),
+			_time_window_filter(time_window),
 			sql.Literal(ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD),
 		)
 	).fetchall()
@@ -966,6 +1099,7 @@ def _load_retrieval_issues(
 def _load_recent_text(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[RecentTextRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -987,6 +1121,7 @@ def _load_recent_text(
 				JOIN {} t ON t.turn_id = c.turn_id
 				LEFT JOIN {} u ON u.user_id = t.user_id
 				LEFT JOIN {} cc ON cc.claim_id = c.claim_id
+				WHERE {}
 				GROUP BY
 					t.turn_id,
 					t.started_at,
@@ -1014,6 +1149,7 @@ def _load_recent_text(
 				FROM {} n
 				JOIN {} t ON t.turn_id = n.turn_id
 				LEFT JOIN {} u ON u.user_id = t.user_id
+				WHERE {}
 			)
 			SELECT
 				turn_id,
@@ -1036,9 +1172,11 @@ def _load_recent_text(
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.users),
 			sql.Identifier(tables.chat_response_claim_citations),
+			_time_window_filter(time_window),
 			sql.Identifier(tables.chat_turn_notes),
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.users),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	return tuple(
@@ -1062,6 +1200,7 @@ def _load_recent_text(
 def _load_recent_evaluations(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[RecentEvaluationRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -1081,6 +1220,7 @@ def _load_recent_evaluations(
 			FROM {} e
 			JOIN {} t ON t.turn_id = e.turn_id
 			LEFT JOIN {} u ON u.user_id = t.user_id
+			WHERE {}
 			ORDER BY t.started_at DESC
 			LIMIT 30
 			"""
@@ -1088,6 +1228,7 @@ def _load_recent_evaluations(
 			sql.Identifier(tables.chat_turn_evaluations),
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.users),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	rows_out: list[RecentEvaluationRow] = []
@@ -1118,6 +1259,7 @@ def _load_recent_evaluations(
 def _load_user_summaries(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[UserSummaryRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -1134,6 +1276,7 @@ def _load_user_summaries(
 				LEFT JOIN {} u ON u.user_id = t.user_id
 				LEFT JOIN {} e ON e.turn_id = t.turn_id
 				LEFT JOIN {} es ON es.turn_id = t.turn_id
+				WHERE {}
 				GROUP BY
 					t.turn_id,
 					u.username,
@@ -1158,6 +1301,7 @@ def _load_user_summaries(
 			sql.Identifier(tables.users),
 			sql.Identifier(tables.chat_turn_evaluations),
 			sql.Identifier(tables.chat_turn_escalations),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	return tuple(
@@ -1176,6 +1320,7 @@ def _load_user_summaries(
 def _load_model_usage(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[ModelUsageRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -1194,17 +1339,21 @@ def _load_model_usage(
 					AS total_tokens,
 				sum((NULLIF(call ->> 'estimated_cost_usd', ''))::numeric)
 					AS estimated_cost_usd
-			FROM {},
+			FROM {} t,
 				LATERAL jsonb_array_elements(
-					coalesce(details -> 'llm_usage' -> 'calls', '[]'::jsonb)
+					coalesce(t.details -> 'llm_usage' -> 'calls', '[]'::jsonb)
 				) AS call
+			WHERE {}
 			GROUP BY model, reasoning_effort
 			ORDER BY coalesce(sum((NULLIF(call ->> 'estimated_cost_usd', ''))::numeric), 0) DESC,
 				call_count DESC,
 				model ASC,
 				reasoning_effort ASC NULLS LAST
 			"""
-		).format(sql.Identifier(tables.chat_turn_observations))
+		).format(
+			sql.Identifier(tables.chat_turn_observations),
+			_time_window_filter(time_window),
+		)
 	).fetchall()
 	return _model_usage_rows_from_raw(rows)
 
@@ -1286,6 +1435,7 @@ def _model_label(model: Any, reasoning_effort: Any) -> str:
 def _load_costly_turns(
 	conn,
 	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
 ) -> tuple[CostlyTurnRow, ...]:
 	rows = conn.execute(
 		sql.SQL(
@@ -1311,12 +1461,14 @@ def _load_costly_turns(
 			FROM {} t
 			LEFT JOIN {} u ON u.user_id = t.user_id
 			WHERE t.details ? 'llm_usage'
+				AND {}
 			ORDER BY estimated_cost_usd DESC NULLS LAST, t.started_at DESC
 			LIMIT 30
 			"""
 		).format(
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.users),
+			_time_window_filter(time_window),
 		)
 	).fetchall()
 	return tuple(

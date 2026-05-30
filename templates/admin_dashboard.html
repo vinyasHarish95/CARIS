@@ -89,7 +89,7 @@
 	</md-dialog>
 {%- endmacro %}
 
-{% macro escalation_table(escalations) -%}
+{% macro escalation_table(escalations, time_window) -%}
 	<div class="table-wrap">
 		<table>
 			<thead>
@@ -115,7 +115,8 @@
 						<td class="private-text">{{ private_text(escalation.reason_text, escalation.reason_logging_mode, escalation.reason_hash) }}</td>
 						<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=escalation.turn_id) }}">Open</a></td>
 						<td>
-							<form class="review-form" method="post" action="{{ url_for('admin_escalation_review', escalation_id=escalation.escalation_id) }}">
+							{% set review_action = url_for('admin_escalation_review', escalation_id=escalation.escalation_id, window=time_window.key) if time_window.key != "all" else url_for('admin_escalation_review', escalation_id=escalation.escalation_id) %}
+							<form class="review-form" method="post" action="{{ review_action }}">
 								<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 								<input type="hidden" name="review_status" value="{{ 'read' if escalation.review_status == 'new' else 'new' }}">
 								<md-filled-button type="submit">
@@ -145,6 +146,23 @@
 				</md-outlined-button>
 			</nav>
 		</header>
+
+		<section class="dashboard-controls" aria-label="Dashboard filters">
+			<form class="filter-form" method="get" action="{{ url_for('admin_dashboard') }}" data-window-filter-form>
+				<md-outlined-select name="window" label="Window" value="{{ dashboard.time_window.key }}" data-window-select>
+					{% for option in time_window_options %}
+						<md-select-option value="{{ option.key }}" {{ "selected" if option.key == dashboard.time_window.key else "" }}>
+							<div slot="headline">{{ option.label }}</div>
+						</md-select-option>
+					{% endfor %}
+				</md-outlined-select>
+				<md-filled-tonal-button type="submit">
+					<md-icon slot="icon">filter_alt</md-icon>
+					Apply
+				</md-filled-tonal-button>
+			</form>
+			<div class="filter-summary">{{ dashboard.time_window.label }}</div>
+		</section>
 
 		<section class="metrics" aria-label="Summary metrics">
 			<div class="metric">
@@ -193,9 +211,9 @@
 				<div class="metric-sub">calls captured</div>
 			</div>
 			<div class="metric">
-				<div class="metric-label">Users</div>
+				<div class="metric-label">Accounts</div>
 				<div class="metric-value">{{ dashboard.summary.user_count }}</div>
-				<div class="metric-sub">{{ dashboard.summary.admin_count }} admins</div>
+				<div class="metric-sub">{{ dashboard.summary.admin_count }} admins total</div>
 			</div>
 			<div class="metric">
 				<div class="metric-label">Tool Calls</div>
@@ -261,7 +279,7 @@
 			{% set unread_escalations = dashboard.escalations|selectattr("review_status", "equalto", "new")|list %}
 			{% set read_escalations = dashboard.escalations|selectattr("review_status", "equalto", "read")|list %}
 			{% if unread_escalations %}
-				{{ escalation_table(unread_escalations) }}
+				{{ escalation_table(unread_escalations, dashboard.time_window) }}
 			{% elif read_escalations %}
 				<div class="empty">No unread escalation rows.</div>
 			{% else %}
@@ -270,7 +288,7 @@
 			{% if read_escalations %}
 				<details class="escalation-read-block">
 					<summary>Read escalations ({{ read_escalations|length }})</summary>
-					{{ escalation_table(read_escalations) }}
+					{{ escalation_table(read_escalations, dashboard.time_window) }}
 				</details>
 			{% endif %}
 		</section>
@@ -712,9 +730,25 @@
 			}
 		}
 
+		function wireWindowFilter() {
+			const select = document.querySelector("[data-window-select]");
+			const form = document.querySelector("[data-window-filter-form]");
+			if (!select || !form) {
+				return;
+			}
+			select.addEventListener("change", () => {
+				if (typeof form.requestSubmit === "function") {
+					form.requestSubmit();
+					return;
+				}
+				form.submit();
+			});
+		}
+
 		window.addEventListener("load", () => {
 			renderMarkdownFields();
 			wireConfidenceDialogs();
+			wireWindowFilter();
 			if (!window.Chart) {
 				return;
 			}

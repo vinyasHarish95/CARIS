@@ -29,8 +29,10 @@ from psycopg import sql
 from psycopg.errors import UniqueViolation
 
 from backend.admin_dashboard import (
+	admin_time_window_options,
 	load_admin_dashboard,
 	load_admin_turn_detail,
+	resolve_admin_time_window,
 	update_escalation_review,
 )
 from backend.rag import (
@@ -598,9 +600,11 @@ def register_auth_routes(
 	@app.get("/admin")
 	@admin_required
 	def admin_dashboard():
+		time_window = resolve_admin_time_window(request.args.get("window"))
 		return render_template(
 			"admin_dashboard.html",
-			dashboard=load_admin_dashboard(tables),
+			dashboard=load_admin_dashboard(tables, time_window),
+			time_window_options=admin_time_window_options(),
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)
@@ -646,7 +650,12 @@ def register_auth_routes(
 			return "Invalid review status.", 400
 		if request.is_json:
 			return jsonify({"status": "ok"})
-		return redirect(url_for("admin_dashboard"), code=303)
+		redirect_kwargs = {}
+		if request.args.get("window"):
+			redirect_kwargs["window"] = resolve_admin_time_window(
+				request.args.get("window")
+			).key
+		return redirect(url_for("admin_dashboard", **redirect_kwargs), code=303)
 
 
 def _load_session_user() -> User | None:

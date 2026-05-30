@@ -328,6 +328,14 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 						),
 						(escalation_id,),
 					).fetchone()[0]
+			window_admin_response = client.get("/admin?window=1h")
+			mark_read_window_response = client.post(
+				f"/admin/escalations/{escalation_id}?window=1h",
+				data={
+					"csrf_token": _extract_csrf_token(window_admin_response.data),
+					"review_status": "read",
+				},
+			)
 
 		assert unauthenticated.status_code == 303
 		assert unauthenticated.headers["Location"].startswith("/login?next=")
@@ -351,6 +359,16 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"CARIS Admin" in admin_response.data
 		assert b"Admin dashboard" in admin_response.data
 		assert b"New chat" in admin_response.data
+		assert b"Dashboard filters" in admin_response.data
+		assert b'md-outlined-select name="window"' in admin_response.data
+		assert b"Last 1h" in admin_response.data
+		assert b"Last 24h" in admin_response.data
+		assert b"Last 3d" in admin_response.data
+		assert b"Last 7d" in admin_response.data
+		assert b"Last 14d" in admin_response.data
+		assert b"Last 30d" in admin_response.data
+		assert b"All time" in admin_response.data
+		assert b"filter_alt" in admin_response.data
 		assert b"160.8K" in admin_response.data
 		assert b"154.7K in, 6.1K out" in admin_response.data
 		assert b"calls captured" in admin_response.data
@@ -409,6 +427,14 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert mark_unread_json_response.get_json() == {"status": "ok"}
 		assert review_status_after_json == "new"
 		assert b"Mark as read" in unread_admin_response.data
+		assert window_admin_response.status_code == 200
+		assert b'value="1h"' in window_admin_response.data
+		assert (
+			f'/admin/escalations/{escalation_id}?window=1h'.encode("utf-8")
+			in window_admin_response.data
+		)
+		assert mark_read_window_response.status_code == 303
+		assert mark_read_window_response.headers["Location"] == "/admin?window=1h"
 		assert seen_user_ids == [user.user_id]
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)

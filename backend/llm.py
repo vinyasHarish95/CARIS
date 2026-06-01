@@ -26,7 +26,7 @@ text, the JSON schema, the schema name, and the per-call
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
 import logging
@@ -296,6 +296,7 @@ def generate_structured_llm_response(
 	schema: Mapping[str, Any],
 	schema_name: str,
 	max_output_tokens: int,
+	on_output_text_delta: Callable[[str], None] | None = None,
 ) -> LLMStructuredResponse:
 	"""Run a structured-output Responses API call subject to LLM policy."""
 	if tier not in _TIER_CONFIGS:
@@ -344,7 +345,14 @@ def generate_structured_llm_response(
 	if tier_config.include_encrypted_reasoning:
 		create_kwargs["include"] = ["reasoning.encrypted_content"]
 	try:
-		response = client.responses.create(**create_kwargs)
+		if on_output_text_delta is None:
+			response = client.responses.create(**create_kwargs)
+		else:
+			response = _stream_responses_create(
+				client,
+				create_kwargs,
+				on_output_text_delta,
+			)
 	except Exception as exc:
 		# Surface the API error body when present (the OpenAI SDK exposes it via
 		# `.response.text` / `.body`). Bare logs like "404 Not Found" are useless;
@@ -394,6 +402,60 @@ def generate_structured_llm_response(
 		output_items=output_items,
 		usage=usage,
 	)
+
+
+def _stream_responses_create(
+	client: Any,
+	create_kwargs: Mapping[str, Any],
+	on_output_text_delta: Callable[[str], None],
+) -> Any:
+	"""Create a Responses API stream and return its final Response object."""
+	item_phases: dict[str, str] = {}
+	with client.responses.stream(**dict(create_kwargs)) as stream:
+		for event in stream:
+			_record_stream_item_phase(event, item_phases)
+			if _event_value(event, "type") != "response.output_text.delta":
+				continue
+			if not _should_forward_stream_text_delta(event, item_phases):
+				continue
+			delta = _event_value(event, "delta")
+			if isinstance(delta, str) and delta:
+				on_output_text_delta(delta)
+		return stream.get_final_response()
+
+
+def _record_stream_item_phase(
+	event: Any,
+	item_phases: dict[str, str],
+) -> None:
+	if _event_value(event, "type") != "response.output_item.added":
+		return
+	item = _event_value(event, "item")
+	item_id = _mapping_or_attr(item, "id") or _event_value(event, "item_id")
+	phase = _mapping_or_attr(item, "phase")
+	if isinstance(item_id, str) and isinstance(phase, str) and phase:
+		item_phases[item_id] = phase
+
+
+def _should_forward_stream_text_delta(
+	event: Any,
+	item_phases: Mapping[str, str],
+) -> bool:
+	item_id = _event_value(event, "item_id")
+	if not isinstance(item_id, str):
+		return True
+	phase = item_phases.get(item_id)
+	if phase is None:
+		return True
+	return phase == "final_answer"
+
+
+def _event_value(event: Any, key: str) -> Any:
+	return event.get(key) if isinstance(event, Mapping) else getattr(event, key, None)
+
+
+def _mapping_or_attr(value: Any, key: str) -> Any:
+	return value.get(key) if isinstance(value, Mapping) else getattr(value, key, None)
 
 
 def _select_output_text(response: Any) -> str | None:

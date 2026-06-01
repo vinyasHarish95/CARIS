@@ -187,6 +187,43 @@ def test_parse_assistant_json_rejects_raw_markdown_and_multiple_objects() -> Non
 		)
 
 
+def test_partial_json_content_parser_waits_for_complete_response_content() -> None:
+	incomplete = '{"type":"response_to_user","content":"Use \\"the'
+	complete = incomplete + ' guide\\" now."'
+	assert (
+		simple_chat_module._response_to_user_content_from_partial_json(incomplete)  # noqa: SLF001
+		is None
+	)
+	assert (
+		simple_chat_module._response_to_user_content_from_partial_json(complete)  # noqa: SLF001
+		== 'Use "the guide" now.'
+	)
+	assert (
+		simple_chat_module._response_to_user_content_from_partial_json(  # noqa: SLF001
+			'{"type":"rag_query","content":null,"query":"pain"'
+		)
+		is None
+	)
+
+
+def test_streamed_response_publisher_suppresses_invalid_content() -> None:
+	published = []
+
+	def reject_content(_content):
+		raise simple_chat_module.SimpleChatToolInputError("missing source")
+
+	publisher = simple_chat_module.StreamedResponseContentPublisher(
+		publish_content=published.append,
+		validate_content=reject_content,
+		chat_hash="hash",
+		iteration=1,
+	)
+
+	publisher.feed('{"type":"response_to_user","content":"Unsupported $cite{c1}"')
+
+	assert published == []
+
+
 def test_handle_user_message_prunes_prior_turn_reasoning_items(monkeypatch) -> None:
 	# Per OpenAI docs, only reasoning items "since the last user message" need
 	# to be retained. Seed chat.messages with leftover reasoning items from a
@@ -369,6 +406,10 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	assert calls[0]["store"] is False
 	schema = text_config["format"]["schema"]
 	assert schema["additionalProperties"] is False
+	property_order = list(schema["properties"])
+	assert property_order[:3] == ["type", "content", "calls"]
+	assert property_order.index("content") < property_order.index("key_claims")
+	assert property_order.index("image_id") < property_order.index("key_claims")
 	assert set(schema["required"]) == {
 		"type",
 		"query",
@@ -1205,6 +1246,38 @@ def test_batch_dispatch_caps_background_worker_count() -> None:
 	assert max_active_count <= simple_chat_module.MAX_BATCH_TOOL_WORKERS
 
 
+def test_batch_dispatch_reports_progress_and_preserves_result_order() -> None:
+	class OutOfOrderDispatcher:
+		def dispatch(self, request_data):
+			if request_data["idx"] == 0:
+				time.sleep(0.03)
+			return simple_chat_module.ToolDispatchResult(
+				terminal=False,
+				model_content=json.dumps(
+					{"type": "rag_neighbor_result", "idx": request_data["idx"]}
+				),
+			)
+
+	calls = [
+		{"type": "rag_neighbor", "chunk_id": "a" * 64, "direction": "above", "idx": 0},
+		{"type": "rag_neighbor", "chunk_id": "b" * 64, "direction": "below", "idx": 1},
+	]
+	progress = []
+
+	combined, records = simple_chat_module._dispatch_batch_parallel(  # noqa: SLF001
+		OutOfOrderDispatcher(),
+		calls,
+		progress_callback=lambda completed, total, record: progress.append(
+			(completed, total, record.request_data["idx"])
+		),
+	)
+
+	assert [record.request_data["idx"] for record in records] == [0, 1]
+	assert [json.loads(item["text"])["idx"] for item in combined] == [0, 1]
+	assert [event[0] for event in progress] == [1, 2]
+	assert all(event[1] == 2 for event in progress)
+
+
 @pytest.mark.parametrize(
 	"request_data, expected_message",
 	[
@@ -1790,6 +1863,248 @@ def test_simple_chat_route_uses_injected_service_without_network() -> None:
 	assert b"Enter" in home_response.data
 
 
+def test_simple_chat_job_publishes_validated_partial_response() -> None:
+	partial_ready = threading.Event()
+	finish_response = threading.Event()
+
+	def responder(messages, *, on_output_text_delta=None):
+		if on_output_text_delta is not None:
+			on_output_text_delta(
+				'{"type":"response_to_user","content":"Early answer."'
+			)
+			partial_ready.set()
+		assert finish_response.wait(5.0)
+		return json.dumps(
+			{
+				"type": "response_to_user",
+				"content": "Early answer.",
+				"key_claims": [],
+				"assumptions": [],
+				"open_questions": [],
+				"source_agreement": {
+					"applicable": False,
+					"score": None,
+					"reason": "No sources used.",
+				},
+				"confidence": {
+					"score": 100,
+					"reason": "Test response.",
+					"uncertainty_reasons": [],
+				},
+				"escalations": [],
+			}
+		)
+
+	service = SimpleChatService(llm_responder=responder)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.post("/simple_chat/test-chat", json={"message": "Hi"})
+		poll_url = response.get_json()["poll_url"]
+		assert partial_ready.wait(5.0)
+		partial_response = client.get(poll_url)
+		finish_response.set()
+		final_response = _wait_for_job(client, poll_url)
+
+	assert partial_response.status_code == 202
+	partial_payload = partial_response.get_json()
+	assert partial_payload["partial_response"] == "Early answer."
+	assert partial_payload["status_message"] == "Finishing remaining steps..."
+	assert partial_payload["rendered_messages"] == [
+		{
+			"role": "user",
+			"payload": {"content": "Hi", "citations": {}, "images": {}},
+		},
+		{
+			"role": "assistant",
+			"payload": {
+				"content": "Early answer.",
+				"citations": {},
+				"images": {},
+			},
+		},
+	]
+	assert final_response.get_json()["messages"][-1] == {
+		"role": "assistant",
+		"content": "Early answer.",
+	}
+
+
+def test_simple_chat_partial_response_uses_current_turn_reference_aliases(
+	monkeypatch,
+) -> None:
+	chunk_id = "a" * 64
+	partial_ready = threading.Event()
+	finish_response = threading.Event()
+	call_count = 0
+
+	def fake_citation_part(resolved_chunk_id):
+		return {
+			"type": "citation",
+			"available": True,
+			"chunk_id": resolved_chunk_id,
+			"label": resolved_chunk_id,
+		}
+
+	monkeypatch.setattr(simple_chat_module, "_citation_part", fake_citation_part)
+
+	def responder(messages, *, on_output_text_delta=None):
+		nonlocal call_count
+		call_count += 1
+		if call_count == 1:
+			return json.dumps(
+				{
+					"type": "rag_query",
+					"query": "urgent symptoms",
+					"range_start": 0,
+					"range_end": 1,
+				}
+			)
+		if on_output_text_delta is not None:
+			on_output_text_delta(
+				'{"type":"response_to_user","content":"Use this $cite{c1}."'
+			)
+			partial_ready.set()
+		assert finish_response.wait(5.0)
+		return json.dumps(
+			{
+				"type": "response_to_user",
+				"content": "Use this $cite{c1}.",
+				"key_claims": [
+					{
+						"claim": "Use this.",
+						"citation_chunk_ids": ["c1"],
+					}
+				],
+				"assumptions": [],
+				"open_questions": [],
+				"source_agreement": {
+					"applicable": True,
+					"score": 90,
+					"reason": "Test source support.",
+				},
+				"confidence": {
+					"score": 90,
+					"reason": "Test response.",
+					"uncertainty_reasons": [],
+				},
+				"escalations": [],
+			}
+		)
+
+	service = SimpleChatService(
+		dispatcher=SimpleChatToolDispatcher(
+			rag_query=lambda query, n_res: [_retrieved_chunk(chunk_id)]
+		),
+		llm_responder=responder,
+	)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.post("/simple_chat/test-chat", json={"message": "Hi"})
+		poll_url = response.get_json()["poll_url"]
+		assert partial_ready.wait(5.0)
+		partial_response = client.get(poll_url)
+		finish_response.set()
+		final_response = _wait_for_job(client, poll_url)
+
+	partial_payload = partial_response.get_json()
+	assert partial_payload["status_message"] == "Finishing remaining steps..."
+	assistant_payload = partial_payload["rendered_messages"][-1]["payload"]
+	assert assistant_payload["citations"]["c1"]["available"] is True
+	assert assistant_payload["citations"]["c1"]["chunk_id"] == chunk_id
+	assert final_response.get_json()["messages"][-1] == {
+		"role": "assistant",
+		"content": "Use this $cite{c1}.",
+	}
+
+
+def test_job_progress_after_partial_response_uses_remaining_steps_message() -> None:
+	queue = simple_chat_module.SimpleChatJobQueue(SimpleChatService())
+	job = simple_chat_module.SimpleChatJob(
+		job_id="job-1",
+		chat_id="chat-1",
+		message="Hi",
+		user_id=None,
+		status="running",
+		status_message="Finishing remaining steps...",
+		partial_response="Early answer.",
+	)
+	with queue._condition:  # noqa: SLF001
+		queue._jobs[job.job_id] = job  # noqa: SLF001
+
+	queue._set_job_progress(  # noqa: SLF001
+		job.job_id,
+		"Putting the final answer together...",
+	)
+
+	with queue._condition:  # noqa: SLF001
+		assert (
+			queue._jobs[job.job_id].status_message  # noqa: SLF001
+			== "Finishing remaining steps..."
+		)
+
+
+def test_job_progress_keeps_status_visible_for_minimum_interval() -> None:
+	queue = simple_chat_module.SimpleChatJobQueue(SimpleChatService())
+	now = time.time()
+	job = simple_chat_module.SimpleChatJob(
+		job_id="job-1",
+		chat_id="chat-1",
+		message="Hi",
+		user_id=None,
+		status="running",
+		status_message="Starting chat turn...",
+		status_message_changed_at=now,
+	)
+	with queue._condition:  # noqa: SLF001
+		queue._jobs[job.job_id] = job  # noqa: SLF001
+
+	queue._set_job_progress(  # noqa: SLF001
+		job.job_id,
+		"Getting your question ready...",
+	)
+
+	snapshot_before_gap = queue.snapshot(job.job_id)
+	assert snapshot_before_gap is not None
+	assert snapshot_before_gap.status_message == "Starting chat turn..."
+	assert snapshot_before_gap.pending_status_message == "Getting your question ready..."
+
+	with queue._condition:  # noqa: SLF001
+		queue._jobs[job.job_id].status_message_changed_at = (  # noqa: SLF001
+			time.time()
+			- simple_chat_module.MIN_STATUS_MESSAGE_VISIBLE_SECONDS  # noqa: SLF001
+			- 0.1
+		)
+	snapshot_after_gap = queue.snapshot(job.job_id)
+
+	assert snapshot_after_gap is not None
+	assert snapshot_after_gap.status_message == "Getting your question ready..."
+	assert snapshot_after_gap.pending_status_message is None
+
+
+def test_partial_response_status_bypasses_progress_interval() -> None:
+	queue = simple_chat_module.SimpleChatJobQueue(SimpleChatService())
+	job = simple_chat_module.SimpleChatJob(
+		job_id="job-1",
+		chat_id="chat-1",
+		message="Hi",
+		user_id=None,
+		status="running",
+		status_message="Starting chat turn...",
+		status_message_changed_at=time.time(),
+	)
+	with queue._condition:  # noqa: SLF001
+		queue._jobs[job.job_id] = job  # noqa: SLF001
+
+	queue._set_job_partial_response(job.job_id, "Early answer.")  # noqa: SLF001
+
+	snapshot = queue.snapshot(job.job_id)
+	assert snapshot is not None
+	assert snapshot.status_message == "Finishing remaining steps..."
+	assert snapshot.partial_response == "Early answer."
+
+
 def test_simple_chat_form_post_uses_post_redirect_get() -> None:
 	service = SimpleChatService(
 		llm_responder=lambda messages: json.dumps(
@@ -1877,6 +2192,190 @@ def test_progress_message_for_unknown_tool_uses_generic_fallback() -> None:
 	)
 
 
+def test_progress_message_after_rag_query_counts_snippets_and_sources() -> None:
+	result = simple_chat_module.ToolDispatchResult(
+		terminal=False,
+		model_content=json.dumps(
+			{
+				"type": "rag_query_result",
+				"returned_count": 2,
+				"results": [
+					{
+						"chunk_id": "c1",
+						"document": {
+							"name": "Patient Guide",
+							"filename": "patient-guide.pdf",
+						},
+					},
+					{
+						"chunk_id": "c2",
+						"document": {
+							"name": "Discharge Guide",
+							"filename": "discharge.pdf",
+						},
+					},
+				],
+			}
+		),
+	)
+
+	assert (
+		simple_chat_module._progress_message_after_tool(  # noqa: SLF001
+			"rag_query",
+			result,
+		)
+		== "I found 2 relevant snippets from 2 sources."
+	)
+
+
+def test_progress_message_after_rag_query_reports_no_matches() -> None:
+	result = simple_chat_module.ToolDispatchResult(
+		terminal=False,
+		model_content=json.dumps(
+			{
+				"type": "rag_query_result",
+				"returned_count": 0,
+				"results": [],
+			}
+		),
+	)
+
+	assert (
+		simple_chat_module._progress_message_after_tool(  # noqa: SLF001
+			"rag_query",
+			result,
+		)
+		== "I did not find a matching source yet, so I'm checking another way..."
+	)
+
+
+def test_progress_message_after_tool_error_uses_nontechnical_fallback() -> None:
+	result = simple_chat_module.ToolDispatchResult(
+		terminal=False,
+		model_content=json.dumps(
+			{
+				"type": "tool_error",
+				"tool_type": "rag_query",
+				"message": "boom",
+			}
+		),
+	)
+
+	assert (
+		simple_chat_module._progress_message_after_tool(  # noqa: SLF001
+			"rag_query",
+			result,
+		)
+		== "That check did not work, so I'm trying another way..."
+	)
+
+
+def test_progress_message_after_batch_aggregates_rag_results() -> None:
+	record_one = simple_chat_module.BatchDispatchRecord(
+		request_data={"type": "rag_query"},
+		result=simple_chat_module.ToolDispatchResult(
+			terminal=False,
+			model_content=json.dumps(
+				{
+					"type": "rag_query_result",
+					"results": [
+						{
+							"chunk_id": "c1",
+							"document": {
+								"name": "Patient Guide",
+								"filename": "patient-guide.pdf",
+							},
+						}
+					],
+				}
+			),
+		),
+		duration_ms=1.0,
+	)
+	record_two = simple_chat_module.BatchDispatchRecord(
+		request_data={"type": "rag_query"},
+		result=simple_chat_module.ToolDispatchResult(
+			terminal=False,
+			model_content=json.dumps(
+				{
+					"type": "rag_query_result",
+					"results": [
+						{
+							"chunk_id": "c2",
+							"document": {
+								"name": "Patient Guide",
+								"filename": "patient-guide.pdf",
+							},
+						}
+					],
+				}
+			),
+		),
+		duration_ms=1.0,
+	)
+
+	assert (
+		simple_chat_module._progress_message_after_batch(  # noqa: SLF001
+			[record_one, record_two]
+		)
+		== "I found 2 relevant snippets from 1 source."
+	)
+
+
+def test_progress_message_after_batch_record_reports_ongoing_source_work() -> None:
+	record = simple_chat_module.BatchDispatchRecord(
+		request_data={"type": "rag_query"},
+		result=simple_chat_module.ToolDispatchResult(
+			terminal=False,
+			model_content=json.dumps(
+				{
+					"type": "rag_query_result",
+					"results": [
+						{
+							"chunk_id": "c1",
+							"document": {
+								"name": "Patient Guide",
+								"filename": "patient-guide.pdf",
+							},
+						}
+					],
+				}
+			),
+		),
+		duration_ms=1.0,
+	)
+
+	assert (
+		simple_chat_module._progress_message_after_batch_record(  # noqa: SLF001
+			record,
+			2,
+			4,
+		)
+		== "Still checking the source materials..."
+	)
+
+
+def test_progress_source_summary_uses_clean_singular_and_plural_words() -> None:
+	assert (
+		simple_chat_module._format_source_summary_message(  # noqa: SLF001
+			simple_chat_module._RagProgressSummary(  # noqa: SLF001
+				snippet_count=1,
+				source_count=1,
+			)
+		)
+		== "I found 1 relevant snippet from 1 source."
+	)
+	assert (
+		simple_chat_module._format_source_summary_message(  # noqa: SLF001
+			simple_chat_module._RagProgressSummary(  # noqa: SLF001
+				snippet_count=2,
+				source_count=2,
+			)
+		)
+		== "I found 2 relevant snippets from 2 sources."
+	)
+
+
 def test_simple_chat_get_renders_template() -> None:
 	service = SimpleChatService(
 		llm_responder=lambda messages: json.dumps(
@@ -1895,6 +2394,7 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"CARIS SimpleChat" not in response.data
 	assert b"Chat ID:" not in response.data
 	assert b"md-linear-progress" in response.data
+	assert b'data-busy="false"' in response.data
 	assert b"dompurify@3.4.2" in response.data
 	assert b"marked/16.3.0" in response.data
 	assert b"@material/web@2.4.1/all.js/+esm" in response.data
@@ -1916,6 +2416,11 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"const POLL_INTERVAL_MS = 100;" in response.data
 	assert b"MAX_CONSECUTIVE_POLL_ERRORS" in response.data
 	assert b'form.dataset.busy === "true"' in response.data
+	submit_handler_idx = html.index('document.querySelector(".composer")')
+	assert html.index('field.value = "";', submit_handler_idx) < html.index(
+		'setComposerBusy(submitButton, true, "Sending")',
+		submit_handler_idx,
+	)
 	assert response.headers["Cache-Control"] == "no-store, no-cache, must-revalidate"
 
 

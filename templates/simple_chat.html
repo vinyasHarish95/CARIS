@@ -38,14 +38,14 @@
 		<section class="message-list" data-chat-id="{{ chat_id }}" data-active-job-id="{{ active_job_id or '' }}">
 			{% for message in messages %}
 				<article class="message message-{{ message.role }}">
-					<div class="message-role">{{ message.role }}</div>
+					<div class="message-role">{{ "CARIS" if message.role == "assistant" else message.role }}</div>
 					<div class="message-body" data-message-payload='{{ render_payload(message.content)|tojson }}'></div>
 				</article>
 			{% else %}
 				<div class="empty-state">No messages yet.</div>
 			{% endfor %}
 		</section>
-		<form method="post" class="composer" aria-label="Message CARIS">
+		<form method="post" class="composer" aria-label="Message CARIS" data-busy="{{ 'true' if active_job_id else 'false' }}">
 			<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 			<md-outlined-text-field
 				id="message"
@@ -82,6 +82,14 @@
 		const POLL_INTERVAL_MS = 100;
 		const POLL_RETRY_INTERVAL_MS = 1000;
 		const MAX_CONSECUTIVE_POLL_ERRORS = 5;
+		const initialRenderedMessages = [
+			{% for message in messages %}
+				{
+					role: {{ message.role|tojson }},
+					payload: {{ render_payload(message.content)|tojson }}
+				}{{ "," if not loop.last else "" }}
+			{% endfor %}
+		];
 
 		function delay(ms) {
 			return new Promise((resolve) => setTimeout(resolve, ms));
@@ -153,9 +161,10 @@
 			article.className = `message message-${role}`;
 			const roleElement = document.createElement("div");
 			roleElement.className = "message-role";
-			roleElement.textContent = role;
+			roleElement.textContent = role === "assistant" ? "CARIS" : role;
 			const body = document.createElement("div");
 			body.className = "message-body";
+			body.dataset.messagePayload = JSON.stringify(payload);
 			body.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
 			article.append(roleElement, body);
 			return article;
@@ -167,6 +176,9 @@
 				element.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
 			}
 		}
+
+		let currentRenderedMessages = initialRenderedMessages;
+		let lastRenderedMessagesJson = JSON.stringify(initialRenderedMessages);
 
 		function replaceRenderedMessages(renderedMessages) {
 			const list = document.querySelector(".message-list");
@@ -184,6 +196,16 @@
 			for (const message of renderedMessages) {
 				list.appendChild(renderMessageElement(message.role, message.payload));
 			}
+		}
+
+		function syncRenderedMessages(renderedMessages) {
+			const serialized = JSON.stringify(renderedMessages || []);
+			if (serialized === lastRenderedMessagesJson) {
+				return;
+			}
+			lastRenderedMessagesJson = serialized;
+			currentRenderedMessages = renderedMessages || [];
+			replaceRenderedMessages(currentRenderedMessages);
 		}
 
 		function setJobProgress(message, visible) {
@@ -242,9 +264,12 @@
 						continue;
 					}
 					setJobProgress(payload.status_message, true);
+					if (payload.rendered_messages && payload.rendered_messages.length) {
+						syncRenderedMessages(payload.rendered_messages);
+					}
 					if (payload.status === "finished" || payload.status === "failed") {
-						if (payload.rendered_messages) {
-							replaceRenderedMessages(payload.rendered_messages);
+						if (payload.rendered_messages && !payload.rendered_messages.length) {
+							syncRenderedMessages(payload.rendered_messages);
 						}
 						setJobProgress(payload.status_message, false);
 						if (payload.status === "failed" && payload.error) {
@@ -280,7 +305,25 @@
 			if (!String(message).trim()) {
 				return;
 			}
+			if (field) {
+				field.value = "";
+			}
+			const previousRenderedMessages = currentRenderedMessages;
+			const optimisticMessages = [
+				...previousRenderedMessages,
+				{
+					role: "user",
+					payload: {
+						content: String(message).trim(),
+						citations: {},
+						images: {}
+					}
+				}
+			];
+			syncRenderedMessages(optimisticMessages);
+			setJobProgress("Sending...", true);
 			setComposerBusy(submitButton, true, "Sending");
+			let jobAccepted = false;
 			try {
 				const response = await fetch(location.pathname, {
 					method: "POST",
@@ -295,12 +338,19 @@
 				if (!response.ok) {
 					throw new Error(payload.error || "Message failed.");
 				}
+				jobAccepted = true;
 				setJobProgress(payload.status_message, true);
 				await pollJob(payload.poll_url, submitButton);
-				if (field) {
-					field.value = "";
-				}
 			} catch (error) {
+				if (!jobAccepted) {
+					syncRenderedMessages(previousRenderedMessages);
+				}
+				if (!jobAccepted && field) {
+					field.value = message;
+				}
+				if (!jobAccepted) {
+					setJobProgress("", false);
+				}
 				const list = document.querySelector(".message-list");
 				if (list) {
 					const alert = document.createElement("div");

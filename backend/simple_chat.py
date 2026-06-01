@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import inspect
@@ -356,6 +356,8 @@ SYSTEM_PROMPT = _SYSTEM_PROMPT_TEMPLATE.replace(
 MAX_SIMPLE_CHAT_TOOL_ITERATIONS = 64
 MAX_BATCH_TOOL_CALLS_PER_MESSAGE = 32
 MAX_BATCH_TOOL_WORKERS = 16
+PARTIAL_RESPONSE_PROGRESS_MESSAGE = "Finishing remaining steps..."
+MIN_STATUS_MESSAGE_VISIBLE_SECONDS = 1.0
 MAX_LOG_PREVIEW_CHARS = 500
 FALLBACK_LABEL_CHARS = 16
 _TOOL_CALL_TYPES: tuple[str, ...] = (
@@ -469,6 +471,11 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 				"batch",
 			],
 		},
+		"content": {"type": ["string", "null"]},
+		"calls": {
+			"type": ["array", "null"],
+			"items": _BATCH_TOOL_CALL_ITEM_SCHEMA,
+		},
 		"query": {"type": ["string", "null"]},
 		"range_start": {"type": ["integer", "string", "null"]},
 		"range_end": {"type": ["integer", "string", "null"]},
@@ -480,7 +487,6 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 			"enum": ["up", "down", "above", "below", None],
 		},
 		"image_id": {"type": ["string", "null"]},
-		"content": {"type": ["string", "null"]},
 		"key_claims": {
 			"type": ["array", "null"],
 			"items": _RESPONSE_CLAIM_SCHEMA,
@@ -499,13 +505,11 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 			"type": ["array", "null"],
 			"items": _RESPONSE_ESCALATION_SCHEMA,
 		},
-		"calls": {
-			"type": ["array", "null"],
-			"items": _BATCH_TOOL_CALL_ITEM_SCHEMA,
-		},
 	},
 	"required": [
 		"type",
+		"content",
+		"calls",
 		"query",
 		"range_start",
 		"range_end",
@@ -514,14 +518,12 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 		"chunk_id",
 		"direction",
 		"image_id",
-		"content",
 		"key_claims",
 		"assumptions",
 		"open_questions",
 		"source_agreement",
 		"confidence",
 		"escalations",
-		"calls",
 	],
 }
 _CHAT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -776,12 +778,16 @@ class SimpleChatJob:
 	user_id: str | None
 	status: str = "queued"
 	status_message: str = "Queued."
+	pending_status_message: str | None = None
 	error: str | None = None
 	messages: list[dict[str, str]] = field(default_factory=list)
+	partial_response: str | None = None
+	reference_aliases: dict[str, Any] | None = None
 	created_at: float = field(default_factory=time.time)
 	started_at: float | None = None
 	completed_at: float | None = None
 	deadline_at: float | None = None
+	status_message_changed_at: float = field(default_factory=time.time)
 	last_progress_at: float = field(default_factory=time.time)
 
 
@@ -1509,6 +1515,8 @@ class SimpleChatJobQueue:
 			job = self._jobs.get(job_id)
 			if job is None:
 				return None
+			if job.status not in self._TERMINAL_STATUSES:
+				self._promote_pending_status_message_locked(job)
 			return self._copy_job_locked(job)
 
 	def _copy_job_locked(self, job: SimpleChatJob) -> SimpleChatJob:
@@ -1519,12 +1527,20 @@ class SimpleChatJobQueue:
 			user_id=job.user_id,
 			status=job.status,
 			status_message=job.status_message,
+			pending_status_message=job.pending_status_message,
 			error=job.error,
 			messages=list(job.messages),
+			partial_response=job.partial_response,
+			reference_aliases=(
+				json.loads(json.dumps(job.reference_aliases))
+				if job.reference_aliases is not None
+				else None
+			),
 			created_at=job.created_at,
 			started_at=job.started_at,
 			completed_at=job.completed_at,
 			deadline_at=job.deadline_at,
+			status_message_changed_at=job.status_message_changed_at,
 			last_progress_at=job.last_progress_at,
 		)
 
@@ -1532,7 +1548,87 @@ class SimpleChatJobQueue:
 		with self._condition:
 			job = self._jobs.get(job_id)
 			if job is not None and job.status == "running":
-				job.status_message = status_message
+				self._set_job_status_message_locked(
+					job,
+					PARTIAL_RESPONSE_PROGRESS_MESSAGE
+					if job.partial_response
+					else status_message,
+					force=bool(job.partial_response),
+				)
+
+	def _set_job_status_message_locked(
+		self,
+		job: SimpleChatJob,
+		status_message: str,
+		*,
+		force: bool = False,
+		now: float | None = None,
+	) -> None:
+		now = time.time() if now is None else now
+		if force:
+			job.status_message = status_message
+			job.pending_status_message = None
+			job.status_message_changed_at = now
+			job.last_progress_at = now
+			return
+		if job.status_message == status_message:
+			job.pending_status_message = None
+			job.last_progress_at = now
+			return
+		if (
+			now - job.status_message_changed_at
+			>= MIN_STATUS_MESSAGE_VISIBLE_SECONDS
+		):
+			job.status_message = status_message
+			job.pending_status_message = None
+			job.status_message_changed_at = now
+		else:
+			job.pending_status_message = status_message
+		job.last_progress_at = now
+
+	def _promote_pending_status_message_locked(
+		self,
+		job: SimpleChatJob,
+		now: float | None = None,
+	) -> None:
+		if job.pending_status_message is None:
+			return
+		now = time.time() if now is None else now
+		if (
+			now - job.status_message_changed_at
+			< MIN_STATUS_MESSAGE_VISIBLE_SECONDS
+		):
+			return
+		job.status_message = job.pending_status_message
+		job.pending_status_message = None
+		job.status_message_changed_at = now
+
+	def _set_job_partial_response(
+		self,
+		job_id: str,
+		content: str,
+		*,
+		reference_aliases: Mapping[str, Any] | None = None,
+	) -> None:
+		if not isinstance(content, str) or not content.strip():
+			return
+		with self._condition:
+			job = self._jobs.get(job_id)
+			if job is not None and job.status == "running":
+				job.partial_response = content
+				if reference_aliases is not None:
+					job.reference_aliases = ReferenceAliaser(reference_aliases).snapshot()
+				self._set_job_status_message_locked(
+					job,
+					PARTIAL_RESPONSE_PROGRESS_MESSAGE,
+					force=True,
+				)
+
+	def _set_job_messages(self, job_id: str, messages: Sequence[dict[str, str]]) -> None:
+		with self._condition:
+			job = self._jobs.get(job_id)
+			if job is not None and job.status == "running":
+				job.messages = [dict(message) for message in messages]
 				job.last_progress_at = time.time()
 
 	def _ensure_worker_locked(self) -> None:
@@ -1604,11 +1700,17 @@ class SimpleChatJobQueue:
 				now = time.time()
 				self._active_chat_job_ids[chat_id] = job_id
 				job.status = "running"
-				job.status_message = "Starting chat turn..."
 				job.started_at = now
 				job.deadline_at = now + self._job_timeout_seconds
-				job.last_progress_at = now
+				self._set_job_status_message_locked(
+					job,
+					"Starting chat turn...",
+					force=True,
+					now=now,
+				)
 				job.messages = [{"role": "user", "content": job.message}]
+				job.partial_response = None
+				job.reference_aliases = None
 				return chat_id, job_id
 
 	def _release_chat(self, chat_id: str, job_id: str) -> None:
@@ -1626,6 +1728,17 @@ class SimpleChatJobQueue:
 		if job is None:
 			return
 		try:
+			initial_messages = self._service.snapshot_visible_messages(
+				job.chat_id,
+				user_id=job.user_id,
+			)
+			self._set_job_messages(
+				job_id,
+				[
+					*initial_messages,
+					{"role": "user", "content": job.message},
+				],
+			)
 			handle_kwargs: dict[str, Any] = {
 				"user_id": job.user_id,
 				"progress_callback": lambda status_message: self._set_job_progress(
@@ -1633,6 +1746,19 @@ class SimpleChatJobQueue:
 					status_message,
 				),
 			}
+			if self._service_accepts_partial_response_callback():
+				def set_partial_response(
+					content: str,
+					*,
+					reference_aliases: Mapping[str, Any] | None = None,
+				) -> None:
+					self._set_job_partial_response(
+						job_id,
+						content,
+						reference_aliases=reference_aliases,
+					)
+
+				handle_kwargs["partial_response_callback"] = set_partial_response
 			if self._service_accepts_turn_control():
 				handle_kwargs["deadline_at"] = job.deadline_at
 				handle_kwargs["turn_token"] = job.job_id
@@ -1648,13 +1774,21 @@ class SimpleChatJobQueue:
 				if job is not None and job.status == "running":
 					job.status = "failed"
 					if isinstance(exc, SimpleChatTimeoutError):
-						job.status_message = "The response timed out."
+						self._set_job_status_message_locked(
+							job,
+							"The response timed out.",
+							force=True,
+						)
 						job.error = (
 							"Chat turn exceeded the configured timeout. "
 							"Please try again."
 						)
 					else:
-						job.status_message = "Unable to complete the response."
+						self._set_job_status_message_locked(
+							job,
+							"Unable to complete the response.",
+							force=True,
+						)
 						job.error = str(exc)
 					job.completed_at = time.time()
 					job.last_progress_at = job.completed_at
@@ -1663,7 +1797,11 @@ class SimpleChatJobQueue:
 			job = self._jobs.get(job_id)
 			if job is not None and job.status == "running":
 				job.status = "finished"
-				job.status_message = "Answer ready."
+				self._set_job_status_message_locked(
+					job,
+					"Answer ready.",
+					force=True,
+				)
 				job.messages = messages
 				job.completed_at = time.time()
 				job.last_progress_at = job.completed_at
@@ -1690,6 +1828,18 @@ class SimpleChatJobQueue:
 			return True
 		return "deadline_at" in parameters and "turn_token" in parameters
 
+	def _service_accepts_partial_response_callback(self) -> bool:
+		try:
+			parameters = inspect.signature(self._service.handle_user_message).parameters
+		except (TypeError, ValueError):
+			return False
+		if any(
+			parameter.kind == inspect.Parameter.VAR_KEYWORD
+			for parameter in parameters.values()
+		):
+			return True
+		return "partial_response_callback" in parameters
+
 	def _expire_running_jobs_locked(
 		self,
 		now: float,
@@ -1707,7 +1857,12 @@ class SimpleChatJobQueue:
 					_chat_hash(job.chat_id),
 				)
 				job.status = "failed"
-				job.status_message = "The response timed out."
+				self._set_job_status_message_locked(
+					job,
+					"The response timed out.",
+					force=True,
+					now=now,
+				)
 				job.error = (
 					"Chat turn exceeded the configured timeout. "
 					"Please try again."
@@ -2129,9 +2284,7 @@ class SimpleChatService:
 		self,
 		store: SimpleChatStore | None = None,
 		dispatcher: SimpleChatToolDispatcher | None = None,
-		llm_responder: Callable[
-			[Sequence[dict[str, Any]]], str | LLMStructuredResponse
-		] | None = None,
+		llm_responder: Callable[..., str | LLMStructuredResponse] | None = None,
 		observation_writer: ObservationWriter | None = None,
 	) -> None:
 		self.store = store or SimpleChatStore()
@@ -2203,6 +2356,7 @@ class SimpleChatService:
 		message: str,
 		user_id: str | None = None,
 		progress_callback: Callable[[str], None] | None = None,
+		partial_response_callback: Callable[[str], None] | None = None,
 		deadline_at: float | None = None,
 		turn_token: str | None = None,
 	) -> SimpleChatTurnResult:
@@ -2236,7 +2390,7 @@ class SimpleChatService:
 		def clear_turn_token_locked() -> None:
 			self._clear_active_turn_token(chat_id, turn_token)
 
-		report_progress("Preparing your message...")
+		report_progress("Getting your question ready...")
 		started_at = time.perf_counter()
 		clean_message = message.strip()
 		chat_hash = _chat_hash(chat_id)
@@ -2294,7 +2448,7 @@ class SimpleChatService:
 				"pruned_reasoning_count": pruned_reasoning_count,
 			},
 		)
-		report_progress("Starting the chat turn...")
+		report_progress("Reviewing the conversation so far...")
 
 		last_iteration = 0
 		llm_usage_records: list[dict[str, Any]] = []
@@ -2315,9 +2469,33 @@ class SimpleChatService:
 					iteration,
 					len(model_messages),
 				)
-				report_progress("Thinking through the next step...")
+				report_progress("Deciding what to check next...")
 				llm_started_at = time.perf_counter()
-				responder_result = self.llm_responder(tuple(model_messages))
+				streamed_content_publisher = (
+					StreamedResponseContentPublisher(
+						publish_content=lambda content: _publish_partial_response(
+							partial_response_callback,
+							content,
+							reference_aliases,
+						),
+						validate_content=lambda content: _validate_response_to_user_evidence(
+							content,
+							model_messages,
+							reference_aliases,
+						),
+						chat_hash=chat_hash,
+						iteration=iteration,
+					)
+					if partial_response_callback is not None
+					else None
+				)
+				responder_result = _call_llm_responder(
+					self.llm_responder,
+					tuple(model_messages),
+					on_output_text_delta=streamed_content_publisher.feed
+					if streamed_content_publisher is not None
+					else None,
+				)
 				ensure_turn_can_continue()
 				raw_response, response_items, llm_usage = _coerce_llm_responder_result(
 					responder_result
@@ -2428,10 +2606,27 @@ class SimpleChatService:
 					)
 					report_progress(_progress_message_for_batch(validated_calls))
 					ensure_turn_can_continue()
+
+					def report_batch_record_progress(
+						completed: int,
+						total: int,
+						record: BatchDispatchRecord,
+					) -> None:
+						if completed >= total:
+							return
+						report_progress(
+							_progress_message_after_batch_record(
+								record,
+								completed,
+								total,
+							)
+						)
+
 					combined_content, batch_records = _dispatch_batch_parallel(
 						self.dispatcher,
 						validated_calls,
 						reference_aliases,
+						progress_callback=report_batch_record_progress,
 					)
 					ensure_turn_can_continue()
 					if observation_builder is not None:
@@ -2468,6 +2663,7 @@ class SimpleChatService:
 							],
 						},
 					)
+					report_progress(_progress_message_after_batch(batch_records))
 					model_messages.append({"role": "user", "content": combined_content})
 					continue
 
@@ -2492,7 +2688,7 @@ class SimpleChatService:
 					)
 				if dispatch_result.terminal:
 					assert dispatch_result.visible_response is not None
-					report_progress("Checking the response against sources...")
+					report_progress("Checking source support...")
 					try:
 						_validate_response_to_user_evidence(
 							dispatch_result.visible_response,
@@ -2541,7 +2737,7 @@ class SimpleChatService:
 							}
 						)
 						continue
-					report_progress("Finalizing the answer...")
+					report_progress("Putting the final answer together...")
 					duration_ms = _elapsed_ms(started_at)
 					logger.info(
 						"Finished SimpleChat turn: chat_hash=%s iterations=%s duration_ms=%.1f response_chars=%s",
@@ -2593,7 +2789,7 @@ class SimpleChatService:
 
 				assert dispatch_result.model_content is not None
 				model_messages.append({"role": "user", "content": dispatch_result.model_content})
-				report_progress("Reviewing the retrieved context...")
+				report_progress(_progress_message_after_tool(tool_type, dispatch_result))
 		except Exception as exc:
 			duration_ms = _elapsed_ms(started_at)
 			chat_snapshot: SimpleChat | None = None
@@ -2729,19 +2925,19 @@ class SimpleChatService:
 
 def _progress_message_for_tool(tool_type: str) -> str:
 	if tool_type == "rag_query":
-		return "Checking my sources..."
+		return "Looking for relevant source details..."
 	if tool_type == "rag_neighbor":
-		return "Reading more relevant sources..."
+		return "Reading nearby source details..."
 	if tool_type == "see_page_containing_chunk":
-		return "Visually inspecting my sources..."
+		return "Checking the source page..."
 	if tool_type == "image_ids_from_page_by_chunk":
-		return "Pulling out images from my sources..."
+		return "Checking that page for helpful images..."
 	if tool_type == "view_image_by_id":
-		return "Viewing images in my sources..."
+		return "Reviewing the source image..."
 	if tool_type == "response_to_user":
-		return "Responding..."
+		return "Writing the answer..."
 	if tool_type == "batch":
-		return "Checking my sources..."
+		return "Checking several source details..."
 	return "Working on the request..."
 
 
@@ -2752,16 +2948,221 @@ def _progress_message_for_batch(calls: Sequence[Mapping[str, Any]]) -> str:
 		if isinstance(call.get("type"), str)
 	}
 	if "rag_query" in tool_types:
-		return "Checking my sources..."
+		return "Looking for relevant source details..."
 	if "see_page_containing_chunk" in tool_types:
-		return "Visually inspecting my sources..."
+		return "Checking source pages..."
 	if "view_image_by_id" in tool_types:
-		return "Viewing images in my sources..."
-	return "Checking my sources..."
+		return "Reviewing source images..."
+	return "Checking source details..."
+
+
+def _progress_message_after_tool(
+	tool_type: str,
+	dispatch_result: ToolDispatchResult,
+) -> str:
+	payloads = _progress_payloads_from_result(dispatch_result)
+	if _payloads_include_tool_error(payloads):
+		return "That check did not work, so I'm trying another way..."
+	if tool_type == "rag_query":
+		return _progress_message_from_rag_query_payloads(payloads)
+	if tool_type == "rag_neighbor":
+		return _progress_message_from_neighbor_payloads(payloads)
+	if tool_type == "see_page_containing_chunk":
+		return "I checked the source page for extra context."
+	if tool_type == "image_ids_from_page_by_chunk":
+		return _progress_message_from_image_id_payloads(payloads)
+	if tool_type == "view_image_by_id":
+		return "I reviewed the source image."
+	return "I gathered more context."
+
+
+def _progress_message_after_batch_record(
+	record: BatchDispatchRecord,
+	completed: int,
+	total: int,
+) -> str:
+	return "Still checking the source materials..."
+
+
+def _progress_message_after_batch(records: Sequence[BatchDispatchRecord]) -> str:
+	payloads = [
+		payload
+		for record in records
+		for payload in _progress_payloads_from_result(record.result)
+	]
+	if _payloads_include_tool_error(payloads) and len(payloads) == sum(
+		1 for payload in payloads if payload.get("type") == "tool_error"
+	):
+		return "Some checks did not work, so I'm trying another way..."
+
+	rag_summary = _rag_query_progress_summary(payloads)
+	if rag_summary.snippet_count > 0:
+		return _format_source_summary_message(rag_summary)
+
+	image_count = _image_count_from_payloads(payloads)
+	if image_count > 0:
+		return (
+			f"I found {image_count} source "
+			f"{'image' if image_count == 1 else 'images'} to review."
+		)
+
+	payload_types = {payload.get("type") for payload in payloads}
+	if "see_page_containing_chunk_result" in payload_types:
+		return "I checked the source pages for extra context."
+	if "view_image_by_id_result" in payload_types:
+		return "I reviewed the source images."
+	if "rag_neighbor_result" in payload_types:
+		return _progress_message_from_neighbor_payloads(payloads)
+	if _payloads_include_tool_error(payloads):
+		return "I gathered what I could and will keep checking."
+	return "I gathered more source details."
+
+
+@dataclass(frozen=True)
+class _RagProgressSummary:
+	snippet_count: int
+	source_count: int
+
+
+def _progress_payloads_from_result(
+	dispatch_result: ToolDispatchResult,
+) -> list[dict[str, Any]]:
+	content = (
+		dispatch_result.observation_content
+		if dispatch_result.observation_content is not None
+		else dispatch_result.model_content
+	)
+	return _tool_result_payloads(content)
+
+
+def _payloads_include_tool_error(payloads: Sequence[Mapping[str, Any]]) -> bool:
+	return any(payload.get("type") == "tool_error" for payload in payloads)
+
+
+def _progress_message_from_rag_query_payloads(
+	payloads: Sequence[Mapping[str, Any]],
+) -> str:
+	summary = _rag_query_progress_summary(payloads)
+	if summary.snippet_count <= 0:
+		return "I did not find a matching source yet, so I'm checking another way..."
+	return _format_source_summary_message(summary)
+
+
+def _rag_query_progress_summary(
+	payloads: Sequence[Mapping[str, Any]],
+) -> _RagProgressSummary:
+	chunk_ids: set[str] = set()
+	snippets_without_ids = 0
+	source_keys: set[tuple[str, str]] = set()
+	for payload in payloads:
+		if payload.get("type") != "rag_query_result":
+			continue
+		results = payload.get("results")
+		payload_had_chunk_id = False
+		if isinstance(results, list):
+			for result in results:
+				if not isinstance(result, Mapping):
+					continue
+				chunk_id = result.get("chunk_id")
+				if isinstance(chunk_id, str) and chunk_id.strip():
+					chunk_ids.add(chunk_id)
+					payload_had_chunk_id = True
+				_add_progress_source_key(result, source_keys)
+			if not payload_had_chunk_id:
+				snippets_without_ids += len(results)
+			continue
+
+		returned_count = _nonnegative_int(payload.get("returned_count"))
+		if returned_count is not None:
+			snippets_without_ids += returned_count
+	return _RagProgressSummary(
+		snippet_count=len(chunk_ids) + snippets_without_ids,
+		source_count=len(source_keys),
+	)
+
+
+def _add_progress_source_key(
+	result: Mapping[str, Any],
+	source_keys: set[tuple[str, str]],
+) -> None:
+	document = result.get("document")
+	if isinstance(document, Mapping):
+		name = document.get("name")
+		filename = document.get("filename")
+	else:
+		name = result.get("document_name")
+		filename = result.get("filename")
+	source_name = name.strip() if isinstance(name, str) else ""
+	source_filename = filename.strip() if isinstance(filename, str) else ""
+	if source_name or source_filename:
+		source_keys.add((source_name, source_filename))
+
+
+def _format_source_summary_message(summary: _RagProgressSummary) -> str:
+	snippet_word = "snippet" if summary.snippet_count == 1 else "snippets"
+	if summary.source_count <= 0:
+		return f"I found {summary.snippet_count} relevant {snippet_word}."
+	source_word = "source" if summary.source_count == 1 else "sources"
+	return (
+		f"I found {summary.snippet_count} relevant {snippet_word} "
+		f"from {summary.source_count} {source_word}."
+	)
+
+
+def _progress_message_from_neighbor_payloads(
+	payloads: Sequence[Mapping[str, Any]],
+) -> str:
+	neighbor_payloads = [
+		payload
+		for payload in payloads
+		if payload.get("type") == "rag_neighbor_result"
+	]
+	if any(payload.get("found") is True for payload in neighbor_payloads):
+		return "I found nearby source details to compare."
+	if neighbor_payloads:
+		return "I checked nearby source details, but did not find more."
+	return "I checked nearby source details."
+
+
+def _progress_message_from_image_id_payloads(
+	payloads: Sequence[Mapping[str, Any]],
+) -> str:
+	image_count = _image_count_from_payloads(payloads)
+	if image_count <= 0:
+		return "I did not find images on that source page."
+	return (
+		f"I found {image_count} source "
+		f"{'image' if image_count == 1 else 'images'} on that page."
+	)
+
+
+def _image_count_from_payloads(payloads: Sequence[Mapping[str, Any]]) -> int:
+	total = 0
+	for payload in payloads:
+		if payload.get("type") != "image_ids_from_page_by_chunk_result":
+			continue
+		image_count = _nonnegative_int(payload.get("image_count"))
+		if image_count is not None:
+			total += image_count
+			continue
+		image_ids = payload.get("image_ids")
+		if isinstance(image_ids, list):
+			total += len(image_ids)
+	return total
+
+
+def _nonnegative_int(value: Any) -> int | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int) and value >= 0:
+		return value
+	return None
 
 
 def generate_simple_chat_llm_response(
 	messages: Sequence[dict[str, Any]],
+	*,
+	on_output_text_delta: Callable[[str], None] | None = None,
 ) -> LLMStructuredResponse:
 	"""Thin SimpleChat wrapper over `backend.llm.generate_structured_llm_response`.
 
@@ -2778,9 +3179,26 @@ def generate_simple_chat_llm_response(
 			schema=_SIMPLE_CHAT_JSON_RESPONSE_SCHEMA,
 			schema_name="simple_chat_tool_response",
 			max_output_tokens=SIMPLE_CHAT_MAX_OUTPUT_TOKENS,
+			on_output_text_delta=on_output_text_delta,
 		)
 	except LLMResponseError as exc:
 		raise SimpleChatModelError(str(exc)) from exc
+
+
+def _job_display_messages(job: SimpleChatJob) -> list[dict[str, str]]:
+	messages = [dict(message) for message in job.messages]
+	if job.status not in {"finished", "failed"} and job.partial_response:
+		messages.append({"role": "assistant", "content": job.partial_response})
+	return messages
+
+
+def _job_reference_aliases(
+	job: SimpleChatJob | None,
+	fallback: ReferenceAliaser | None,
+) -> ReferenceAliaser | None:
+	if job is None or job.reference_aliases is None:
+		return fallback
+	return ReferenceAliaser(job.reference_aliases)
 
 
 def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
@@ -2834,25 +3252,31 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 
 		active_job_id = request.args.get("job")
 		active_job = job_queue.snapshot(active_job_id) if active_job_id else None
-		if (
+		active_job_matches = (
 			active_job is not None
 			and active_job.chat_id == chat_id
 			and active_job.user_id == user_id
-			and active_job.status not in {"finished", "failed"}
-		):
-			messages = active_job.messages
+		)
+		active_job_running = (
+			active_job_matches and active_job.status not in {"finished", "failed"}
+		)
+		if active_job_running:
+			messages = _job_display_messages(active_job)
 		else:
 			messages = service.snapshot_visible_messages(chat_id, user_id=user_id)
 
-		reference_aliases = service._reference_aliases_for_chat(chat_id, user_id)
+		reference_aliases = _job_reference_aliases(
+			active_job if active_job_running else None,
+			service._reference_aliases_for_chat(chat_id, user_id),
+		)
 		return render_template(
 			"simple_chat.html",
 			chat_id=chat_id,
 			messages=messages,
 			error=error,
-			active_job_id=active_job_id,
+			active_job_id=active_job.job_id if active_job_running else "",
 			active_status_message=active_job.status_message
-			if active_job is not None and active_job.chat_id == chat_id
+			if active_job_running
 			else "",
 			render_payload=lambda content: service.render_visible_payload(
 				content,
@@ -2869,7 +3293,11 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		job = job_queue.snapshot(job_id)
 		if job is None or job.chat_id != chat_id or job.user_id != user_id:
 			abort(404)
-		reference_aliases = service._reference_aliases_for_chat(chat_id, user_id)
+		reference_aliases = _job_reference_aliases(
+			job,
+			service._reference_aliases_for_chat(chat_id, user_id),
+		)
+		display_messages = _job_display_messages(job)
 		rendered_messages = [
 			{
 				"role": message.get("role", ""),
@@ -2878,7 +3306,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 					reference_aliases=reference_aliases,
 				),
 			}
-			for message in job.messages
+			for message in display_messages
 		]
 		return (
 			jsonify(
@@ -2888,7 +3316,10 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 					"status": job.status,
 					"status_message": job.status_message,
 					"error": job.error,
-					"messages": job.messages,
+					"messages": display_messages,
+					"partial_response": job.partial_response
+					if job.status not in {"finished", "failed"}
+					else None,
 					"rendered_messages": rendered_messages,
 				}
 			),
@@ -3084,6 +3515,162 @@ def _prune_prior_turn_reasoning_items(messages: list[dict[str, Any]]) -> int:
 	return removed
 
 
+class StreamedResponseContentPublisher:
+	"""Publishes a streamed response_to_user content field after validation."""
+
+	def __init__(
+		self,
+		*,
+		publish_content: Callable[[str], None],
+		validate_content: Callable[[str], None],
+		chat_hash: str,
+		iteration: int,
+	) -> None:
+		self._publish_content = publish_content
+		self._validate_content = validate_content
+		self._chat_hash = chat_hash
+		self._iteration = iteration
+		self._buffer = ""
+		self._published = False
+		self._disabled = False
+
+	def feed(self, delta: str) -> None:
+		if self._published or self._disabled:
+			return
+		if not isinstance(delta, str) or not delta:
+			return
+		self._buffer += delta
+		content = _response_to_user_content_from_partial_json(self._buffer)
+		if content is None:
+			return
+		try:
+			self._validate_content(content)
+		except Exception as exc:
+			self._disabled = True
+			logger.info(
+				"Suppressing streamed SimpleChat partial response: chat_hash=%s iteration=%s error=%s message=%s",
+				self._chat_hash,
+				self._iteration,
+				type(exc).__name__,
+				str(exc),
+			)
+			return
+		try:
+			self._publish_content(content)
+		except Exception:
+			self._disabled = True
+			logger.exception(
+				"Failed to publish streamed SimpleChat partial response: chat_hash=%s iteration=%s",
+				self._chat_hash,
+				self._iteration,
+			)
+			return
+		self._published = True
+
+
+def _response_to_user_content_from_partial_json(buffer: str) -> str | None:
+	decoder = json.JSONDecoder()
+	idx = _skip_json_ws(buffer, 0)
+	if idx >= len(buffer) or buffer[idx] != "{":
+		return None
+	idx += 1
+	seen_response_to_user = False
+	while True:
+		idx = _skip_json_ws(buffer, idx)
+		if idx >= len(buffer) or buffer[idx] == "}":
+			return None
+		decoded = _decode_complete_json_value(decoder, buffer, idx)
+		if decoded is None:
+			return None
+		key, idx = decoded
+		if not isinstance(key, str):
+			return None
+		idx = _skip_json_ws(buffer, idx)
+		if idx >= len(buffer) or buffer[idx] != ":":
+			return None
+		idx = _skip_json_ws(buffer, idx + 1)
+		if idx >= len(buffer):
+			return None
+		decoded = _decode_complete_json_value(decoder, buffer, idx)
+		if decoded is None:
+			return None
+		value, idx = decoded
+		if key == "type":
+			if value != "response_to_user":
+				return None
+			seen_response_to_user = True
+		elif key == "content":
+			if seen_response_to_user and isinstance(value, str) and value.strip():
+				return value
+			return None
+		idx = _skip_json_ws(buffer, idx)
+		if idx < len(buffer) and buffer[idx] == ",":
+			idx += 1
+
+
+def _skip_json_ws(text: str, idx: int) -> int:
+	while idx < len(text) and text[idx].isspace():
+		idx += 1
+	return idx
+
+
+def _decode_complete_json_value(
+	decoder: json.JSONDecoder,
+	text: str,
+	idx: int,
+) -> tuple[Any, int] | None:
+	try:
+		return decoder.raw_decode(text, idx)
+	except json.JSONDecodeError:
+		return None
+
+
+def _call_llm_responder(
+	llm_responder: Callable[..., str | LLMStructuredResponse],
+	messages: Sequence[dict[str, Any]],
+	*,
+	on_output_text_delta: Callable[[str], None] | None = None,
+) -> str | LLMStructuredResponse:
+	if on_output_text_delta is not None and _callable_accepts_parameter(
+		llm_responder,
+		"on_output_text_delta",
+	):
+		return llm_responder(
+			messages,
+			on_output_text_delta=on_output_text_delta,
+		)
+	return llm_responder(messages)
+
+
+def _publish_partial_response(
+	callback: Callable[..., None] | None,
+	content: str,
+	reference_aliases: ReferenceAliaser,
+) -> None:
+	if callback is None:
+		return
+	if _callable_accepts_parameter(callback, "reference_aliases"):
+		callback(content, reference_aliases=reference_aliases.snapshot())
+		return
+	callback(content)
+
+
+def _callable_accepts_parameter(
+	callable_obj: Callable[..., Any],
+	parameter_name: str,
+) -> bool:
+	try:
+		parameters = inspect.signature(callable_obj).parameters
+	except (TypeError, ValueError):
+		return False
+	if parameter_name in parameters:
+		return True
+	return any(
+		parameter.kind == inspect.Parameter.VAR_KEYWORD
+		for parameter in parameters.values()
+	)
+
+
 def _coerce_llm_responder_result(
 	result: str | LLMStructuredResponse,
 ) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None]:
@@ -3144,6 +3731,7 @@ def _dispatch_batch_parallel(
 	dispatcher: SimpleChatToolDispatcher,
 	calls: Sequence[Mapping[str, Any]],
 	reference_aliases: ReferenceAliaser | None = None,
+	progress_callback: Callable[[int, int, BatchDispatchRecord], None] | None = None,
 ) -> tuple[list[dict[str, str]], list[BatchDispatchRecord]]:
 	"""Fan out batched tool calls across a thread pool and flatten results.
 
@@ -3151,22 +3739,41 @@ def _dispatch_batch_parallel(
 	`tool_error` `ToolDispatchResult`, so a single bad call cannot poison the
 	whole batch. Results are flattened in the same order as `calls`, preserving
 	the `input_text` -> `input_image` ordering inside multi-part results so the
-	model can correlate each payload with its image.
+	model can correlate each payload with its image. When a progress callback is
+	provided, it is called after each completed batch item.
 	"""
 	max_workers = max(1, min(len(calls), MAX_BATCH_TOOL_WORKERS))
 	with ThreadPoolExecutor(
 		max_workers=max_workers,
 		thread_name_prefix="simple-chat-batch",
 	) as executor:
-		records = list(
-			executor.map(
-				lambda call: _dispatch_batch_call(
-					dispatcher,
-					call,
-					reference_aliases,
-				),
-				calls,
-			)
+		records_by_index: list[BatchDispatchRecord | None] = [None] * len(calls)
+		futures_by_index = {
+			executor.submit(
+				_dispatch_batch_call,
+				dispatcher,
+				call,
+				reference_aliases,
+			): idx
+			for idx, call in enumerate(calls)
+		}
+		total = len(calls)
+		completed = 0
+		for future in as_completed(futures_by_index):
+			idx = futures_by_index[future]
+			record = future.result()
+			records_by_index[idx] = record
+			completed += 1
+			if progress_callback is not None:
+				progress_callback(completed, total, record)
+	records = [
+		record
+		for record in records_by_index
+		if record is not None
+	]
+	if len(records) != len(calls):
+		raise RuntimeError(
+			"batch dispatch completed without producing every result record"
 		)
 	combined: list[dict[str, str]] = []
 	for record in records:

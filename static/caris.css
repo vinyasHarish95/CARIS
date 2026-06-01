@@ -741,6 +741,15 @@ md-checkbox {
 	width: 100%;
 }
 
+.composer[data-busy="true"] .composer-field,
+.composer[data-busy="true"] .composer-actions {
+	display: none;
+}
+
+.composer[data-busy="true"] .job-progress {
+	margin-top: 0;
+}
+
 .composer-actions {
 	display: flex;
 	justify-content: flex-end;

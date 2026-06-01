@@ -59,6 +59,34 @@ def _install_fake_client(monkeypatch, response):
 	return calls
 
 
+def _install_fake_streaming_client(monkeypatch, events, final_response):
+	calls = []
+
+	class FakeStream:
+		def __enter__(self):
+			return self
+
+		def __exit__(self, exc_type, exc, traceback):
+			return False
+
+		def __iter__(self):
+			return iter(events)
+
+		def get_final_response(self):
+			return final_response
+
+	class FakeResponses:
+		def stream(self, **kwargs):
+			calls.append(kwargs)
+			return FakeStream()
+
+	class FakeOpenAI:
+		responses = FakeResponses()
+
+	monkeypatch.setattr(llm_module, "get_openai_client", lambda: FakeOpenAI())
+	return calls
+
+
 def test_generate_structured_llm_response_prefers_final_answer_phase(monkeypatch) -> None:
 	response = _fake_response(
 		output_text='{"type":"x"}{"type":"x"}',  # what the SDK would concatenate
@@ -82,6 +110,61 @@ def test_generate_structured_llm_response_prefers_final_answer_phase(monkeypatch
 	assert isinstance(result, LLMStructuredResponse)
 	# Phase-aware path took only the final_answer message - no duplication.
 	assert result.output_text == '{"type":"x"}'
+
+
+def test_generate_structured_llm_response_streams_final_answer_deltas(
+	monkeypatch,
+) -> None:
+	final_response = _fake_response(
+		output_text='{"type":"response_to_user","content":"Hello."}',
+		output=[
+			_fake_message(
+				phase="final_answer",
+				text='{"type":"response_to_user","content":"Hello."}',
+			)
+		],
+	)
+	events = [
+		SimpleNamespace(
+			type="response.output_item.added",
+			item=SimpleNamespace(id="msg_commentary", phase="commentary"),
+		),
+		SimpleNamespace(
+			type="response.output_text.delta",
+			item_id="msg_commentary",
+			delta='{"type":"response_to_user","content":"Ignore."}',
+		),
+		SimpleNamespace(
+			type="response.output_item.added",
+			item=SimpleNamespace(id="msg_final", phase="final_answer"),
+		),
+		SimpleNamespace(
+			type="response.output_text.delta",
+			item_id="msg_final",
+			delta='{"type":"response_to_user",',
+		),
+		SimpleNamespace(
+			type="response.output_text.delta",
+			item_id="msg_final",
+			delta='"content":"Hello."}',
+		),
+	]
+	calls = _install_fake_streaming_client(monkeypatch, events, final_response)
+	deltas = []
+
+	result = generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+		on_output_text_delta=deltas.append,
+	)
+
+	assert result.output_text == '{"type":"response_to_user","content":"Hello."}'
+	assert deltas == ['{"type":"response_to_user",', '"content":"Hello."}']
+	assert calls[0]["store"] is False
 
 
 def test_generate_structured_llm_response_falls_back_to_output_text(monkeypatch) -> None:

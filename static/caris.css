@@ -1118,6 +1118,30 @@ summary {
 	width: 100%;
 }
 
+.pdf-link-layer {
+	inset: 0;
+	pointer-events: none;
+	position: absolute;
+	z-index: 1;
+}
+
+.pdf-link {
+	border-radius: 2px;
+	display: block;
+	font-size: 0;
+	line-height: 0;
+	pointer-events: auto;
+	position: absolute;
+	text-decoration: none;
+}
+
+.pdf-link:hover,
+.pdf-link:focus-visible {
+	background: rgba(25, 103, 210, 0.14);
+	outline: 2px solid var(--caris-primary);
+	outline-offset: -2px;
+}
+
 @media (min-width: 1120px) {
 	.hero p {
 		white-space: nowrap;

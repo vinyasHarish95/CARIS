@@ -53,6 +53,149 @@
 			return section;
 		}
 
+		function annotationBounds(annotation, viewport) {
+			if (!annotation?.rect || annotation.rect.length !== 4) {
+				return null;
+			}
+			const rect = viewport.convertToViewportRectangle(annotation.rect);
+			const left = Math.min(rect[0], rect[2]);
+			const top = Math.min(rect[1], rect[3]);
+			const width = Math.abs(rect[0] - rect[2]);
+			const height = Math.abs(rect[1] - rect[3]);
+			if (width <= 0 || height <= 0) {
+				return null;
+			}
+			return {
+				left: (left / viewport.width) * 100,
+				top: (top / viewport.height) * 100,
+				width: (width / viewport.width) * 100,
+				height: (height / viewport.height) * 100
+			};
+		}
+
+		async function resolveDestinationPage(pdf, destination) {
+			if (!destination) {
+				return null;
+			}
+			const explicitDestination = Array.isArray(destination)
+				? destination
+				: await pdf.getDestination(destination);
+			if (!Array.isArray(explicitDestination) || explicitDestination.length === 0) {
+				return null;
+			}
+			const pageReference = explicitDestination[0];
+			if (Number.isInteger(pageReference)) {
+				return pageReference + 1;
+			}
+			if (pageReference && typeof pageReference === "object") {
+				return (await pdf.getPageIndex(pageReference)) + 1;
+			}
+			return null;
+		}
+
+		function resolveActionPage(action, pageNumber, totalPages) {
+			switch (action) {
+				case "FirstPage":
+					return 1;
+				case "LastPage":
+					return totalPages;
+				case "NextPage":
+					return Math.min(pageNumber + 1, totalPages);
+				case "PrevPage":
+					return Math.max(pageNumber - 1, 1);
+				default:
+					return null;
+			}
+		}
+
+		function positionLink(anchor, bounds) {
+			anchor.style.left = `${bounds.left}%`;
+			anchor.style.top = `${bounds.top}%`;
+			anchor.style.width = `${bounds.width}%`;
+			anchor.style.height = `${bounds.height}%`;
+		}
+
+		function createExternalLink(annotation, bounds) {
+			if (!annotation.url) {
+				return null;
+			}
+			const anchor = document.createElement("a");
+			anchor.className = "pdf-link";
+			anchor.href = annotation.url;
+			anchor.target = "_blank";
+			anchor.rel = "noopener noreferrer";
+			anchor.title = annotation.url;
+			anchor.setAttribute("aria-label", `Open ${annotation.url}`);
+			positionLink(anchor, bounds);
+			return anchor;
+		}
+
+		function createInternalLink(targetPage, totalPages, bounds) {
+			if (!Number.isInteger(targetPage) || targetPage < 1 || targetPage > totalPages) {
+				return null;
+			}
+			const anchor = document.createElement("a");
+			anchor.className = "pdf-link";
+			anchor.href = `#page-${targetPage}`;
+			anchor.title = `Go to page ${targetPage}`;
+			anchor.setAttribute("aria-label", `Go to page ${targetPage}`);
+			anchor.addEventListener("click", (event) => {
+				const target = document.getElementById(`page-${targetPage}`);
+				if (!target) {
+					return;
+				}
+				event.preventDefault();
+				target.scrollIntoView({ block: "start" });
+				history.replaceState(null, "", `#page-${targetPage}`);
+			});
+			positionLink(anchor, bounds);
+			return anchor;
+		}
+
+		async function renderLinkLayer(pdf, page, pageNumber, viewport, canvasWrap) {
+			let annotations = [];
+			try {
+				annotations = await page.getAnnotations({ intent: "display" });
+			} catch (error) {
+				console.warn(`Unable to load PDF link annotations for page ${pageNumber}.`, error);
+				return;
+			}
+			const linkLayer = document.createElement("div");
+			linkLayer.className = "pdf-link-layer";
+			linkLayer.setAttribute("aria-label", `Links on page ${pageNumber}`);
+
+			for (const annotation of annotations) {
+				if (annotation.subtype !== "Link") {
+					continue;
+				}
+				const bounds = annotationBounds(annotation, viewport);
+				if (!bounds) {
+					continue;
+				}
+				const externalLink = createExternalLink(annotation, bounds);
+				if (externalLink) {
+					linkLayer.appendChild(externalLink);
+					continue;
+				}
+				let destinationPage = null;
+				try {
+					destinationPage = (
+						await resolveDestinationPage(pdf, annotation.dest)
+					) ?? resolveActionPage(annotation.action, pageNumber, pdf.numPages);
+				} catch (error) {
+					console.warn(`Unable to resolve PDF link annotation for page ${pageNumber}.`, error);
+				}
+				const internalLink = createInternalLink(destinationPage, pdf.numPages, bounds);
+				if (internalLink) {
+					linkLayer.appendChild(internalLink);
+				}
+			}
+
+			if (linkLayer.childElementCount > 0) {
+				canvasWrap.appendChild(linkLayer);
+			}
+		}
+
 		async function renderPage(pdf, pageNumber, section) {
 			const page = await pdf.getPage(pageNumber);
 			const viewport = page.getViewport({ scale: 1.35 });
@@ -71,7 +214,10 @@
 			canvasWrap.appendChild(canvas);
 
 			headerStatus.textContent = "Loading";
-			await page.render({ canvasContext: context, viewport }).promise;
+			await Promise.all([
+				page.render({ canvasContext: context, viewport }).promise,
+				renderLinkLayer(pdf, page, pageNumber, viewport, canvasWrap)
+			]);
 			headerStatus.textContent = "Ready";
 		}
 

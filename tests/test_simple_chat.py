@@ -1954,6 +1954,9 @@ def test_simple_cite_routes_render_viewer_and_pdf(
 	assert b"Patient Guide" in viewer_response.data
 	assert b"highlight" not in viewer_response.data
 	assert b"getTextContent" not in viewer_response.data
+	assert b"getAnnotations" in viewer_response.data
+	assert b"pdf-link-layer" in viewer_response.data
+	assert b"resolveDestinationPage" in viewer_response.data
 	assert b"pageNumber <= targetPage" in viewer_response.data
 	assert b"Rendered" not in viewer_response.data
 	assert b"PDF rendered." not in viewer_response.data

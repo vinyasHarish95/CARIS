@@ -1907,7 +1907,11 @@ def test_simple_chat_get_renders_template() -> None:
 	)
 	assert b"caris.css" in response.data
 	assert b"function renderReferences" in response.data
-	assert b'class="references"' in response.data
+	assert b"function referenceDocumentKey" in response.data
+	assert b'pluralize(references.length, "snippet")' in response.data
+	assert b"<details class=\"references\">" in response.data
+	assert b'class="references-summary"' in response.data
+	assert b'class="references-count"' in response.data
 	assert b'class="references-divider"' in response.data
 	assert b"const POLL_INTERVAL_MS = 100;" in response.data
 	assert b"MAX_CONSECUTIVE_POLL_ERRORS" in response.data
@@ -2039,6 +2043,10 @@ def test_visible_chat_parts_resolve_citation_links(monkeypatch) -> None:
 	assert parts[1]["type"] == "citation"
 	assert parts[1]["available"] is True
 	assert parts[1]["href"] == f"/simple_cite/{chunk_id}"
+	assert parts[1]["document_name"] == "Patient Guide"
+	assert parts[1]["filename"] == "patient-guide.pdf"
+	assert parts[1]["page_start"] == 5
+	assert parts[1]["page_end"] == 5
 
 
 def test_visible_chat_payload_numbers_unique_citations(monkeypatch) -> None:

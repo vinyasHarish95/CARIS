@@ -107,6 +107,19 @@
 			return `<figure class="embedded-figure"><img class="embedded-image" src="/simple_chat/assets/images/${escapeHtml(part.image_id)}" alt="${escapeHtml(part.name)}"><figcaption class="embedded-caption">${escapeHtml(part.name)}</figcaption></figure>`;
 		}
 
+		function referenceDocumentKey(part) {
+			const documentName = typeof part.document_name === "string" ? part.document_name : "";
+			const filename = typeof part.filename === "string" ? part.filename : "";
+			if (documentName || filename) {
+				return JSON.stringify([documentName, filename]);
+			}
+			return part.href || part.title || part.chunk_id || "";
+		}
+
+		function pluralize(count, singular, plural = `${singular}s`) {
+			return count === 1 ? `${count} ${singular}` : `${count} ${plural}`;
+		}
+
 		function renderMarkdownMessage(payload) {
 			const markdown = String(payload.content || "").replace(/\$(cite|image)\{([^}]+)\}/g, (match, type, id) => {
 				if (type === "cite") {
@@ -130,7 +143,9 @@
 			const items = references.map((part) => (
 				`<li value="${escapeHtml(part.number)}"><a href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(part.title)}</a></li>`
 			)).join("");
-			return `<hr class="references-divider"><section class="references"><div class="references-title">References</div><ol class="references-list">${items}</ol></section>`;
+			const documentCount = new Set(references.map(referenceDocumentKey)).size;
+			const countLabel = `${pluralize(references.length, "snippet")} from ${pluralize(documentCount, "source document")}`;
+			return `<hr class="references-divider"><details class="references"><summary class="references-summary"><span class="references-summary-content"><span class="references-title">References</span><span class="references-count">${escapeHtml(countLabel)}</span></span></summary><ol class="references-list">${items}</ol></details>`;
 		}
 
 		function renderMessageElement(role, payload) {

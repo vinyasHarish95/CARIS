@@ -2,7 +2,7 @@
 name = "caris"
 # IMPORTANT: Keep this exactly in sync with CARIS_VERSION in version.py.
 # Bump both values together for any release/substantive code-version change.
-version = "0.10.20"
+version = "0.10.22"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"

@@ -3600,6 +3600,10 @@ def _citation_part(chunk_id: str) -> dict[str, Any]:
 		"href": f"/simple_cite/{chunk_id}",
 		"label": title,
 		"title": title,
+		"document_name": source.document_name,
+		"filename": source.filename,
+		"page_start": source.page_start,
+		"page_end": source.page_end,
 	}
 
 

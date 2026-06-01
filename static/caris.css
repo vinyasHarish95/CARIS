@@ -694,6 +694,23 @@ md-checkbox {
 	margin-top: 1rem;
 }
 
+.references-summary {
+	color: var(--caris-muted);
+	padding: 0;
+}
+
+.references-summary-content {
+	align-items: center;
+	display: inline-flex;
+	gap: 8px;
+}
+
+.references-count {
+	color: var(--caris-muted);
+	font-size: 0.78rem;
+	font-weight: 650;
+}
+
 .references-divider {
 	border: 0;
 	border-top: 1px solid var(--caris-border);

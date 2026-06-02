@@ -25,7 +25,7 @@ class SimpleChat:
 	created_at: float = field(default_factory=time.time)
 	updated_at: float = field(default_factory=time.time)
 	messages: list[dict[str, Any]] = field(default_factory=list) # Responses input history, including assistant phase and current-turn reasoning items
-	visible_messages: list[dict[str, str]] = field(default_factory=list) # user-visible user/assistant transcript
+	visible_messages: list[dict[str, Any]] = field(default_factory=list) # user-visible user/assistant transcript plus UI metadata
 	reference_aliases: dict[str, Any] = field(default_factory=_new_reference_aliases) # per-chat cN/imgN aliases to full internal IDs
 	lock: Any = field(default_factory=threading.Lock, repr=False)
 ```
@@ -77,11 +77,18 @@ CREATE TABLE simple_chat_visible_messages (
 	message_idx integer NOT NULL CHECK (message_idx >= 0),
 	role text NOT NULL CHECK (role IN ('user', 'assistant')),
 	content text NOT NULL,
+	metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (jsonb_typeof(metadata) = 'object'),
 	PRIMARY KEY (chat_id, message_idx)
 );
 ```
+
+`simple_chat_visible_messages.metadata` stores non-model-replay UI metadata for
+the visible transcript. Current metadata may include a displayable
+`new_chat_recommendation` object for assistant messages when CARIS suggests
+that a user's latest message would be better handled in a new chat.
 
 `simple_chats.model_messages` stores the replayable Responses input history
 needed to continue the conversation after restart. Rendered PDF pages and
@@ -287,7 +294,12 @@ Use this tool proactively when a user asks about image content. If the conversat
 			"confidence": 0,
 			"reason": "<why this should be surfaced to admins/medical team>"
 		}
-	]
+	],
+	"new_chat_recommendation": {
+		"recommended": false,
+		"confidence": 0,
+		"user_facing_reason": ""
+	}
 }
 ```
 
@@ -302,6 +314,7 @@ Every `response_to_user` must include all of the response-monitoring fields show
 - `confidence.reason`: briefly explain why the confidence score fits the answer that was actually given.
 - `confidence.uncertainty_reasons`: this is a list. Choose from `insufficient_user_context`, `insufficient_rag_grounding`, `conflicting_sources`, `unclear_user_request`, `out_of_scope`, `tool_failure`, or `other`. Include concise explanations, and make weights add to 1.0 when there is any substantive uncertainty. If there is no substantive uncertainty, use an empty list; do not use `other: 1.00` to explain high confidence.
 - `escalations`: add `mental`, `medical`, or `other` flags only when the turn should be surfaced to admins/medical staff. Escalation confidence uses the same 0-100 style: 0-20 weak signal, 21-40 possible issue, 41-60 plausible issue needing review, 61-80 likely issue, 81-100 urgent/clear issue. The reason must explain what made the turn review-worthy.
+- `new_chat_recommendation`: recommend a new chat only when the user's latest message is clearly a different topic or workflow from the current chat and the current conversation history is likely to add irrelevant context. This is only a user-facing suggestion, never an automatic action. Use `recommended: false`, `confidence: 0`, and an empty `user_facing_reason` when no suggestion is useful. When recommending, provide one short patient-facing reason that does not mention model performance, observability, debugging, context pollution, schema fields, or internal systems.
 
 You must cite your sources; to do that, you can cite like so:
 

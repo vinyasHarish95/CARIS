@@ -583,6 +583,45 @@ md-checkbox {
 	margin-right: clamp(18px, 9vw, 96px);
 }
 
+.chat-nudge {
+	align-items: flex-start;
+	background: var(--caris-surface-container);
+	border: 1px solid var(--caris-border);
+	border-radius: var(--md-sys-shape-corner-small);
+	color: var(--caris-on-surface);
+	display: flex;
+	gap: 12px;
+	margin-right: clamp(18px, 9vw, 96px);
+	padding: 14px 16px;
+}
+
+.chat-nudge-icon {
+	color: var(--caris-muted);
+	flex: 0 0 auto;
+	margin-top: 2px;
+}
+
+.chat-nudge-copy {
+	align-items: flex-start;
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.chat-nudge-title {
+	font-weight: 650;
+	line-height: 1.35;
+}
+
+.chat-nudge-reason {
+	color: var(--caris-muted);
+	font-size: 0.94rem;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
 .message-role,
 .references-title {
 	color: var(--caris-muted);
@@ -1226,7 +1265,8 @@ summary {
 	}
 
 	.message-user,
-	.message-assistant {
+	.message-assistant,
+	.chat-nudge {
 		margin-left: 0;
 		margin-right: 0;
 	}

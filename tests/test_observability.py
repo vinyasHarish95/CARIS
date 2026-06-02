@@ -23,6 +23,7 @@ from backend.rag import (
 	connect_rag,
 	drop_observability_schema,
 	drop_rag_schema,
+	hash_text,
 	initialize_observability_schema,
 )
 from backend.rag.pdf_assets import PdfChunkPageSource, PdfImageAsset, PdfRenderedPage
@@ -283,6 +284,13 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 								"reason": "Incision redness may need clinical review.",
 							}
 						],
+						"new_chat_recommendation": {
+							"recommended": True,
+							"confidence": 82,
+							"user_facing_reason": (
+								"This question seems separate from the earlier topic."
+							),
+						},
 					}
 				),
 			]
@@ -331,6 +339,18 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 			"My incision is red",
 			f"Call your care team about a red incision $cite{{{CHUNK_ID}}}.",
 		)
+		assert rows["turn_details"]["new_chat_recommendation"] == {
+			"recommended": True,
+			"confidence": 82,
+			"user_facing_reason": {
+				"mode": "plaintext",
+				"sha3_256": hash_text(
+					"This question seems separate from the earlier topic."
+				),
+				"chars": len("This question seems separate from the earlier topic."),
+				"text": "This question seems separate from the earlier topic.",
+			},
+		}
 		assert rows["tool_call_count"] == 2
 		assert rows["retrieval"] == (
 			1,
@@ -789,6 +809,11 @@ def _load_observation_rows() -> dict[str, object]:
 					"""
 				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_observations))
 			).fetchone()
+			turn_details = conn.execute(
+				sql.SQL("SELECT details FROM {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_observations)
+				)
+			).fetchone()
 			tool_call_count = conn.execute(
 				sql.SQL("SELECT count(*) FROM {}").format(
 					sql.Identifier(
@@ -872,6 +897,7 @@ def _load_observation_rows() -> dict[str, object]:
 			).fetchone()
 	return {
 		"turn": turn,
+		"turn_details": turn_details[0],
 		"tool_call_count": tool_call_count[0],
 		"retrieval": retrieval,
 		"retrieval_chunk": retrieval_chunk,

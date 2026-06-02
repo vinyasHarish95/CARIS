@@ -211,7 +211,17 @@ dashboard-consumed payload includes:
 			"estimated_cost_usd": 0.0
 		}
 	},
-	"image_count": 0
+	"image_count": 0,
+	"new_chat_recommendation": {
+		"recommended": true,
+		"confidence": 82,
+		"user_facing_reason": {
+			"mode": "plaintext",
+			"sha3_256": "...",
+			"chars": 82,
+			"text": "This question seems separate from the recovery topic we were discussing."
+		}
+	}
 }
 ```
 

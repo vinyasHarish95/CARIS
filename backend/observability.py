@@ -1522,7 +1522,7 @@ def _turn_details(
 	response_text: str,
 	llm_usage_records: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-	return {
+	details = {
 		"image_count": len(_IMAGE_RE.findall(response_text)),
 		"key_claim_count": _list_count(response_tool_request.get("key_claims")),
 		"assumption_count": _list_count(response_tool_request.get("assumptions")),
@@ -1530,6 +1530,29 @@ def _turn_details(
 		"escalation_count": _list_count(response_tool_request.get("escalations")),
 		**_llm_usage_details(llm_usage_records),
 	}
+	new_chat_recommendation = _new_chat_recommendation_details(
+		response_tool_request.get("new_chat_recommendation")
+	)
+	if new_chat_recommendation is not None:
+		details["new_chat_recommendation"] = new_chat_recommendation
+	return details
+
+
+def _new_chat_recommendation_details(value: Any) -> dict[str, Any] | None:
+	if not isinstance(value, Mapping):
+		return None
+	recommended = value.get("recommended")
+	confidence = _score_or_none(value.get("confidence"))
+	reason = value.get("user_facing_reason")
+	if not isinstance(recommended, bool) or confidence is None:
+		return None
+	details: dict[str, Any] = {
+		"recommended": recommended,
+		"confidence": confidence,
+	}
+	if isinstance(reason, str) and reason.strip():
+		details["user_facing_reason"] = _text_storage(reason.strip()).as_details()
+	return details
 
 
 def _llm_usage_details(

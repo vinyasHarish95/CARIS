@@ -420,6 +420,8 @@ def initialize_observability_schema(
 		for migration_sql in _migrate_simple_chats_table_sql(tables):
 			conn.execute(migration_sql)
 		conn.execute(_create_simple_chat_visible_messages_table_sql(tables))
+		for migration_sql in _migrate_simple_chat_visible_messages_table_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(_create_chat_turn_observations_table_sql(tables))
 		conn.execute(_create_chat_tool_call_observations_table_sql(tables))
 		conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
@@ -864,6 +866,7 @@ def _observability_required_columns(
 			"message_idx",
 			"role",
 			"content",
+			"metadata",
 			"created_at",
 			"caris_version",
 		),
@@ -1367,6 +1370,9 @@ def _migrate_simple_chats_table_sql(
 def _create_simple_chat_visible_messages_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
+	metadata_constraint = _postgres_identifier(
+		f"{tables.simple_chat_visible_messages}_metadata_object_check"
+	)
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
@@ -1374,14 +1380,74 @@ def _create_simple_chat_visible_messages_table_sql(
 			message_idx integer NOT NULL CHECK (message_idx >= 0),
 			role text NOT NULL CHECK (role IN ('user', 'assistant')),
 			content text NOT NULL,
+			metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb,
 			created_at timestamptz NOT NULL DEFAULT now(),
 			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CONSTRAINT {} CHECK (jsonb_typeof(metadata) = 'object'),
 			PRIMARY KEY (chat_id, message_idx)
 		)
 		"""
 	).format(
 		sql.Identifier(tables.simple_chat_visible_messages),
 		sql.Identifier(tables.simple_chats),
+		sql.Identifier(metadata_constraint),
+	)
+
+
+def _migrate_simple_chat_visible_messages_table_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	constraint_name = _postgres_identifier(
+		f"{tables.simple_chat_visible_messages}_metadata_object_check"
+	)
+	return (
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb
+			"""
+		).format(sql.Identifier(tables.simple_chat_visible_messages)),
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET metadata = '{{}}'::jsonb
+			WHERE metadata IS NULL
+			"""
+		).format(sql.Identifier(tables.simple_chat_visible_messages)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ALTER COLUMN metadata SET DEFAULT '{{}}'::jsonb
+			"""
+		).format(sql.Identifier(tables.simple_chat_visible_messages)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ALTER COLUMN metadata SET NOT NULL
+			"""
+		).format(sql.Identifier(tables.simple_chat_visible_messages)),
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND conname = {}
+				) THEN
+					ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+						jsonb_typeof(metadata) = 'object'
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.simple_chat_visible_messages),
+			sql.Literal(constraint_name),
+			sql.Identifier(tables.simple_chat_visible_messages),
+			sql.Identifier(constraint_name),
+		),
 	)
 
 

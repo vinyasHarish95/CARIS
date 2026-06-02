@@ -37,10 +37,24 @@
 		{% endif %}
 		<section class="message-list" data-chat-id="{{ chat_id }}" data-active-job-id="{{ active_job_id or '' }}">
 			{% for message in messages %}
+				{% set recommendation = new_chat_recommendation(message) if message.role == "assistant" else none %}
 				<article class="message message-{{ message.role }}">
 					<div class="message-role">{{ "CARIS" if message.role == "assistant" else message.role }}</div>
 					<div class="message-body" data-message-payload='{{ render_payload(message.content)|tojson }}'></div>
 				</article>
+				{% if recommendation %}
+					<aside class="chat-nudge" role="note">
+						<md-icon class="chat-nudge-icon">info</md-icon>
+						<div class="chat-nudge-copy">
+							<div class="chat-nudge-title">This might work better as a new chat</div>
+							<div class="chat-nudge-reason">{{ recommendation.user_facing_reason }}</div>
+							<md-outlined-button href="{{ new_chat_url }}">
+								<md-icon slot="icon">add_comment</md-icon>
+								New chat
+							</md-outlined-button>
+						</div>
+					</aside>
+				{% endif %}
 			{% else %}
 				<div class="empty-state">No messages yet.</div>
 			{% endfor %}
@@ -82,11 +96,13 @@
 		const POLL_INTERVAL_MS = 100;
 		const POLL_RETRY_INTERVAL_MS = 1000;
 		const MAX_CONSECUTIVE_POLL_ERRORS = 5;
+		const NEW_CHAT_URL = {{ new_chat_url|tojson }};
 		const initialRenderedMessages = [
 			{% for message in messages %}
 				{
 					role: {{ message.role|tojson }},
-					payload: {{ render_payload(message.content)|tojson }}
+					payload: {{ render_payload(message.content)|tojson }},
+					new_chat_recommendation: {{ (new_chat_recommendation(message) if message.role == "assistant" else none)|tojson }}
 				}{{ "," if not loop.last else "" }}
 			{% endfor %}
 		];
@@ -170,6 +186,52 @@
 			return article;
 		}
 
+		function renderNewChatNudgeElement(recommendation) {
+			if (!recommendation || recommendation.recommended !== true || !recommendation.user_facing_reason) {
+				return null;
+			}
+			const aside = document.createElement("aside");
+			aside.className = "chat-nudge";
+			aside.setAttribute("role", "note");
+
+			const icon = document.createElement("md-icon");
+			icon.className = "chat-nudge-icon";
+			icon.textContent = "info";
+
+			const copy = document.createElement("div");
+			copy.className = "chat-nudge-copy";
+
+			const title = document.createElement("div");
+			title.className = "chat-nudge-title";
+			title.textContent = "This might work better as a new chat";
+
+			const reason = document.createElement("div");
+			reason.className = "chat-nudge-reason";
+			reason.textContent = recommendation.user_facing_reason;
+
+			const button = document.createElement("md-outlined-button");
+			button.setAttribute("href", NEW_CHAT_URL);
+			const buttonIcon = document.createElement("md-icon");
+			buttonIcon.setAttribute("slot", "icon");
+			buttonIcon.textContent = "add_comment";
+			button.append(buttonIcon, "New chat");
+
+			copy.append(title, reason, button);
+			aside.append(icon, copy);
+			return aside;
+		}
+
+		function appendRenderedMessage(list, message) {
+			list.appendChild(renderMessageElement(message.role, message.payload));
+			if (message.role !== "assistant") {
+				return;
+			}
+			const nudge = renderNewChatNudgeElement(message.new_chat_recommendation);
+			if (nudge) {
+				list.appendChild(nudge);
+			}
+		}
+
 		function hydrateServerMessages() {
 			for (const element of document.querySelectorAll(".message-body[data-message-payload]")) {
 				const payload = JSON.parse(element.dataset.messagePayload);
@@ -194,7 +256,7 @@
 				return;
 			}
 			for (const message of renderedMessages) {
-				list.appendChild(renderMessageElement(message.role, message.payload));
+				appendRenderedMessage(list, message);
 			}
 		}
 

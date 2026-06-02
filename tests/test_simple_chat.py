@@ -427,6 +427,7 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"source_agreement",
 		"confidence",
 		"escalations",
+		"new_chat_recommendation",
 		"calls",
 	}
 	assert "batch" in schema["properties"]["type"]["enum"]
@@ -446,6 +447,13 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"medical",
 		"other",
 	]
+	recommendation_schema = schema["properties"]["new_chat_recommendation"]
+	assert recommendation_schema["properties"]["recommended"]["type"] == "boolean"
+	assert recommendation_schema["properties"]["confidence"]["minimum"] == 0
+	assert recommendation_schema["properties"]["confidence"]["maximum"] == 100
+	assert recommendation_schema["properties"]["user_facing_reason"]["maxLength"] == (
+		simple_chat_module.NEW_CHAT_RECOMMENDATION_REASON_MAX_CHARS
+	)
 
 
 def test_simple_chat_store_lists_chats_by_creation_time_not_update_time() -> None:
@@ -752,7 +760,17 @@ def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() ->
 			]
 			chat.visible_messages = [
 				{"role": "user", "content": "Show me the image."},
-				{"role": "assistant", "content": "Here is the diagram."},
+				{
+					"role": "assistant",
+					"content": "Here is the diagram.",
+					"new_chat_recommendation": {
+						"recommended": True,
+						"confidence": 84,
+						"user_facing_reason": (
+							"This question seems separate from the earlier topic."
+						),
+					},
+				},
 			]
 			chat.updated_at = chat.created_at + 10.0
 			snapshot = simple_chat_module._snapshot_chat_for_save(chat)  # noqa: SLF001
@@ -767,7 +785,17 @@ def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() ->
 
 		assert restored.visible_messages == [
 			{"role": "user", "content": "Show me the image."},
-			{"role": "assistant", "content": "Here is the diagram."},
+			{
+				"role": "assistant",
+				"content": "Here is the diagram.",
+				"new_chat_recommendation": {
+					"recommended": True,
+					"confidence": 84,
+					"user_facing_reason": (
+						"This question seems separate from the earlier topic."
+					),
+				},
+			},
 		]
 		assert restored.messages[1]["content"][0]["type"] == "input_text"
 		assert "persisted_image_replay" in json.loads(
@@ -2124,6 +2152,52 @@ def test_simple_chat_form_post_uses_post_redirect_get() -> None:
 	assert response.headers["Location"].startswith("/simple_chat/test-chat?job=")
 	assert followed_response.status_code == 200
 	assert b"Hello from CARIS." in followed_response.data
+
+
+def test_simple_chat_route_renders_new_chat_recommendation_nudge() -> None:
+	reason = "This question seems separate from the recovery topic above."
+	service = SimpleChatService(
+		llm_responder=lambda messages: json.dumps(
+			{
+				"type": "response_to_user",
+				"content": "Hello from CARIS.",
+				"key_claims": [],
+				"assumptions": [],
+				"open_questions": [],
+				"source_agreement": {
+					"applicable": False,
+					"score": None,
+					"reason": "No sources used.",
+				},
+				"confidence": {
+					"score": 100,
+					"reason": "Test response.",
+					"uncertainty_reasons": [],
+				},
+				"escalations": [],
+				"new_chat_recommendation": {
+					"recommended": True,
+					"confidence": 90,
+					"user_facing_reason": reason,
+				},
+			}
+		)
+	)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.post("/simple_chat/test-chat", json={"message": "Hi"})
+		job_payload = _wait_for_job(client, response.get_json()["poll_url"]).get_json()
+		page_response = client.get("/simple_chat/test-chat")
+
+	assert job_payload["rendered_messages"][-1]["new_chat_recommendation"] == {
+		"recommended": True,
+		"confidence": 90,
+		"user_facing_reason": reason,
+	}
+	assert page_response.status_code == 200
+	assert b"This might work better as a new chat" in page_response.data
+	assert reason.encode("utf-8") in page_response.data
 
 
 def test_simple_chat_turn_logs_progress(monkeypatch, caplog) -> None:

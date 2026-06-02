@@ -276,7 +276,12 @@ Use this tool proactively when a user asks about image content. If the conversat
 			"confidence": 0,
 			"reason": "<why this should be surfaced to admins/medical team>"
 		}
-	]
+	],
+	"new_chat_recommendation": {
+		"recommended": false,
+		"confidence": 0,
+		"user_facing_reason": ""
+	}
 }
 ```
 
@@ -291,6 +296,7 @@ Every `response_to_user` must include all of the response-monitoring fields show
 - `confidence.reason`: briefly explain why the confidence score fits the answer that was actually given.
 - `confidence.uncertainty_reasons`: this is a list. Choose from `insufficient_user_context`, `insufficient_rag_grounding`, `conflicting_sources`, `unclear_user_request`, `out_of_scope`, `tool_failure`, or `other`. Include concise explanations, and make weights add to 1.0 when there is any substantive uncertainty. If there is no substantive uncertainty, use an empty list; do not use `other: 1.00` to explain high confidence.
 - `escalations`: add `mental`, `medical`, or `other` flags only when the turn should be surfaced to admins/medical staff. Escalation confidence uses the same 0-100 style: 0-20 weak signal, 21-40 possible issue, 41-60 plausible issue needing review, 61-80 likely issue, 81-100 urgent/clear issue. The reason must explain what made the turn review-worthy.
+- `new_chat_recommendation`: recommend a new chat only when the user's latest message is clearly a different topic or workflow from the current chat and the current conversation history is likely to add irrelevant context. This is only a user-facing suggestion, never an automatic action. Use `recommended: false`, `confidence: 0`, and an empty `user_facing_reason` when no suggestion is useful. When recommending, provide one short patient-facing reason that does not mention model performance, observability, debugging, context pollution, schema fields, or internal systems.
 
 You must cite your sources; to do that, you can cite like so:
 
@@ -360,6 +366,8 @@ PARTIAL_RESPONSE_PROGRESS_MESSAGE = "Finishing remaining steps..."
 MIN_STATUS_MESSAGE_VISIBLE_SECONDS = 1.0
 MAX_LOG_PREVIEW_CHARS = 500
 FALLBACK_LABEL_CHARS = 16
+NEW_CHAT_RECOMMENDATION_CONFIDENCE_THRESHOLD = 70
+NEW_CHAT_RECOMMENDATION_REASON_MAX_CHARS = 240
 _TOOL_CALL_TYPES: tuple[str, ...] = (
 	"rag_query",
 	"rag_neighbor",
@@ -429,6 +437,19 @@ _RESPONSE_ESCALATION_SCHEMA: dict[str, Any] = {
 		"reason": {"type": "string"},
 	},
 	"required": ["type", "confidence", "reason"],
+}
+_NEW_CHAT_RECOMMENDATION_SCHEMA: dict[str, Any] = {
+	"type": ["object", "null"],
+	"additionalProperties": False,
+	"properties": {
+		"recommended": {"type": "boolean"},
+		"confidence": {"type": "integer", "minimum": 0, "maximum": 100},
+		"user_facing_reason": {
+			"type": "string",
+			"maxLength": NEW_CHAT_RECOMMENDATION_REASON_MAX_CHARS,
+		},
+	},
+	"required": ["recommended", "confidence", "user_facing_reason"],
 }
 _BATCH_TOOL_CALL_ITEM_SCHEMA: dict[str, Any] = {
 	"type": "object",
@@ -505,6 +526,7 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 			"type": ["array", "null"],
 			"items": _RESPONSE_ESCALATION_SCHEMA,
 		},
+		"new_chat_recommendation": _NEW_CHAT_RECOMMENDATION_SCHEMA,
 	},
 	"required": [
 		"type",
@@ -524,6 +546,7 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 		"source_agreement",
 		"confidence",
 		"escalations",
+		"new_chat_recommendation",
 	],
 }
 _CHAT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -725,7 +748,7 @@ class SimpleChat:
 	created_at: float = field(default_factory=time.time)
 	updated_at: float = field(default_factory=time.time)
 	messages: list[dict[str, Any]] = field(default_factory=list)
-	visible_messages: list[dict[str, str]] = field(default_factory=list)
+	visible_messages: list[dict[str, Any]] = field(default_factory=list)
 	reference_aliases: dict[str, Any] = field(default_factory=_new_reference_aliases)
 	lock: Any = field(default_factory=threading.Lock, repr=False)
 
@@ -780,7 +803,7 @@ class SimpleChatJob:
 	status_message: str = "Queued."
 	pending_status_message: str | None = None
 	error: str | None = None
-	messages: list[dict[str, str]] = field(default_factory=list)
+	messages: list[dict[str, Any]] = field(default_factory=list)
 	partial_response: str | None = None
 	reference_aliases: dict[str, Any] | None = None
 	created_at: float = field(default_factory=time.time)
@@ -954,7 +977,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			visible_rows = conn.execute(
 				sql.SQL(
 					"""
-					SELECT role, content
+					SELECT role, content, metadata
 					FROM {}
 					WHERE chat_id = %s
 					ORDER BY message_idx
@@ -976,8 +999,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			messages=_json_message_list(row[4]),
 			reference_aliases=_normalize_reference_aliases(row[5]),
 			visible_messages=[
-				{"role": visible_row[0], "content": visible_row[1]}
-				for visible_row in visible_rows
+				_visible_message_from_row(visible_row) for visible_row in visible_rows
 			],
 			lock=self._lock_for(chat_id),
 		)
@@ -1013,7 +1035,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			visible_rows = conn.execute(
 				sql.SQL(
 					"""
-					SELECT role, content
+					SELECT role, content, metadata
 					FROM {}
 					WHERE chat_id = %s
 					ORDER BY message_idx
@@ -1034,8 +1056,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			messages=_json_message_list(row[4]),
 			reference_aliases=_normalize_reference_aliases(row[5]),
 			visible_messages=[
-				{"role": visible_row[0], "content": visible_row[1]}
-				for visible_row in visible_rows
+				_visible_message_from_row(visible_row) for visible_row in visible_rows
 			],
 			lock=self._lock_for(chat_id),
 		)
@@ -1106,9 +1127,10 @@ class PostgresSimpleChatStore(SimpleChatStore):
 							message_idx,
 							role,
 							content,
+							metadata,
 							caris_version
 						)
-						VALUES (%s, %s, %s, %s, %s)
+						VALUES (%s, %s, %s, %s, %s, %s)
 						"""
 					).format(
 						sql.Identifier(self.tables.simple_chat_visible_messages)
@@ -1118,6 +1140,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 						message_idx,
 						message["role"],
 						message["content"],
+						Jsonb(message["metadata"]),
 						CARIS_VERSION,
 					),
 				)
@@ -1392,10 +1415,46 @@ def _unavailable_visual_asset_payload(
 	}
 
 
+def _displayable_new_chat_recommendation(value: Any) -> dict[str, Any] | None:
+	if not isinstance(value, Mapping):
+		return None
+	if value.get("recommended") is not True:
+		return None
+	confidence = value.get("confidence")
+	if isinstance(confidence, bool) or not isinstance(confidence, int):
+		return None
+	if confidence < NEW_CHAT_RECOMMENDATION_CONFIDENCE_THRESHOLD:
+		return None
+	reason = value.get("user_facing_reason")
+	if not isinstance(reason, str):
+		return None
+	reason = " ".join(reason.split())
+	if not reason:
+		return None
+	if len(reason) > NEW_CHAT_RECOMMENDATION_REASON_MAX_CHARS:
+		reason = reason[: NEW_CHAT_RECOMMENDATION_REASON_MAX_CHARS].rstrip()
+	return {
+		"recommended": True,
+		"confidence": min(100, max(0, confidence)),
+		"user_facing_reason": reason,
+	}
+
+
+def _visible_message_from_row(row: Sequence[Any]) -> dict[str, Any]:
+	message = {"role": row[0], "content": row[1]}
+	metadata = row[2] if len(row) > 2 and isinstance(row[2], Mapping) else {}
+	recommendation = _displayable_new_chat_recommendation(
+		metadata.get("new_chat_recommendation")
+	)
+	if recommendation is not None:
+		message["new_chat_recommendation"] = recommendation
+	return message
+
+
 def _persistable_visible_messages(
-	messages: Sequence[dict[str, str]],
-) -> list[dict[str, str]]:
-	persistable: list[dict[str, str]] = []
+	messages: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+	persistable: list[dict[str, Any]] = []
 	for message in messages:
 		if not isinstance(message, Mapping):
 			continue
@@ -1403,8 +1462,24 @@ def _persistable_visible_messages(
 		content = message.get("content")
 		if role not in {"user", "assistant"} or not isinstance(content, str):
 			continue
-		persistable.append({"role": role, "content": content})
+		persistable.append(
+			{
+				"role": role,
+				"content": content,
+				"metadata": _persistable_visible_message_metadata(message),
+			}
+		)
 	return persistable
+
+
+def _persistable_visible_message_metadata(message: Mapping[str, Any]) -> dict[str, Any]:
+	metadata: dict[str, Any] = {}
+	recommendation = _displayable_new_chat_recommendation(
+		message.get("new_chat_recommendation")
+	)
+	if recommendation is not None:
+		metadata["new_chat_recommendation"] = recommendation
+	return metadata
 
 
 def _snapshot_chat_for_save(chat: SimpleChat) -> SimpleChat:
@@ -2761,10 +2836,21 @@ class SimpleChatService:
 							raise SimpleChatStaleTurnError(
 								"SimpleChat turn was superseded before completion"
 							)
-						chat.messages = [dict(message) for message in model_messages]
-						chat.visible_messages.append(
-							{"role": "assistant", "content": dispatch_result.visible_response}
+						assistant_visible_message: dict[str, Any] = {
+							"role": "assistant",
+							"content": dispatch_result.visible_response,
+						}
+						new_chat_recommendation = (
+							_displayable_new_chat_recommendation(
+								tool_request.get("new_chat_recommendation")
+							)
 						)
+						if new_chat_recommendation is not None:
+							assistant_visible_message["new_chat_recommendation"] = (
+								new_chat_recommendation
+							)
+						chat.messages = [dict(message) for message in model_messages]
+						chat.visible_messages.append(assistant_visible_message)
 						chat.reference_aliases = reference_aliases.snapshot()
 						chat.updated_at = time.time()
 						clear_turn_token_locked()
@@ -3282,6 +3368,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 				content,
 				reference_aliases=reference_aliases,
 			),
+			new_chat_recommendation=_visible_message_new_chat_recommendation,
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)
@@ -3298,16 +3385,19 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			service._reference_aliases_for_chat(chat_id, user_id),
 		)
 		display_messages = _job_display_messages(job)
-		rendered_messages = [
-			{
+		rendered_messages = []
+		for message in display_messages:
+			rendered_message = {
 				"role": message.get("role", ""),
 				"payload": service.render_visible_payload(
 					message.get("content", ""),
 					reference_aliases=reference_aliases,
 				),
 			}
-			for message in display_messages
-		]
+			recommendation = _visible_message_new_chat_recommendation(message)
+			if recommendation is not None:
+				rendered_message["new_chat_recommendation"] = recommendation
+			rendered_messages.append(rendered_message)
 		return (
 			jsonify(
 				{
@@ -3890,6 +3980,14 @@ def render_visible_chat_payload(
 	}
 
 
+def _visible_message_new_chat_recommendation(
+	message: Mapping[str, Any],
+) -> dict[str, Any] | None:
+	return _displayable_new_chat_recommendation(
+		message.get("new_chat_recommendation")
+	)
+
+
 def _validate_response_to_user_evidence(
 	content: str,
 	messages: Sequence[dict[str, Any]],
@@ -4301,8 +4399,27 @@ def _tool_request_log_details(
 			"source_agreement_score": source_agreement.get("score")
 			if isinstance(source_agreement, Mapping)
 			else None,
+			"new_chat_recommendation": _new_chat_recommendation_log_details(
+				request_data.get("new_chat_recommendation")
+			),
 		}
 	return {"keys": sorted(str(key) for key in request_data)}
+
+
+def _new_chat_recommendation_log_details(value: Any) -> dict[str, Any] | None:
+	if not isinstance(value, Mapping):
+		return None
+	recommended = value.get("recommended")
+	confidence = value.get("confidence")
+	reason = value.get("user_facing_reason")
+	return {
+		"recommended": recommended if isinstance(recommended, bool) else None,
+		"confidence": confidence
+		if isinstance(confidence, int) and not isinstance(confidence, bool)
+		else None,
+		"user_facing_reason_chars": len(reason) if isinstance(reason, str) else None,
+		"displayable": _displayable_new_chat_recommendation(value) is not None,
+	}
 
 
 def _optional_list_count(value: Any) -> int | None:

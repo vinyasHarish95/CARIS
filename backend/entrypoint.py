@@ -14,7 +14,7 @@ import sys
 if __package__ in {None, ""}:
 	sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flask import Flask, jsonify, redirect, render_template, request, url_for
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 from psycopg import sql
 from waitress import serve
 
@@ -73,6 +73,7 @@ SECRET_KEY_FILENAME = ".secret_key"
 MAX_CONSOLE_LOG_CHARS = 200
 WAITRESS_QUEUE_DEPTH_LOG_SUPPRESS_MAX = 10
 WAITRESS_QUEUE_DEPTH_LOG_PREFIX = "Task queue depth is "
+HOME_INTRO_DISMISSED_SESSION_KEY = "home_intro_dismissed"
 
 LOG_LEVELS: dict[str, int] = {
 	"DEBUG": logging.DEBUG,
@@ -339,7 +340,16 @@ def create_app(
 			"home.html",
 			chats=chats,
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
+			show_home_intro=not bool(session.get(HOME_INTRO_DISMISSED_SESSION_KEY)),
 		)
+
+	@app.post("/home/intro-dismiss")
+	@login_required
+	def dismiss_home_intro():
+		session[HOME_INTRO_DISMISSED_SESSION_KEY] = True
+		if request.is_json:
+			return jsonify({"status": "ok", "show_home_intro": False})
+		return redirect(url_for("home"), code=303)
 
 	@app.route("/account", methods=["GET", "POST"])
 	@login_required

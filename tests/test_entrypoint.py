@@ -140,11 +140,26 @@ def test_create_app_renders_browser_home_when_auth_disabled() -> None:
 		with app.test_client() as client:
 			response = client.get("/")
 			home_response = client.get("/home")
+			dismiss_response = client.post("/home/intro-dismiss")
+			dismissed_home_response = client.get("/home")
 
 		assert response.status_code == 303
 		assert response.headers["Location"] == "/home"
 		assert home_response.status_code == 200
 		assert b"New chat" in home_response.data
+		assert b"Hello!" in home_response.data
+		assert b"&#x1F44B;" in home_response.data
+		assert b"I'm CARIS" in home_response.data
+		assert b"Women's College Hospital" in home_response.data
+		assert b"Don't show again" in home_response.data
+		assert b"home-intro-mark" in home_response.data
+		assert b"home-intro-start" in home_response.data
+		assert b"add_comment" in home_response.data
+		assert dismiss_response.status_code == 303
+		assert dismiss_response.headers["Location"] == "/home"
+		assert dismissed_home_response.status_code == 200
+		assert b"I'm CARIS" not in dismissed_home_response.data
+		assert b"Don't show again" not in dismissed_home_response.data
 		assert b"RAG Status" not in home_response.data
 		assert b"caris-logout-confirm-dialog" in home_response.data
 		assert b"Log out of CARIS?" in home_response.data

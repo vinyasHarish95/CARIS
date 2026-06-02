@@ -22,6 +22,40 @@
 				</md-filled-button>
 			</div>
 		</header>
+		{% if show_home_intro %}
+			<section class="home-intro" aria-labelledby="home-intro-title">
+				<div class="home-intro-mark" aria-hidden="true">
+					<img src="{{ url_for('static', filename='caris-logo-v1.1.png') }}" alt="">
+				</div>
+				<div class="home-intro-body">
+					<div class="home-intro-header">
+						<h2 id="home-intro-title">Hello! &#x1F44B;</h2>
+						<form class="home-intro-dismiss-form" method="post" action="{{ url_for('dismiss_home_intro') }}">
+							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+							<md-text-button class="home-intro-dismiss-button" type="submit">
+								Don't show again
+							</md-text-button>
+						</form>
+					</div>
+					<div class="home-intro-copy">
+						<p>
+							I'm CARIS, a conversational chatbot developed in-house at
+							<a href="https://www.womenscollegehospital.ca">Women's College Hospital</a>
+							to support you throughout your total joint replacement journey. You can ask
+							me any questions or raise concerns you have about your procedure, and I'll
+							use my verified source documents to provide accurate, helpful responses.
+							I'm here to help you at all stages: before, during, and after surgery.
+						</p>
+					</div>
+					<div class="home-intro-start">
+						<md-icon aria-hidden="true">add_comment</md-icon>
+						<span>
+							To get started, press the blue <strong>New chat</strong> button in the top right.
+						</span>
+					</div>
+				</div>
+			</section>
+		{% endif %}
 		{% if chats %}
 			<section class="chat-list" aria-label="Your chats">
 				{% for chat in chats %}

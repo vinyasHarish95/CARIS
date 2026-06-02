@@ -521,6 +521,110 @@ md-checkbox {
 	overflow: hidden;
 }
 
+.home-intro {
+	background: #f2f8ff;
+	border: 1px solid #c9defd;
+	border-radius: var(--md-sys-shape-corner-large);
+	color: var(--caris-on-primary-container);
+	display: flex;
+	gap: 16px;
+	margin: 0 0 18px;
+	padding: 16px 18px 18px;
+	position: relative;
+}
+
+.home-intro-mark {
+	align-items: center;
+	background: rgba(255, 255, 255, 0.74);
+	border: 1px solid #d9e8ff;
+	border-radius: var(--md-sys-shape-corner-full);
+	display: inline-flex;
+	flex: 0 0 auto;
+	height: 44px;
+	justify-content: center;
+	width: 44px;
+}
+
+.home-intro-mark img {
+	display: block;
+	height: 30px;
+	object-fit: contain;
+	width: 30px;
+}
+
+.home-intro-body {
+	display: grid;
+	flex: 1 1 auto;
+	gap: 12px;
+	min-width: 0;
+}
+
+.home-intro-header {
+	align-items: center;
+	display: flex;
+	gap: 12px;
+	justify-content: space-between;
+	min-width: 0;
+}
+
+.home-intro-copy {
+	display: grid;
+	gap: 8px;
+}
+
+.home-intro h2 {
+	font-size: 1.05rem;
+}
+
+.home-intro p {
+	margin: 0;
+	max-width: 780px;
+}
+
+.home-intro a {
+	font-weight: 650;
+}
+
+.home-intro-start {
+	align-items: center;
+	background: rgba(255, 255, 255, 0.58);
+	border: 1px solid #d9e8ff;
+	border-radius: var(--md-sys-shape-corner-small);
+	color: #27415f;
+	display: flex;
+	gap: 8px;
+	font-weight: 650;
+	line-height: 1.4;
+	padding: 9px 11px;
+	width: fit-content;
+}
+
+.home-intro-start md-icon {
+	color: var(--caris-primary);
+	flex: 0 0 auto;
+	font-size: 18px;
+	height: 18px;
+	width: 18px;
+}
+
+.home-intro-start strong {
+	color: var(--caris-primary);
+	font-weight: 750;
+}
+
+.home-intro-dismiss-form {
+	flex: 0 0 auto;
+	margin: 0;
+}
+
+.home-intro-dismiss-button {
+	--md-text-button-label-text-color: #577093;
+	--md-text-button-hover-label-text-color: #234a7a;
+	--md-text-button-pressed-label-text-color: #234a7a;
+	--md-text-button-focus-label-text-color: #234a7a;
+	white-space: nowrap;
+}
+
 .chat-row {
 	align-items: center;
 	border-bottom: 1px solid var(--caris-border);
@@ -1258,6 +1362,29 @@ summary {
 	.viewer-header {
 		align-items: flex-start;
 		flex-direction: column;
+	}
+
+	.home-intro {
+		gap: 12px;
+		padding: 14px;
+	}
+
+	.home-intro-mark {
+		height: 38px;
+		width: 38px;
+	}
+
+	.home-intro-mark img {
+		height: 26px;
+		width: 26px;
+	}
+
+	.home-intro-header {
+		flex-wrap: wrap;
+	}
+
+	.home-intro-start {
+		width: 100%;
 	}
 
 	.header-actions {

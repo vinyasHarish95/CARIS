@@ -342,13 +342,13 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert rows["turn_details"]["new_chat_recommendation"] == {
 			"recommended": True,
 			"confidence": 82,
-			"user_facing_reason": {
+			"user_facing_reason": "This question seems separate from the earlier topic.",
+			"user_facing_reason_storage": {
 				"mode": "plaintext",
 				"sha3_256": hash_text(
 					"This question seems separate from the earlier topic."
 				),
 				"chars": len("This question seems separate from the earlier topic."),
-				"text": "This question seems separate from the earlier topic.",
 			},
 		}
 		assert rows["tool_call_count"] == 2

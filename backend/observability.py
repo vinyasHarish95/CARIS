@@ -1551,7 +1551,14 @@ def _new_chat_recommendation_details(value: Any) -> dict[str, Any] | None:
 		"confidence": confidence,
 	}
 	if isinstance(reason, str) and reason.strip():
-		details["user_facing_reason"] = _text_storage(reason.strip()).as_details()
+		reason_text = reason.strip()
+		reason_storage = _text_storage(reason_text).as_details()
+		details["user_facing_reason"] = reason_text
+		details["user_facing_reason_storage"] = {
+			key: value
+			for key, value in reason_storage.items()
+			if key != "text"
+		}
 	return details
 
 

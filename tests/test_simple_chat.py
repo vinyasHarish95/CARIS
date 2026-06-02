@@ -327,6 +327,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	)
 	assert "inspect all relevant recent image IDs" in SYSTEM_PROMPT
 	assert "Be objective, use critical thinking" in SYSTEM_PROMPT
+	assert "User-facing interaction and style guide" in SYSTEM_PROMPT
+	assert "stored memory" in SYSTEM_PROMPT
+	assert "if that is realistic for you" in SYSTEM_PROMPT
 	assert "social support" in SYSTEM_PROMPT
 	assert "whether the user is the patient" in SYSTEM_PROMPT
 	assert "surgery tomorrow" in SYSTEM_PROMPT

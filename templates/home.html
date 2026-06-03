@@ -6,12 +6,71 @@
 	<title>Home - CARIS</title>
 	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
+	<meta name="csrf-token" content="{{ csrf_token() }}">
 	<script type="module">
 		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
 	</script>
 </head>
 <body>
 	{% include "_navbar.html" %}
+	{% macro chat_row(chat) %}
+		<div class="chat-row">
+			<div class="chat-row-main">
+				<div class="chat-title">{{ chat.display_title }}</div>
+				<div class="chat-meta">{{ chat.message_count }} {{ "message" if chat.message_count == 1 else "messages" }}</div>
+			</div>
+			<div class="chat-row-actions">
+				<button
+					class="chat-icon-button"
+					type="button"
+					title="Rename chat"
+					aria-label="Rename chat"
+					data-chat-rename
+					data-rename-url="{{ url_for('rename_simple_chat', chat_id=chat.chat_id) }}"
+					data-current-title="{{ chat.display_title }}">
+					<md-icon>edit</md-icon>
+				</button>
+				{% if chat.is_archived %}
+					<form method="post" action="{{ url_for('unarchive_simple_chat', chat_id=chat.chat_id) }}">
+						<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+						<input type="hidden" name="next" value="{{ request.path }}">
+						<button class="chat-icon-button" type="submit" title="Unarchive chat" aria-label="Unarchive chat">
+							<md-icon>unarchive</md-icon>
+						</button>
+					</form>
+				{% else %}
+					{% if chat.is_pinned %}
+						<form method="post" action="{{ url_for('unpin_simple_chat', chat_id=chat.chat_id) }}">
+							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+							<input type="hidden" name="next" value="{{ request.path }}">
+							<button class="chat-icon-button chat-icon-button-active" type="submit" title="Unpin chat" aria-label="Unpin chat">
+								<md-icon>push_pin</md-icon>
+							</button>
+						</form>
+					{% else %}
+						<form method="post" action="{{ url_for('pin_simple_chat', chat_id=chat.chat_id) }}">
+							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+							<input type="hidden" name="next" value="{{ request.path }}">
+							<button class="chat-icon-button" type="submit" title="Pin chat" aria-label="Pin chat">
+								<md-icon>push_pin</md-icon>
+							</button>
+						</form>
+					{% endif %}
+					<form method="post" action="{{ url_for('archive_simple_chat', chat_id=chat.chat_id) }}">
+						<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+						<input type="hidden" name="next" value="{{ request.path }}">
+						<button class="chat-icon-button" type="submit" title="Archive chat" aria-label="Archive chat">
+							<md-icon>archive</md-icon>
+						</button>
+					</form>
+				{% endif %}
+				<md-outlined-button href="{{ url_for('simple_chat', chat_id=chat.chat_id) }}" trailing-icon>
+					<md-icon slot="icon">arrow_forward</md-icon>
+					Enter
+				</md-outlined-button>
+			</div>
+		</div>
+	{% endmacro %}
 	<main class="shell">
 		<header class="page-header">
 			<h1>Home</h1>
@@ -58,21 +117,71 @@
 		{% endif %}
 		{% if chats %}
 			<section class="chat-list" aria-label="Your chats">
-				{% for chat in chats %}
-					<div class="chat-row">
-						<div>
-							<div class="chat-id">{{ chat.short_chat_id }}</div>
-						</div>
-						<md-outlined-button href="{{ url_for('simple_chat', chat_id=chat.chat_id) }}" trailing-icon>
-							<md-icon slot="icon">arrow_forward</md-icon>
-							Enter
-						</md-outlined-button>
+				{% if pinned_chats %}
+					<div class="chat-subsection-title">Pinned</div>
+					{% for chat in pinned_chats %}
+						{{ chat_row(chat) }}
+					{% endfor %}
+					{% if chat_sections %}
+						<div class="chat-section-separator" aria-hidden="true"></div>
+					{% endif %}
+				{% endif %}
+				{% for section in chat_sections %}
+					<div class="chat-date-divider">
+						<span>{{ section.label }}</span>
 					</div>
+					{% for chat in section.chats %}
+						{{ chat_row(chat) }}
+					{% endfor %}
 				{% endfor %}
+				{% if archived_chat_sections %}
+					<details class="archived-chat-section">
+						<summary>Archived</summary>
+						{% for section in archived_chat_sections %}
+							<div class="chat-date-divider">
+								<span>{{ section.label }}</span>
+							</div>
+							{% for chat in section.chats %}
+								{{ chat_row(chat) }}
+							{% endfor %}
+						{% endfor %}
+					</details>
+				{% endif %}
 			</section>
 		{% else %}
 			<div class="empty-state">No chats yet.</div>
 		{% endif %}
 	</main>
+	<script>
+		const csrfToken = document.querySelector("meta[name='csrf-token']")?.content ?? "";
+		for (const button of document.querySelectorAll("[data-chat-rename]")) {
+			button.addEventListener("click", async () => {
+				const currentTitle = button.dataset.currentTitle || "";
+				const title = window.prompt("Rename chat", currentTitle);
+				if (title === null) {
+					return;
+				}
+				const cleanTitle = title.trim();
+				if (!cleanTitle) {
+					return;
+				}
+				const response = await fetch(button.dataset.renameUrl, {
+					method: "POST",
+					headers: {
+						"Accept": "application/json",
+						"Content-Type": "application/json",
+						"X-CSRF-Token": csrfToken
+					},
+					body: JSON.stringify({ title: cleanTitle })
+				});
+				if (!response.ok) {
+					const payload = await response.json().catch(() => ({}));
+					window.alert(payload.error || "Rename failed.");
+					return;
+				}
+				window.location.reload();
+			});
+		}
+	</script>
 </body>
 </html>

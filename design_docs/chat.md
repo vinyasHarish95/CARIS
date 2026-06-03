@@ -24,6 +24,11 @@ class SimpleChat:
 	user_id: str | None = None
 	created_at: float = field(default_factory=time.time)
 	updated_at: float = field(default_factory=time.time)
+	title: str | None = None
+	title_source: str | None = None # "llm" or "manual"
+	title_auto_update_enabled: bool = True
+	pinned_at: float | None = None
+	archived_at: float | None = None
 	messages: list[dict[str, Any]] = field(default_factory=list) # Responses input history, including assistant phase and current-turn reasoning items
 	visible_messages: list[dict[str, Any]] = field(default_factory=list) # user-visible user/assistant transcript plus UI metadata
 	reference_aliases: dict[str, Any] = field(default_factory=_new_reference_aliases) # per-chat cN/imgN aliases to full internal IDs
@@ -65,11 +70,28 @@ CREATE TABLE simple_chats (
 	user_id char(64) REFERENCES users(user_id) ON DELETE CASCADE,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	updated_at timestamptz NOT NULL DEFAULT now(),
+	pinned_at timestamptz,
+	archived_at timestamptz,
 	model_messages jsonb NOT NULL DEFAULT '[]'::jsonb,
 	reference_aliases jsonb NOT NULL DEFAULT '{"chunks":{},"images":{},"next_chunk":1,"next_image":1}'::jsonb,
 	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
 	CHECK (jsonb_typeof(model_messages) = 'array'),
-	CONSTRAINT simple_chats_reference_aliases_object_check CHECK (jsonb_typeof(reference_aliases) = 'object')
+	CONSTRAINT simple_chats_reference_aliases_object_check CHECK (jsonb_typeof(reference_aliases) = 'object'),
+	CONSTRAINT simple_chats_archived_not_pinned_check CHECK (archived_at IS NULL OR pinned_at IS NULL)
+);
+
+CREATE TABLE simple_chat_titles (
+	chat_id text PRIMARY KEY REFERENCES simple_chats(chat_id) ON DELETE CASCADE,
+	title text NOT NULL CHECK (length(btrim(title)) BETWEEN 1 AND 128),
+	source text NOT NULL CHECK (source IN ('llm', 'manual')),
+	auto_update_enabled boolean NOT NULL DEFAULT true,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (
+		(source = 'llm' AND auto_update_enabled = true)
+		OR (source = 'manual' AND auto_update_enabled = false)
+	)
 );
 
 CREATE TABLE simple_chat_visible_messages (
@@ -89,6 +111,20 @@ CREATE TABLE simple_chat_visible_messages (
 the visible transcript. Current metadata may include a displayable
 `new_chat_recommendation` object for assistant messages when CARIS suggests
 that a user's latest message would be better handled in a new chat.
+
+`simple_chat_titles` stores the display title shown on `/home` and in the chat
+UI. Each successful `response_to_user` includes a fresh short title; CARIS
+persists it only while `auto_update_enabled` is true. A manual rename writes
+`source = 'manual'` and `auto_update_enabled = false`, which prevents later LLM
+turns from overwriting the title. Before replaying historical assistant
+`response_to_user` JSON to the LLM, CARIS replaces previous `title` values with
+`<this previous title is outdated; generate a fresh title in your response>` so
+the next generated title is based on the transcript rather than anchored to a
+prior title.
+
+`simple_chats.pinned_at` and `simple_chats.archived_at` store user-managed list
+state. Archived chats are hidden from the main `/home` list in a collapsed
+section and cannot be pinned; archiving a pinned chat clears `pinned_at`.
 
 `simple_chats.model_messages` stores the replayable Responses input history
 needed to continue the conversation after restart. Rendered PDF pages and
@@ -266,6 +302,7 @@ Use this tool proactively when a user asks about image content. If the conversat
 {
 	"type": "response_to_user",
 	"content": "<plaintext or Markdown>",
+	"title": "<fresh short chat title, 4-12 words>",
 	"key_claims": [
 		{
 			"claim": "<one important fact, recommendation, reference, safety judgment, etc. from the response>",
@@ -307,6 +344,7 @@ Use this tool proactively when a user asks about image content. If the conversat
 
 Every `response_to_user` must include all of the response-monitoring fields shown above. These fields are not visible to the patient; they power the admin/medical dashboard and make the response auditable.
 
+- `title`: generate a fresh, short title for the whole chat every time you emit `response_to_user`. Use 4-12 plain words, no quotation marks, no trailing punctuation, and no patient-identifying details. If prior assistant messages contain a `title` value such as `<this previous title is outdated; generate a fresh title in your response>`, ignore that placeholder and generate a new title from the actual user/assistant transcript.
 - `key_claims`: list the important factual claims, recommendations, references, safety judgments, etc. that materially shaped the user-facing response. Link each claim to every chunk ID that supports it. Use an empty list only when the response contains no substantive claim beyond conversational glue.
 - `assumptions`: list assumptions that materially shaped the response, including assumptions about patient/source/institution context, timeline, symptoms, role of the asker, etc. Use an empty list when there are none.
 - `open_questions`: list missing facts whose answers could materially change the response, such as institution, surgeon, medication, symptom severity, timing, caregiver availability, etc. Use an empty list when none matter.

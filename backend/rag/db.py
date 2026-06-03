@@ -95,6 +95,7 @@ class ObservabilityTableNames:
 	fast_track_users: str = "fast_track_users"
 	user_data_consents: str = "user_data_consents"
 	simple_chats: str = "simple_chats"
+	simple_chat_titles: str = "simple_chat_titles"
 	simple_chat_visible_messages: str = "simple_chat_visible_messages"
 	chat_turn_observations: str = "chat_turn_observations"
 	chat_tool_call_observations: str = "chat_tool_call_observations"
@@ -114,6 +115,7 @@ class ObservabilityTableNames:
 			self.fast_track_users,
 			self.user_data_consents,
 			self.simple_chats,
+			self.simple_chat_titles,
 			self.simple_chat_visible_messages,
 			self.chat_turn_observations,
 			self.chat_tool_call_observations,
@@ -419,6 +421,9 @@ def initialize_observability_schema(
 		conn.execute(_create_simple_chats_table_sql(tables))
 		for migration_sql in _migrate_simple_chats_table_sql(tables):
 			conn.execute(migration_sql)
+		conn.execute(_create_simple_chat_titles_table_sql(tables))
+		for migration_sql in _migrate_simple_chat_titles_table_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(_create_simple_chat_visible_messages_table_sql(tables))
 		for migration_sql in _migrate_simple_chat_visible_messages_table_sql(tables):
 			conn.execute(migration_sql)
@@ -655,6 +660,7 @@ def drop_observability_schema(
 			tables.chat_rag_retrieval_observations,
 			tables.chat_tool_call_observations,
 			tables.chat_turn_observations,
+			tables.simple_chat_titles,
 			tables.simple_chat_visible_messages,
 			tables.simple_chats,
 			tables.user_data_consents,
@@ -708,6 +714,7 @@ def observability_schema_exists(
 		tables.fast_track_users,
 		tables.user_data_consents,
 		tables.simple_chats,
+		tables.simple_chat_titles,
 		tables.simple_chat_visible_messages,
 		tables.chat_turn_observations,
 		tables.chat_tool_call_observations,
@@ -857,8 +864,19 @@ def _observability_required_columns(
 			"user_id",
 			"created_at",
 			"updated_at",
+			"pinned_at",
+			"archived_at",
 			"model_messages",
 			"reference_aliases",
+			"caris_version",
+		),
+		tables.simple_chat_titles: (
+			"chat_id",
+			"title",
+			"source",
+			"auto_update_enabled",
+			"created_at",
+			"updated_at",
 			"caris_version",
 		),
 		tables.simple_chat_visible_messages: (
@@ -1282,6 +1300,9 @@ def _create_simple_chats_table_sql(
 	reference_aliases_constraint = _postgres_identifier(
 		f"{tables.simple_chats}_reference_aliases_object_check"
 	)
+	pin_archive_constraint = _postgres_identifier(
+		f"{tables.simple_chats}_archived_not_pinned_check"
+	)
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
@@ -1292,18 +1313,22 @@ def _create_simple_chats_table_sql(
 			user_id char(64) REFERENCES {}(user_id) ON DELETE CASCADE,
 			created_at timestamptz NOT NULL DEFAULT now(),
 			updated_at timestamptz NOT NULL DEFAULT now(),
+			pinned_at timestamptz,
+			archived_at timestamptz,
 			model_messages jsonb NOT NULL DEFAULT '[]'::jsonb,
 			reference_aliases jsonb NOT NULL DEFAULT
 				'{{"chunks":{{}},"images":{{}},"next_chunk":1,"next_image":1}}'::jsonb,
 			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
 			CHECK (jsonb_typeof(model_messages) = 'array'),
-			CONSTRAINT {} CHECK (jsonb_typeof(reference_aliases) = 'object')
+			CONSTRAINT {} CHECK (jsonb_typeof(reference_aliases) = 'object'),
+			CONSTRAINT {} CHECK (archived_at IS NULL OR pinned_at IS NULL)
 		)
 		"""
 	).format(
 		sql.Identifier(tables.simple_chats),
 		sql.Identifier(tables.users),
 		sql.Identifier(reference_aliases_constraint),
+		sql.Identifier(pin_archive_constraint),
 	)
 
 
@@ -1313,7 +1338,30 @@ def _migrate_simple_chats_table_sql(
 	constraint_name = _postgres_identifier(
 		f"{tables.simple_chats}_reference_aliases_object_check"
 	)
+	pin_archive_constraint = _postgres_identifier(
+		f"{tables.simple_chats}_archived_not_pinned_check"
+	)
 	return (
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD COLUMN IF NOT EXISTS pinned_at timestamptz
+			"""
+		).format(sql.Identifier(tables.simple_chats)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD COLUMN IF NOT EXISTS archived_at timestamptz
+			"""
+		).format(sql.Identifier(tables.simple_chats)),
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET pinned_at = NULL
+			WHERE archived_at IS NOT NULL
+			AND pinned_at IS NOT NULL
+			"""
+		).format(sql.Identifier(tables.simple_chats)),
 		sql.SQL(
 			"""
 			ALTER TABLE {}
@@ -1363,6 +1411,107 @@ def _migrate_simple_chats_table_sql(
 			sql.Literal(constraint_name),
 			sql.Identifier(tables.simple_chats),
 			sql.Identifier(constraint_name),
+		),
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND conname = {}
+				) THEN
+					ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+						archived_at IS NULL OR pinned_at IS NULL
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.simple_chats),
+			sql.Literal(pin_archive_constraint),
+			sql.Identifier(tables.simple_chats),
+			sql.Identifier(pin_archive_constraint),
+		),
+	)
+
+
+def _create_simple_chat_titles_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	title_length_constraint = _postgres_identifier(
+		f"{tables.simple_chat_titles}_title_length_check"
+	)
+	source_auto_constraint = _postgres_identifier(
+		f"{tables.simple_chat_titles}_source_auto_update_check"
+	)
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			chat_id text PRIMARY KEY REFERENCES {}(chat_id) ON DELETE CASCADE,
+			title text NOT NULL,
+			CONSTRAINT {} CHECK (
+				length(btrim(title)) BETWEEN 1 AND 128
+			),
+			source text NOT NULL CHECK (source IN ('llm', 'manual')),
+			auto_update_enabled boolean NOT NULL DEFAULT true,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CONSTRAINT {} CHECK (
+				(source = 'llm' AND auto_update_enabled = true)
+				OR (source = 'manual' AND auto_update_enabled = false)
+			)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.simple_chat_titles),
+		sql.Identifier(tables.simple_chats),
+		sql.Identifier(title_length_constraint),
+		sql.Identifier(source_auto_constraint),
+	)
+
+
+def _migrate_simple_chat_titles_table_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	title_length_constraint = _postgres_identifier(
+		f"{tables.simple_chat_titles}_title_length_check"
+	)
+	return (
+		sql.SQL(
+			"""
+			DO $$
+			DECLARE constraint_record record;
+			BEGIN
+				FOR constraint_record IN
+					SELECT conname
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND contype = 'c'
+					AND pg_get_constraintdef(oid) LIKE '%btrim(title)%'
+				LOOP
+					EXECUTE format(
+						'ALTER TABLE %I DROP CONSTRAINT %I',
+						{},
+						constraint_record.conname
+					);
+				END LOOP;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.simple_chat_titles),
+			sql.Literal(tables.simple_chat_titles),
+		),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD CONSTRAINT {} CHECK (length(btrim(title)) BETWEEN 1 AND 128)
+			"""
+		).format(
+			sql.Identifier(tables.simple_chat_titles),
+			sql.Identifier(title_length_constraint),
 		),
 	)
 

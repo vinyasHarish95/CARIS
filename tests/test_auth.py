@@ -48,6 +48,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	fast_track_users="test_auth_fast_track_users",
 	user_data_consents="test_auth_user_data_consents",
 	simple_chats="test_auth_simple_chats",
+	simple_chat_titles="test_auth_simple_chat_titles",
 	simple_chat_visible_messages="test_auth_simple_chat_visible_messages",
 	chat_turn_observations="test_auth_chat_turn_observations",
 	chat_tool_call_observations="test_auth_chat_tool_call_observations",

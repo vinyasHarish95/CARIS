@@ -50,6 +50,7 @@ from backend.simple_chat import (
 	PostgresSimpleChatStore,
 	SimpleChatService,
 	SimpleChatToolDispatcher,
+	group_chat_list_by_created_date,
 	register_simple_chat_routes,
 )
 from config import (
@@ -336,9 +337,27 @@ def create_app(
 		service = app.config["SIMPLE_CHAT_SERVICE"]
 		user_id = current_user_id()
 		chats = service.list_chats_for_user(user_id)
+		pinned_chats = sorted(
+			(chat for chat in chats if chat.is_pinned and not chat.is_archived),
+			key=lambda chat: (chat.pinned_at or 0, chat.created_at),
+			reverse=True,
+		)
+		standard_chats = sorted(
+			(chat for chat in chats if not chat.is_pinned and not chat.is_archived),
+			key=lambda chat: (chat.created_at, chat.chat_id),
+			reverse=True,
+		)
+		archived_chats = sorted(
+			(chat for chat in chats if chat.is_archived),
+			key=lambda chat: (chat.created_at, chat.chat_id),
+			reverse=True,
+		)
 		return render_template(
 			"home.html",
 			chats=chats,
+			pinned_chats=pinned_chats,
+			chat_sections=group_chat_list_by_created_date(standard_chats),
+			archived_chat_sections=group_chat_list_by_created_date(archived_chats),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 			show_home_intro=not bool(session.get(HOME_INTRO_DISMISSED_SESSION_KEY)),
 		)

@@ -33,12 +33,15 @@ from backend.simple_chat import (
 	PostgresSimpleChatStore,
 	SYSTEM_PROMPT,
 	SimpleChat,
+	SimpleChatInputError,
+	SimpleChatListItem,
 	SimpleChatModelError,
 	SimpleChatService,
 	SimpleChatStaleTurnError,
 	SimpleChatStore,
 	SimpleChatToolDispatcher,
 	parse_assistant_json,
+	group_chat_list_by_created_date,
 	render_visible_chat_payload,
 	render_visible_chat_parts,
 )
@@ -57,6 +60,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	fast_track_users="test_simple_chat_fast_track_users",
 	user_data_consents="test_simple_chat_user_data_consents",
 	simple_chats="test_simple_chat_chats",
+	simple_chat_titles="test_simple_chat_titles",
 	simple_chat_visible_messages="test_simple_chat_visible_messages",
 	chat_turn_observations="test_simple_chat_turn_observations",
 	chat_tool_call_observations="test_simple_chat_tool_call_observations",
@@ -103,6 +107,13 @@ def _wait_for_queue_status(queue, job_id: str, status: str):
 			return job
 		time.sleep(0.01)
 	raise AssertionError(f"job {job_id} did not reach status {status!r}")
+
+
+def _response_to_user_json(content: str, title: str | None = None) -> str:
+	payload = {"type": "response_to_user", "content": content}
+	if title is not None:
+		payload["title"] = title
+	return json.dumps(payload)
 
 
 def _chunk(dc_id: str = "a" * 64) -> RetrievedDocumentChunk:
@@ -356,6 +367,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "score confidence in the answer actually given" in SYSTEM_PROMPT
 	assert "use an empty list; do not use `other: 1.00`" in SYSTEM_PROMPT
 	assert "Escalation confidence uses the same 0-100 style" in SYSTEM_PROMPT
+	assert "fresh, short title" in SYSTEM_PROMPT
+	assert "4-12 plain words" in SYSTEM_PROMPT
+	assert "previous title is outdated" in SYSTEM_PROMPT
 
 
 def test_generate_simple_chat_llm_response_requests_strict_json_schema(
@@ -410,8 +424,9 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	schema = text_config["format"]["schema"]
 	assert schema["additionalProperties"] is False
 	property_order = list(schema["properties"])
-	assert property_order[:3] == ["type", "content", "calls"]
+	assert property_order[:4] == ["type", "content", "title", "calls"]
 	assert property_order.index("content") < property_order.index("key_claims")
+	assert property_order.index("title") < property_order.index("key_claims")
 	assert property_order.index("image_id") < property_order.index("key_claims")
 	assert set(schema["required"]) == {
 		"type",
@@ -424,6 +439,7 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"direction",
 		"image_id",
 		"content",
+		"title",
 		"key_claims",
 		"assumptions",
 		"open_questions",
@@ -434,6 +450,10 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"calls",
 	}
 	assert "batch" in schema["properties"]["type"]["enum"]
+	title_schema = schema["properties"]["title"]
+	assert title_schema["type"] == ["string", "null"]
+	assert simple_chat_module.SIMPLE_CHAT_TITLE_MAX_CHARS == 128
+	assert title_schema["maxLength"] == simple_chat_module.SIMPLE_CHAT_TITLE_MAX_CHARS
 	source_agreement_schema = schema["properties"]["source_agreement"]
 	assert source_agreement_schema["properties"]["applicable"]["type"] == "boolean"
 	assert source_agreement_schema["properties"]["score"]["type"] == [
@@ -476,6 +496,114 @@ def test_simple_chat_store_lists_chats_by_creation_time_not_update_time() -> Non
 	items = store.list_for_user(None)
 
 	assert [item.chat_id for item in items] == ["newer-chat", "older-chat"]
+
+
+def test_simple_chat_auto_title_persists_and_prior_titles_are_sanitized() -> None:
+	seen_messages: list[list[dict[str, object]]] = []
+	responses = [
+		_response_to_user_json("Hello.", "First Pain Question"),
+		_response_to_user_json("Follow-up.", "Updated Recovery Plan"),
+	]
+
+	def responder(messages):
+		seen_messages.append(copy.deepcopy(list(messages)))
+		return responses.pop(0)
+
+	service = SimpleChatService(llm_responder=responder)
+
+	service.handle_user_message("title-chat", "Hi")
+	assert service.list_chats_for_user(None)[0].title == "First Pain Question"
+
+	service.handle_user_message("title-chat", "What next?")
+
+	items = service.list_chats_for_user(None)
+	assert items[0].title == "Updated Recovery Plan"
+	second_call_text = json.dumps(seen_messages[1])
+	assert simple_chat_module.OUTDATED_RESPONSE_TITLE_REPLAY in second_call_text
+	assert "First Pain Question" not in second_call_text
+
+
+def test_manual_chat_rename_disables_future_auto_title_updates() -> None:
+	responses = [
+		_response_to_user_json("Hello.", "Auto Title"),
+		_response_to_user_json("Follow-up.", "Should Not Replace Manual"),
+	]
+
+	def responder(_messages):
+		return responses.pop(0)
+
+	service = SimpleChatService(llm_responder=responder)
+
+	service.handle_user_message("manual-title-chat", "Hi")
+	service.rename_chat("manual-title-chat", "Manual Title")
+	service.handle_user_message("manual-title-chat", "Another question")
+
+	item = service.list_chats_for_user(None)[0]
+	assert item.title == "Manual Title"
+	assert item.title_source == "manual"
+
+
+def test_archived_chat_cannot_be_pinned_and_archive_clears_pin() -> None:
+	service = SimpleChatService(
+		llm_responder=lambda _messages: _response_to_user_json("Hello.", "State Test")
+	)
+	service.handle_user_message("state-chat", "Hi")
+
+	service.pin_chat("state-chat")
+	assert service.list_chats_for_user(None)[0].is_pinned
+
+	service.archive_chat("state-chat")
+	item = service.list_chats_for_user(None)[0]
+	assert item.is_archived
+	assert not item.is_pinned
+
+	with pytest.raises(SimpleChatInputError, match="archived chats cannot be pinned"):
+		service.pin_chat("state-chat")
+
+
+def test_group_chat_list_by_created_date_preserves_creation_date_sections() -> None:
+	now = time.time()
+	chats = [
+		SimpleChatListItem(
+			chat_id="today-a",
+			short_chat_id="today-a",
+			title="Today A",
+			title_source="llm",
+			created_at=now,
+			updated_at=now,
+			pinned_at=None,
+			archived_at=None,
+			message_count=2,
+		),
+		SimpleChatListItem(
+			chat_id="today-b",
+			short_chat_id="today-b",
+			title="Today B",
+			title_source="llm",
+			created_at=now,
+			updated_at=now,
+			pinned_at=None,
+			archived_at=None,
+			message_count=1,
+		),
+		SimpleChatListItem(
+			chat_id="older",
+			short_chat_id="older",
+			title="Older",
+			title_source="llm",
+			created_at=now - (3 * 24 * 60 * 60),
+			updated_at=now,
+			pinned_at=None,
+			archived_at=None,
+			message_count=1,
+		),
+	]
+
+	sections = group_chat_list_by_created_date(chats)
+
+	assert len(sections) == 2
+	assert [chat.chat_id for chat in sections[0].chats] == ["today-a", "today-b"]
+	assert [chat.chat_id for chat in sections[1].chats] == ["older"]
 
 
 def test_simple_chat_job_queue_parallelizes_across_chats_and_serializes_per_chat() -> None:
@@ -695,6 +823,11 @@ def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> 
 				user_id=chat.user_id,
 				created_at=chat.created_at,
 				updated_at=chat.updated_at,
+				title=chat.title,
+				title_source=chat.title_source,
+				title_auto_update_enabled=chat.title_auto_update_enabled,
+				pinned_at=chat.pinned_at,
+				archived_at=chat.archived_at,
 				messages=copy.deepcopy(chat.messages),
 				visible_messages=copy.deepcopy(chat.visible_messages),
 				reference_aliases=copy.deepcopy(chat.reference_aliases),
@@ -989,7 +1122,11 @@ def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None
 		first_service = SimpleChatService(
 			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
 			llm_responder=lambda messages: json.dumps(
-				{"type": "response_to_user", "content": "Hello from CARIS."}
+				{
+					"type": "response_to_user",
+					"content": "Hello from CARIS.",
+					"title": "Restart Chat Title",
+				}
 			),
 		)
 		first_app = create_app(
@@ -1019,10 +1156,61 @@ def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None
 			chat_response = client.get("/simple_chat/restart-chat")
 
 		assert home_response.status_code == 200
-		assert b"restart-chat" in home_response.data
+		assert b"Restart Chat Title" in home_response.data
 		assert chat_response.status_code == 200
+		assert b"Restart Chat Title" in chat_response.data
 		assert b"Hi" in chat_response.data
 		assert b"Hello from CARIS." in chat_response.data
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_postgres_simple_chat_title_and_state_actions() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		responses = [
+			_response_to_user_json("Hello.", "Auto Title"),
+			_response_to_user_json("Follow-up.", "Ignored Auto Title"),
+		]
+		service = SimpleChatService(
+			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
+			llm_responder=lambda _messages: responses.pop(0),
+		)
+
+		service.handle_user_message("pg-state-chat", "Hi")
+		assert service.list_chats_for_user(None)[0].title == "Auto Title"
+
+		long_manual_title = (
+			"Manual Title With Enough Detail To Exceed Sixty Four Characters Easily"
+		)
+		assert len(long_manual_title) > 64
+		service.rename_chat("pg-state-chat", long_manual_title)
+		service.handle_user_message("pg-state-chat", "Next")
+		item = service.list_chats_for_user(None)[0]
+		assert item.title == long_manual_title
+		assert item.title_source == "manual"
+
+		service.pin_chat("pg-state-chat")
+		item = service.list_chats_for_user(None)[0]
+		assert item.is_pinned
+		assert not item.is_archived
+
+		service.archive_chat("pg-state-chat")
+		item = service.list_chats_for_user(None)[0]
+		assert item.is_archived
+		assert not item.is_pinned
+
+		with pytest.raises(SimpleChatInputError, match="archived chats cannot be pinned"):
+			service.pin_chat("pg-state-chat")
+
+		service.unarchive_chat("pg-state-chat")
+		service.pin_chat("pg-state-chat")
+		item = service.list_chats_for_user(None)[0]
+		assert item.is_pinned
+		assert not item.is_archived
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

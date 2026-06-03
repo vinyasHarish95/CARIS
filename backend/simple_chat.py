@@ -248,6 +248,7 @@ Use this tool proactively when a user asks about image content. If the conversat
 {
 	"type": "response_to_user",
 	"content": "<plaintext or Markdown>",
+	"title": "<fresh short chat title, 4-12 words>",
 	"key_claims": [
 		{
 			"claim": "<one important fact, recommendation, reference, safety judgment, etc. from the response>",
@@ -290,6 +291,7 @@ Use this tool proactively when a user asks about image content. If the conversat
 Every `response_to_user` must include all of the response-monitoring fields shown above. These fields are not visible to the patient; they power the admin/medical dashboard and make the response auditable.
 
 - `key_claims`: list the important factual claims, recommendations, references, safety judgments, etc. that materially shaped the user-facing response. Link each claim to every chunk ID that supports it. Use an empty list only when the response contains no substantive claim beyond conversational glue.
+- `title`: generate a fresh, short title for the whole chat every time you emit `response_to_user`. Use 4-12 plain words, no quotation marks, no trailing punctuation, and no patient-identifying details. If prior assistant messages contain a `title` value such as `<this previous title is outdated; generate a fresh title in your response>`, ignore that placeholder and generate a new title from the actual user/assistant transcript.
 - `assumptions`: list assumptions that materially shaped the response, including assumptions about patient/source/institution context, timeline, symptoms, role of the asker, etc. Use an empty list when there are none.
 - `open_questions`: list missing facts whose answers could materially change the response, such as institution, surgeon, medication, symptom severity, timing, caregiver availability, etc. Use an empty list when none matter.
 - `source_agreement.applicable`: use `true` only when source agreement/coherence is meaningful because one or more sources were used to support the answer. Use `false` for conversational replies, identity/scope replies, or generic safe fallbacks where no sources were used.
@@ -370,6 +372,10 @@ MAX_LOG_PREVIEW_CHARS = 500
 FALLBACK_LABEL_CHARS = 16
 NEW_CHAT_RECOMMENDATION_CONFIDENCE_THRESHOLD = 70
 NEW_CHAT_RECOMMENDATION_REASON_MAX_CHARS = 240
+SIMPLE_CHAT_TITLE_MAX_CHARS = 128
+OUTDATED_RESPONSE_TITLE_REPLAY = (
+	"<this previous title is outdated; generate a fresh title in your response>"
+)
 _TOOL_CALL_TYPES: tuple[str, ...] = (
 	"rag_query",
 	"rag_neighbor",
@@ -495,6 +501,10 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 			],
 		},
 		"content": {"type": ["string", "null"]},
+		"title": {
+			"type": ["string", "null"],
+			"maxLength": SIMPLE_CHAT_TITLE_MAX_CHARS,
+		},
 		"calls": {
 			"type": ["array", "null"],
 			"items": _BATCH_TOOL_CALL_ITEM_SCHEMA,
@@ -533,6 +543,7 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 	"required": [
 		"type",
 		"content",
+		"title",
 		"calls",
 		"query",
 		"range_start",
@@ -749,6 +760,11 @@ class SimpleChat:
 	user_id: str | None = None
 	created_at: float = field(default_factory=time.time)
 	updated_at: float = field(default_factory=time.time)
+	title: str | None = None
+	title_source: str | None = None
+	title_auto_update_enabled: bool = True
+	pinned_at: float | None = None
+	archived_at: float | None = None
 	messages: list[dict[str, Any]] = field(default_factory=list)
 	visible_messages: list[dict[str, Any]] = field(default_factory=list)
 	reference_aliases: dict[str, Any] = field(default_factory=_new_reference_aliases)
@@ -759,9 +775,56 @@ class SimpleChat:
 class SimpleChatListItem:
 	chat_id: str
 	short_chat_id: str
+	title: str | None
+	title_source: str | None
 	created_at: float
 	updated_at: float
+	pinned_at: float | None
+	archived_at: float | None
 	message_count: int
+
+	@property
+	def display_title(self) -> str:
+		return self.title or "Untitled chat"
+
+	@property
+	def is_pinned(self) -> bool:
+		return self.pinned_at is not None
+
+	@property
+	def is_archived(self) -> bool:
+		return self.archived_at is not None
+
+
+@dataclass(frozen=True)
+class SimpleChatDateSection:
+	label: str
+	chats: tuple[SimpleChatListItem, ...]
+
+
+def group_chat_list_by_created_date(
+	chats: Sequence[SimpleChatListItem],
+) -> list[SimpleChatDateSection]:
+	sections: list[SimpleChatDateSection] = []
+	current_label: str | None = None
+	current_chats: list[SimpleChatListItem] = []
+	for chat in chats:
+		label = _chat_created_date_label(chat.created_at)
+		if current_label is not None and label != current_label:
+			sections.append(
+				SimpleChatDateSection(current_label, tuple(current_chats))
+			)
+			current_chats = []
+		current_label = label
+		current_chats.append(chat)
+	if current_label is not None:
+		sections.append(SimpleChatDateSection(current_label, tuple(current_chats)))
+	return sections
+
+
+def _chat_created_date_label(created_at: float) -> str:
+	created = datetime.fromtimestamp(created_at).astimezone()
+	return f"{created.strftime('%A, %B')} {created.day}, {created.year}"
 
 
 @dataclass(frozen=True)
@@ -877,13 +940,114 @@ class SimpleChatStore:
 					SimpleChatListItem(
 						chat_id=chat.chat_id,
 						short_chat_id=chat.chat_id[:12],
+						title=chat.title,
+						title_source=chat.title_source,
 						created_at=chat.created_at,
 						updated_at=chat.updated_at,
+						pinned_at=chat.pinned_at,
+						archived_at=chat.archived_at,
 						message_count=len(chat.visible_messages),
 					)
 				)
 		items.sort(key=lambda chat: chat.created_at, reverse=True)
 		return items
+
+	def get_list_item(
+		self,
+		chat_id: str,
+		user_id: str | None = None,
+	) -> SimpleChatListItem | None:
+		chat = self.get(chat_id, user_id=user_id)
+		if chat is None:
+			return None
+		with chat.lock:
+			return SimpleChatListItem(
+				chat_id=chat.chat_id,
+				short_chat_id=chat.chat_id[:12],
+				title=chat.title,
+				title_source=chat.title_source,
+				created_at=chat.created_at,
+				updated_at=chat.updated_at,
+				pinned_at=chat.pinned_at,
+				archived_at=chat.archived_at,
+				message_count=len(chat.visible_messages),
+			)
+
+	def update_auto_title(
+		self,
+		chat_id: str,
+		title: str,
+		user_id: str | None = None,
+	) -> str | None:
+		clean_title = _clean_chat_title(title)
+		if clean_title is None:
+			return None
+		chat = self.get(chat_id, user_id=user_id)
+		if chat is None:
+			raise SimpleChatInputError("chat not found")
+		with chat.lock:
+			if not chat.title_auto_update_enabled:
+				return chat.title
+			chat.title = clean_title
+			chat.title_source = "llm"
+			chat.title_auto_update_enabled = True
+			chat.updated_at = time.time()
+			return chat.title
+
+	def rename_chat(
+		self,
+		chat_id: str,
+		title: str,
+		user_id: str | None = None,
+	) -> str:
+		clean_title = _clean_chat_title(title)
+		if clean_title is None:
+			raise SimpleChatInputError("title must be a non-empty string")
+		chat = self.get(chat_id, user_id=user_id)
+		if chat is None:
+			raise SimpleChatInputError("chat not found")
+		with chat.lock:
+			chat.title = clean_title
+			chat.title_source = "manual"
+			chat.title_auto_update_enabled = False
+			chat.updated_at = time.time()
+			return chat.title
+
+	def pin_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		chat = self.get(chat_id, user_id=user_id)
+		if chat is None:
+			raise SimpleChatInputError("chat not found")
+		with chat.lock:
+			if chat.archived_at is not None:
+				raise SimpleChatInputError("archived chats cannot be pinned")
+			chat.pinned_at = time.time()
+			chat.updated_at = time.time()
+
+	def unpin_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		chat = self.get(chat_id, user_id=user_id)
+		if chat is None:
+			raise SimpleChatInputError("chat not found")
+		with chat.lock:
+			chat.pinned_at = None
+			chat.updated_at = time.time()
+
+	def archive_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		chat = self.get(chat_id, user_id=user_id)
+		if chat is None:
+			raise SimpleChatInputError("chat not found")
+		with chat.lock:
+			now = time.time()
+			chat.archived_at = now
+			chat.pinned_at = None
+			chat.updated_at = now
+
+	def unarchive_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		chat = self.get(chat_id, user_id=user_id)
+		if chat is None:
+			raise SimpleChatInputError("chat not found")
+		with chat.lock:
+			chat.archived_at = None
+			chat.updated_at = time.time()
 
 
 class PostgresSimpleChatStore(SimpleChatStore):
@@ -898,26 +1062,38 @@ class PostgresSimpleChatStore(SimpleChatStore):
 		self._lock_guard = threading.Lock()
 		self._chat_locks: dict[str, threading.Lock] = {}
 
+	def _fetch_chat_row(self, conn, chat_id: str):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					sc.chat_id,
+					sc.user_id,
+					sc.created_at,
+					sc.updated_at,
+					sc.pinned_at,
+					sc.archived_at,
+					sc.model_messages,
+					sc.reference_aliases,
+					st.title,
+					st.source,
+					st.auto_update_enabled
+				FROM {} sc
+				LEFT JOIN {} st ON st.chat_id = sc.chat_id
+				WHERE sc.chat_id = %s
+				"""
+			).format(
+				sql.Identifier(self.tables.simple_chats),
+				sql.Identifier(self.tables.simple_chat_titles),
+			),
+			(chat_id,),
+		).fetchone()
+
 	def get_or_create(self, chat_id: str, user_id: str | None = None) -> SimpleChat:
 		_validate_chat_id(chat_id)
 		clean_user_id = _clean_user_id(user_id)
 		def _load(conn):
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT
-						chat_id,
-						user_id,
-						created_at,
-						updated_at,
-						model_messages,
-						reference_aliases
-					FROM {}
-					WHERE chat_id = %s
-					"""
-				).format(sql.Identifier(self.tables.simple_chats)),
-				(chat_id,),
-			).fetchone()
+			row = self._fetch_chat_row(conn, chat_id)
 			if row is None:
 				conn.execute(
 					sql.SQL(
@@ -932,22 +1108,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 					).format(sql.Identifier(self.tables.simple_chats)),
 					(chat_id, clean_user_id, CARIS_VERSION),
 				)
-				row = conn.execute(
-					sql.SQL(
-						"""
-						SELECT
-							chat_id,
-							user_id,
-							created_at,
-							updated_at,
-							model_messages,
-							reference_aliases
-						FROM {}
-						WHERE chat_id = %s
-						"""
-					).format(sql.Identifier(self.tables.simple_chats)),
-					(chat_id,),
-				).fetchone()
+				row = self._fetch_chat_row(conn, chat_id)
 			elif row[1] is None and clean_user_id is not None:
 				conn.execute(
 					sql.SQL(
@@ -961,14 +1122,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 					).format(sql.Identifier(self.tables.simple_chats)),
 					(clean_user_id, CARIS_VERSION, chat_id),
 				)
-				row = (
-					row[0],
-					clean_user_id,
-					row[2],
-					datetime.now(timezone.utc),
-					row[4],
-					row[5],
-				)
+				row = self._fetch_chat_row(conn, chat_id)
 			elif (
 				row[1] is not None
 				and clean_user_id is not None
@@ -998,8 +1152,13 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			user_id=row[1],
 			created_at=_datetime_to_epoch(row[2]),
 			updated_at=_datetime_to_epoch(row[3]),
-			messages=_json_message_list(row[4]),
-			reference_aliases=_normalize_reference_aliases(row[5]),
+			pinned_at=_optional_datetime_to_epoch(row[4]),
+			archived_at=_optional_datetime_to_epoch(row[5]),
+			messages=_json_message_list(row[6]),
+			reference_aliases=_normalize_reference_aliases(row[7]),
+			title=_clean_chat_title(row[8]),
+			title_source=row[9] if row[9] in {"llm", "manual"} else None,
+			title_auto_update_enabled=bool(row[10]) if row[10] is not None else True,
 			visible_messages=[
 				_visible_message_from_row(visible_row) for visible_row in visible_rows
 			],
@@ -1010,22 +1169,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 		_validate_chat_id(chat_id)
 		clean_user_id = _clean_user_id(user_id)
 		def _load(conn):
-			row = conn.execute(
-				sql.SQL(
-					"""
-					SELECT
-						chat_id,
-						user_id,
-						created_at,
-						updated_at,
-						model_messages,
-						reference_aliases
-					FROM {}
-					WHERE chat_id = %s
-					"""
-				).format(sql.Identifier(self.tables.simple_chats)),
-				(chat_id,),
-			).fetchone()
+			row = self._fetch_chat_row(conn, chat_id)
 			if row is None:
 				return None, []
 			if (
@@ -1055,8 +1199,13 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			user_id=row[1],
 			created_at=_datetime_to_epoch(row[2]),
 			updated_at=_datetime_to_epoch(row[3]),
-			messages=_json_message_list(row[4]),
-			reference_aliases=_normalize_reference_aliases(row[5]),
+			pinned_at=_optional_datetime_to_epoch(row[4]),
+			archived_at=_optional_datetime_to_epoch(row[5]),
+			messages=_json_message_list(row[6]),
+			reference_aliases=_normalize_reference_aliases(row[7]),
+			title=_clean_chat_title(row[8]),
+			title_source=row[9] if row[9] in {"llm", "manual"} else None,
+			title_auto_update_enabled=bool(row[10]) if row[10] is not None else True,
 			visible_messages=[
 				_visible_message_from_row(visible_row) for visible_row in visible_rows
 			],
@@ -1165,16 +1314,33 @@ class PostgresSimpleChatStore(SimpleChatStore):
 						sc.chat_id,
 						sc.created_at,
 						sc.updated_at,
+						sc.pinned_at,
+						sc.archived_at,
+						st.title,
+						st.source,
 						count(vm.message_idx) AS message_count
 					FROM {} sc
+					LEFT JOIN {} st ON st.chat_id = sc.chat_id
 					LEFT JOIN {} vm ON vm.chat_id = sc.chat_id
 					WHERE {}
-					GROUP BY sc.chat_id, sc.created_at, sc.updated_at
+					GROUP BY
+						sc.chat_id,
+						sc.created_at,
+						sc.updated_at,
+						sc.pinned_at,
+						sc.archived_at,
+						st.title,
+						st.source
 					HAVING count(vm.message_idx) > 0
-					ORDER BY sc.created_at DESC, sc.chat_id DESC
+					ORDER BY
+						sc.archived_at IS NOT NULL,
+						sc.pinned_at DESC NULLS LAST,
+						sc.created_at DESC,
+						sc.chat_id DESC
 					"""
 				).format(
 					sql.Identifier(self.tables.simple_chats),
+					sql.Identifier(self.tables.simple_chat_titles),
 					sql.Identifier(self.tables.simple_chat_visible_messages),
 					where_sql,
 				),
@@ -1186,12 +1352,229 @@ class PostgresSimpleChatStore(SimpleChatStore):
 			SimpleChatListItem(
 				chat_id=row[0],
 				short_chat_id=row[0][:12],
+				title=_clean_chat_title(row[5]),
+				title_source=row[6] if row[6] in {"llm", "manual"} else None,
 				created_at=_datetime_to_epoch(row[1]),
 				updated_at=_datetime_to_epoch(row[2]),
-				message_count=int(row[3]),
+				pinned_at=_optional_datetime_to_epoch(row[3]),
+				archived_at=_optional_datetime_to_epoch(row[4]),
+				message_count=int(row[7]),
 			)
 			for row in rows
 		]
+
+	def update_auto_title(
+		self,
+		chat_id: str,
+		title: str,
+		user_id: str | None = None,
+	) -> str | None:
+		_validate_chat_id(chat_id)
+		clean_title = _clean_chat_title(title)
+		if clean_title is None:
+			return None
+		clean_user_id = _clean_user_id(user_id)
+		owner_sql, owner_params = _owner_sql("sc", clean_user_id)
+
+		def _update(conn):
+			row = conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						chat_id,
+						title,
+						source,
+						auto_update_enabled,
+						caris_version
+					)
+					SELECT
+						sc.chat_id,
+						%s,
+						'llm',
+						true,
+						%s
+					FROM {} sc
+					WHERE sc.chat_id = %s
+					AND {}
+					ON CONFLICT (chat_id) DO UPDATE
+					SET title = EXCLUDED.title,
+						source = 'llm',
+						auto_update_enabled = true,
+						updated_at = now(),
+						caris_version = EXCLUDED.caris_version
+					WHERE {}.auto_update_enabled = true
+					RETURNING title
+					"""
+				).format(
+					sql.Identifier(self.tables.simple_chat_titles),
+					sql.Identifier(self.tables.simple_chats),
+					owner_sql,
+					sql.Identifier(self.tables.simple_chat_titles),
+				),
+				(clean_title, CARIS_VERSION, chat_id, *owner_params),
+			).fetchone()
+			return row[0] if row is not None else None
+
+		return run_rag_transaction(_update)
+
+	def rename_chat(
+		self,
+		chat_id: str,
+		title: str,
+		user_id: str | None = None,
+	) -> str:
+		_validate_chat_id(chat_id)
+		clean_title = _clean_chat_title(title)
+		if clean_title is None:
+			raise SimpleChatInputError("title must be a non-empty string")
+		clean_user_id = _clean_user_id(user_id)
+		owner_sql, owner_params = _owner_sql("sc", clean_user_id)
+
+		def _rename(conn):
+			row = conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						chat_id,
+						title,
+						source,
+						auto_update_enabled,
+						caris_version
+					)
+					SELECT
+						sc.chat_id,
+						%s,
+						'manual',
+						false,
+						%s
+					FROM {} sc
+					WHERE sc.chat_id = %s
+					AND {}
+					ON CONFLICT (chat_id) DO UPDATE
+					SET title = EXCLUDED.title,
+						source = 'manual',
+						auto_update_enabled = false,
+						updated_at = now(),
+						caris_version = EXCLUDED.caris_version
+					RETURNING title
+					"""
+				).format(
+					sql.Identifier(self.tables.simple_chat_titles),
+					sql.Identifier(self.tables.simple_chats),
+					owner_sql,
+				),
+				(clean_title, CARIS_VERSION, chat_id, *owner_params),
+			).fetchone()
+			if row is None:
+				raise SimpleChatInputError("chat not found")
+			conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {} sc
+					SET updated_at = now(),
+						caris_version = %s
+					WHERE chat_id = %s
+					AND {}
+					"""
+				).format(sql.Identifier(self.tables.simple_chats), owner_sql),
+				(CARIS_VERSION, chat_id, *owner_params),
+			)
+			return row[0]
+
+		return run_rag_transaction(_rename)
+
+	def pin_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		_validate_chat_id(chat_id)
+		clean_user_id = _clean_user_id(user_id)
+		owner_sql, owner_params = _owner_sql("sc", clean_user_id)
+
+		def _pin(conn) -> None:
+			row = conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {} sc
+					SET pinned_at = now(),
+						updated_at = now(),
+						caris_version = %s
+					WHERE sc.chat_id = %s
+					AND {}
+					AND sc.archived_at IS NULL
+					RETURNING sc.chat_id
+					"""
+				).format(sql.Identifier(self.tables.simple_chats), owner_sql),
+				(CARIS_VERSION, chat_id, *owner_params),
+			).fetchone()
+			if row is not None:
+				return
+			state_row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT sc.archived_at
+					FROM {} sc
+					WHERE sc.chat_id = %s
+					AND {}
+					"""
+				).format(sql.Identifier(self.tables.simple_chats), owner_sql),
+				(chat_id, *owner_params),
+			).fetchone()
+			if state_row is None:
+				raise SimpleChatInputError("chat not found")
+			raise SimpleChatInputError("archived chats cannot be pinned")
+
+		run_rag_transaction(_pin)
+
+	def unpin_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		self._update_chat_state(
+			chat_id,
+			user_id,
+			"SET pinned_at = NULL, updated_at = now(), caris_version = %s",
+		)
+
+	def archive_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		self._update_chat_state(
+			chat_id,
+			user_id,
+			"SET archived_at = now(), pinned_at = NULL, updated_at = now(), caris_version = %s",
+		)
+
+	def unarchive_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		self._update_chat_state(
+			chat_id,
+			user_id,
+			"SET archived_at = NULL, updated_at = now(), caris_version = %s",
+		)
+
+	def _update_chat_state(
+		self,
+		chat_id: str,
+		user_id: str | None,
+		set_sql: str,
+	) -> None:
+		_validate_chat_id(chat_id)
+		clean_user_id = _clean_user_id(user_id)
+		owner_sql, owner_params = _owner_sql("sc", clean_user_id)
+
+		def _update(conn) -> None:
+			row = conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {} sc
+					{}
+					WHERE sc.chat_id = %s
+					AND {}
+					RETURNING sc.chat_id
+					"""
+				).format(
+					sql.Identifier(self.tables.simple_chats),
+					sql.SQL(set_sql),
+					owner_sql,
+				),
+				(CARIS_VERSION, chat_id, *owner_params),
+			).fetchone()
+			if row is None:
+				raise SimpleChatInputError("chat not found")
+
+		run_rag_transaction(_update)
 
 	def _lock_for(self, chat_id: str) -> threading.Lock:
 		with self._lock_guard:
@@ -1208,12 +1591,36 @@ def _clean_user_id(user_id: str | None) -> str | None:
 	return None
 
 
+def _owner_sql(alias: str, user_id: str | None) -> tuple[sql.Composed, tuple[str, ...]]:
+	alias_sql = sql.SQL(alias)
+	if user_id is None:
+		return sql.SQL("{}.user_id IS NULL").format(alias_sql), ()
+	return sql.SQL("{}.user_id = %s").format(alias_sql), (user_id,)
+
+
+def _clean_chat_title(value: Any) -> str | None:
+	if not isinstance(value, str):
+		return None
+	title = " ".join(value.split()).strip()
+	if not title:
+		return None
+	if len(title) > SIMPLE_CHAT_TITLE_MAX_CHARS:
+		title = title[:SIMPLE_CHAT_TITLE_MAX_CHARS].rstrip()
+	return title or None
+
+
 def _datetime_to_epoch(value: Any) -> float:
 	if isinstance(value, datetime):
 		return value.timestamp()
 	if isinstance(value, (int, float)):
 		return float(value)
 	return time.time()
+
+
+def _optional_datetime_to_epoch(value: Any) -> float | None:
+	if value is None:
+		return None
+	return _datetime_to_epoch(value)
 
 
 def _epoch_to_datetime(value: Any) -> datetime:
@@ -1243,6 +1650,27 @@ def _persistable_model_messages(
 			continue
 		persistable.append(_persistable_model_message(message))
 	return persistable
+
+
+def _sanitize_response_titles_for_replay(
+	messages: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+	sanitized: list[dict[str, Any]] = []
+	for message in messages:
+		copy = dict(message)
+		if copy.get("role") == "assistant":
+			content = copy.get("content")
+			if isinstance(content, str):
+				payload = _parse_json_maybe(content)
+				if (
+					isinstance(payload, dict)
+					and payload.get("type") == "response_to_user"
+					and "title" in payload
+				):
+					payload["title"] = OUTDATED_RESPONSE_TITLE_REPLAY
+					copy["content"] = _json_text(payload)
+		sanitized.append(copy)
+	return sanitized
 
 
 def _persistable_model_message(message: Mapping[str, Any]) -> dict[str, Any]:
@@ -1490,6 +1918,11 @@ def _snapshot_chat_for_save(chat: SimpleChat) -> SimpleChat:
 		user_id=chat.user_id,
 		created_at=chat.created_at,
 		updated_at=chat.updated_at,
+		title=chat.title,
+		title_source=chat.title_source,
+		title_auto_update_enabled=chat.title_auto_update_enabled,
+		pinned_at=chat.pinned_at,
+		archived_at=chat.archived_at,
 		messages=[dict(message) for message in chat.messages],
 		visible_messages=[dict(message) for message in chat.visible_messages],
 		reference_aliases=_normalize_reference_aliases(chat.reference_aliases),
@@ -2427,6 +2860,33 @@ class SimpleChatService:
 	def list_chats_for_user(self, user_id: str | None) -> list[SimpleChatListItem]:
 		return self.store.list_for_user(user_id)
 
+	def get_chat_list_item(
+		self,
+		chat_id: str,
+		user_id: str | None = None,
+	) -> SimpleChatListItem | None:
+		return self.store.get_list_item(chat_id, user_id=user_id)
+
+	def rename_chat(
+		self,
+		chat_id: str,
+		title: str,
+		user_id: str | None = None,
+	) -> str:
+		return self.store.rename_chat(chat_id, title, user_id=user_id)
+
+	def pin_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		self.store.pin_chat(chat_id, user_id=user_id)
+
+	def unpin_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		self.store.unpin_chat(chat_id, user_id=user_id)
+
+	def archive_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		self.store.archive_chat(chat_id, user_id=user_id)
+
+	def unarchive_chat(self, chat_id: str, user_id: str | None = None) -> None:
+		self.store.unarchive_chat(chat_id, user_id=user_id)
+
 	def handle_user_message(
 		self,
 		chat_id: str,
@@ -2533,6 +2993,7 @@ class SimpleChatService:
 			for iteration in range(1, MAX_SIMPLE_CHAT_TOOL_ITERATIONS + 1):
 				last_iteration = iteration
 				ensure_turn_can_continue()
+				model_messages = _sanitize_response_titles_for_replay(model_messages)
 				model_messages = _rehydrate_persisted_image_replays(
 					model_messages,
 					self.dispatcher.get_visual_asset,
@@ -2833,6 +3294,7 @@ class SimpleChatService:
 							"response_chars": len(dispatch_result.visible_response),
 						},
 					)
+					response_title = _clean_chat_title(tool_request.get("title"))
 					with chat.lock:
 						if not turn_current_locked():
 							raise SimpleChatStaleTurnError(
@@ -2858,6 +3320,12 @@ class SimpleChatService:
 						clear_turn_token_locked()
 						chat_snapshot = _snapshot_chat_for_save(chat)
 					self.store.save(chat_snapshot)
+					if response_title is not None:
+						self.store.update_auto_title(
+							chat_id,
+							response_title,
+							user_id=user_id,
+						)
 					if observation_builder is not None:
 						_write_observation_safely(
 							self.observation_writer,
@@ -3352,6 +3820,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			messages = _job_display_messages(active_job)
 		else:
 			messages = service.snapshot_visible_messages(chat_id, user_id=user_id)
+		chat_list_item = service.get_chat_list_item(chat_id, user_id=user_id)
 
 		reference_aliases = _job_reference_aliases(
 			active_job if active_job_running else None,
@@ -3371,6 +3840,10 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 				reference_aliases=reference_aliases,
 			),
 			new_chat_recommendation=_visible_message_new_chat_recommendation,
+			chat=chat_list_item,
+			chat_title=chat_list_item.display_title
+			if chat_list_item is not None
+			else "New chat",
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)
@@ -3387,6 +3860,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			service._reference_aliases_for_chat(chat_id, user_id),
 		)
 		display_messages = _job_display_messages(job)
+		chat_list_item = service.get_chat_list_item(chat_id, user_id=user_id)
 		rendered_messages = []
 		for message in display_messages:
 			rendered_message = {
@@ -3407,6 +3881,9 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 					"job_id": job.job_id,
 					"status": job.status,
 					"status_message": job.status_message,
+					"chat_title": chat_list_item.display_title
+					if chat_list_item is not None
+					else None,
 					"error": job.error,
 					"messages": display_messages,
 					"partial_response": job.partial_response
@@ -3416,6 +3893,51 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 				}
 			),
 			200 if job.status in {"finished", "failed"} else 202,
+		)
+
+	@app.post("/simple_chat/<chat_id>/title")
+	@login_required
+	def rename_simple_chat(chat_id: str):
+		return _handle_chat_action(
+			chat_id,
+			lambda user_id: service.rename_chat(
+				chat_id,
+				_request_chat_title(),
+				user_id=user_id,
+			),
+			success_key="title",
+		)
+
+	@app.post("/simple_chat/<chat_id>/pin")
+	@login_required
+	def pin_simple_chat(chat_id: str):
+		return _handle_chat_action(
+			chat_id,
+			lambda user_id: service.pin_chat(chat_id, user_id=user_id),
+		)
+
+	@app.post("/simple_chat/<chat_id>/unpin")
+	@login_required
+	def unpin_simple_chat(chat_id: str):
+		return _handle_chat_action(
+			chat_id,
+			lambda user_id: service.unpin_chat(chat_id, user_id=user_id),
+		)
+
+	@app.post("/simple_chat/<chat_id>/archive")
+	@login_required
+	def archive_simple_chat(chat_id: str):
+		return _handle_chat_action(
+			chat_id,
+			lambda user_id: service.archive_chat(chat_id, user_id=user_id),
+		)
+
+	@app.post("/simple_chat/<chat_id>/unarchive")
+	@login_required
+	def unarchive_simple_chat(chat_id: str):
+		return _handle_chat_action(
+			chat_id,
+			lambda user_id: service.unarchive_chat(chat_id, user_id=user_id),
 		)
 
 	@app.get("/simple_chat/assets/images/<image_id>")
@@ -4383,6 +4905,9 @@ def _tool_request_log_details(
 		source_agreement = request_data.get("source_agreement")
 		return {
 			"content_chars": len(content) if isinstance(content, str) else None,
+			"title_chars": len(request_data.get("title"))
+			if isinstance(request_data.get("title"), str)
+			else None,
 			"citation_count": _reference_count(content, "cite")
 			if isinstance(content, str)
 			else None,
@@ -4497,6 +5022,48 @@ def _request_message() -> str:
 	else:
 		message = request.form.get("message", "")
 	return message if isinstance(message, str) else ""
+
+
+def _request_chat_title() -> str:
+	if request.is_json:
+		data = request.get_json(silent=True) or {}
+		title = data.get("title", "")
+	else:
+		title = request.form.get("title", "")
+	return title if isinstance(title, str) else ""
+
+
+def _handle_chat_action(
+	chat_id: str,
+	action: Callable[[str | None], Any],
+	*,
+	success_key: str | None = None,
+):
+	user_id = current_user_id()
+	try:
+		_validate_chat_id(chat_id)
+		result = action(user_id)
+	except SimpleChatError as exc:
+		if request.is_json:
+			return jsonify({"chat_id": chat_id, "error": str(exc)}), 400
+		return str(exc), 400
+	if request.is_json:
+		payload: dict[str, Any] = {"chat_id": chat_id, "status": "ok"}
+		if success_key is not None:
+			payload[success_key] = result
+		return jsonify(payload)
+	return redirect(_safe_chat_action_next_url(), code=303)
+
+
+def _safe_chat_action_next_url() -> str:
+	next_url = request.form.get("next", "")
+	if (
+		isinstance(next_url, str)
+		and next_url.startswith("/")
+		and not next_url.startswith("//")
+	):
+		return next_url
+	return url_for("home")
 
 
 def _coerce_rag_query_dispatch_result(

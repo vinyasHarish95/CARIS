@@ -23,7 +23,7 @@ One per-user global memory surface. A JSON array looking like:
 [
 	{
 		"id": "<8 hex chars>", // = 4 bytes = 32 bits = 4 billion; far more than enough; must be a unique ID; retry on collision
-		"content": "e.g. user is feeling lonely because their family is out-of-town", // only one point per item, no ","/";"-lists, etc.
+		"content": "e.g. user is feeling lonely because their family is out-of-town", // one memory per item; related descriptors/lists are OK, but do not bundle unrelated memories
 		"timestamp": "<Toronto tz>"
 	}
 ]

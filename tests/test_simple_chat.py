@@ -109,7 +109,10 @@ def _wait_for_queue_status(queue, job_id: str, status: str):
 	raise AssertionError(f"job {job_id} did not reach status {status!r}")
 
 
-def _response_to_user_json(content: str, title: str | None = None) -> str:
+def _response_to_user_json(
+	content: str,
+	title: str | None = "Test Chat Title",
+) -> str:
 	payload = {"type": "response_to_user", "content": content}
 	if title is not None:
 		payload["title"] = title
@@ -243,7 +246,7 @@ def test_handle_user_message_prunes_prior_turn_reasoning_items(monkeypatch) -> N
 	seen_messages_per_call = []
 	responses = iter(
 		[
-			json.dumps({"type": "response_to_user", "content": "Hello."}),
+			_response_to_user_json("Hello."),
 		]
 	)
 
@@ -290,7 +293,7 @@ def test_handle_user_message_releases_chat_lock_during_llm_call(monkeypatch) -> 
 		acquired = chat.lock.acquire(blocking=False)
 		assert acquired, "chat lock must not be held during blocking LLM calls"
 		chat.lock.release()
-		return json.dumps({"type": "response_to_user", "content": "Unlocked."})
+		return _response_to_user_json("Unlocked.")
 
 	service.llm_responder = responder
 
@@ -396,6 +399,7 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 							"direction": None,
 							"image_id": None,
 							"content": "Hello.",
+							"title": "Generated Test Title",
 						}
 					)
 				},
@@ -521,6 +525,40 @@ def test_simple_chat_auto_title_persists_and_prior_titles_are_sanitized() -> Non
 	second_call_text = json.dumps(seen_messages[1])
 	assert simple_chat_module.OUTDATED_RESPONSE_TITLE_REPLAY in second_call_text
 	assert "First Pain Question" not in second_call_text
+
+
+def test_simple_chat_retries_response_to_user_without_title(monkeypatch) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	seen_messages = []
+	responses = iter(
+		[
+			_response_to_user_json("Titleless.", title=None),
+			_response_to_user_json("Recovered.", "Recovered Chat Title"),
+		]
+	)
+
+	def responder(messages):
+		seen_messages.append(list(messages))
+		return next(responses)
+
+	service = SimpleChatService(llm_responder=responder)
+
+	result = service.handle_user_message("missing-title-chat", "Hi")
+	chat = service.get_or_create_chat("missing-title-chat")
+	item = service.list_chats_for_user(None)[0]
+	tool_error = json.loads(seen_messages[1][-1]["content"])
+
+	assert result.response == "Recovered."
+	assert item.title == "Recovered Chat Title"
+	assert tool_error["type"] == "tool_error"
+	assert tool_error["tool_type"] == "response_to_user"
+	assert "title must be a non-empty string" in tool_error["message"]
+	assert chat.visible_messages == [
+		{"role": "user", "content": "Hi"},
+		{"role": "assistant", "content": "Recovered."},
+	]
 
 
 def test_manual_chat_rename_disables_future_auto_title_updates() -> None:
@@ -792,7 +830,7 @@ def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> 
 	def responder(_messages):
 		responder_started.set()
 		assert responder_release.wait(timeout=5)
-		return json.dumps({"type": "response_to_user", "content": "Too late."})
+		return _response_to_user_json("Too late.")
 
 	class DetachedCopyStore(SimpleChatStore):
 		def __init__(self) -> None:
@@ -1071,7 +1109,7 @@ def test_simple_chat_rehydrates_persisted_image_bytes_before_llm_call() -> None:
 			),
 			llm_responder=lambda messages: (
 				seen_messages.append(list(messages))
-				or json.dumps({"type": "response_to_user", "content": "Done."})
+				or _response_to_user_json("Done.")
 			),
 		)
 
@@ -1142,7 +1180,11 @@ def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None
 		second_service = SimpleChatService(
 			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
 			llm_responder=lambda messages: json.dumps(
-				{"type": "response_to_user", "content": "Unused."}
+				{
+					"type": "response_to_user",
+					"content": "Unused.",
+					"title": "Unused Restart Title",
+				}
 			),
 		)
 		second_app = create_app(
@@ -1343,6 +1385,7 @@ def test_simple_chat_uses_compact_chunk_aliases_for_model_and_evidence(
 				{
 					"type": "response_to_user",
 					"content": "Call your care team for urgent symptoms $cite{c1}.",
+					"title": "Urgent Symptoms Guidance",
 					"key_claims": [
 						{
 							"claim": "Call the care team for urgent symptoms.",
@@ -1680,6 +1723,7 @@ def test_simple_chat_uses_compact_image_aliases_for_model_and_evidence(
 				{
 					"type": "response_to_user",
 					"content": "Here is the diagram: $image{img1}",
+					"title": "Diagram Review",
 				}
 			),
 		]
@@ -1756,11 +1800,30 @@ def test_dispatcher_marks_response_to_user_as_terminal() -> None:
 	dispatcher = SimpleChatToolDispatcher()
 
 	result = dispatcher.dispatch(
-		{"type": "response_to_user", "content": "Call your care team $cite{abc}."}
+		{
+			"type": "response_to_user",
+			"content": "Call your care team $cite{abc}.",
+			"title": "Care Team Contact",
+		}
 	)
 
 	assert result.terminal
 	assert result.visible_response == "Call your care team $cite{abc}."
+
+
+def test_dispatcher_rejects_response_to_user_without_title(monkeypatch) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	dispatcher = SimpleChatToolDispatcher()
+
+	result = dispatcher.dispatch({"type": "response_to_user", "content": "Hello."})
+	payload = json.loads(result.model_content)
+
+	assert not result.terminal
+	assert payload["type"] == "tool_error"
+	assert payload["tool_type"] == "response_to_user"
+	assert "title must be a non-empty string" in payload["message"]
 
 
 def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> None:
@@ -1774,12 +1837,14 @@ def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> No
 				{
 					"type": "response_to_user",
 					"content": f"Unsupported claim $cite{{{chunk_id}}}.",
+					"title": "Unsupported Claim",
 				}
 			),
 			json.dumps(
 				{
 					"type": "response_to_user",
 					"content": "I need to check the source first.",
+					"title": "Source Check Needed",
 				}
 			),
 		]
@@ -1820,6 +1885,7 @@ def test_simple_chat_allows_citation_after_chunk_read_without_rendered_page_view
 				{
 					"type": "response_to_user",
 					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
+					"title": "Urgent Symptoms Guidance",
 				}
 			),
 		]
@@ -1872,6 +1938,7 @@ def test_simple_chat_allows_citation_after_chunk_read_and_optional_page_view(
 				{
 					"type": "response_to_user",
 					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
+					"title": "Urgent Symptoms Guidance",
 				}
 			),
 		]
@@ -1924,6 +1991,7 @@ def test_simple_chat_evidence_scanner_accepts_fenced_json_tool_calls(
 				{
 					"type": "response_to_user",
 					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
+					"title": "Urgent Symptoms Guidance",
 				}
 			)
 			+ "\n```",
@@ -1962,6 +2030,7 @@ def test_simple_chat_rejects_image_embed_before_exact_image_viewed(monkeypatch) 
 				{
 					"type": "response_to_user",
 					"content": f"Here is the diagram: $image{{{image.image_id}}}",
+					"title": "Diagram Review",
 				}
 			),
 			json.dumps({"type": "view_image_by_id", "image_id": image.image_id}),
@@ -1969,6 +2038,7 @@ def test_simple_chat_rejects_image_embed_before_exact_image_viewed(monkeypatch) 
 				{
 					"type": "response_to_user",
 					"content": f"Here is the diagram: $image{{{image.image_id}}}",
+					"title": "Diagram Review",
 				}
 			),
 		]
@@ -2058,9 +2128,7 @@ def test_evidence_scanner_ignores_persisted_image_replay_marker() -> None:
 
 def test_simple_chat_route_uses_injected_service_without_network() -> None:
 	service = SimpleChatService(
-		llm_responder=lambda messages: json.dumps(
-			{"type": "response_to_user", "content": "Hello from CARIS."}
-		)
+		llm_responder=lambda messages: _response_to_user_json("Hello from CARIS.")
 	)
 	app = create_app(simple_chat_service=service, auth_enabled=False)
 
@@ -2097,6 +2165,7 @@ def test_simple_chat_job_publishes_validated_partial_response() -> None:
 			{
 				"type": "response_to_user",
 				"content": "Early answer.",
+				"title": "Early Answer",
 				"key_claims": [],
 				"assumptions": [],
 				"open_questions": [],
@@ -2189,6 +2258,7 @@ def test_simple_chat_partial_response_uses_current_turn_reference_aliases(
 			{
 				"type": "response_to_user",
 				"content": "Use this $cite{c1}.",
+				"title": "Supported Citation",
 				"key_claims": [
 					{
 						"claim": "Use this.",
@@ -2326,9 +2396,7 @@ def test_partial_response_status_bypasses_progress_interval() -> None:
 
 def test_simple_chat_form_post_uses_post_redirect_get() -> None:
 	service = SimpleChatService(
-		llm_responder=lambda messages: json.dumps(
-			{"type": "response_to_user", "content": "Hello from CARIS."}
-		)
+		llm_responder=lambda messages: _response_to_user_json("Hello from CARIS.")
 	)
 	app = create_app(simple_chat_service=service, auth_enabled=False)
 
@@ -2352,6 +2420,7 @@ def test_simple_chat_route_renders_new_chat_recommendation_nudge() -> None:
 			{
 				"type": "response_to_user",
 				"content": "Hello from CARIS.",
+				"title": "New Chat Recommendation",
 				"key_claims": [],
 				"assumptions": [],
 				"open_questions": [],
@@ -2396,9 +2465,7 @@ def test_simple_chat_turn_logs_progress(monkeypatch, caplog) -> None:
 		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
 	)
 	service = SimpleChatService(
-		llm_responder=lambda messages: json.dumps(
-			{"type": "response_to_user", "content": "Hello from CARIS."}
-		)
+		llm_responder=lambda messages: _response_to_user_json("Hello from CARIS.")
 	)
 
 	with caplog.at_level(logging.INFO, logger="backend.simple_chat"):
@@ -2421,7 +2488,7 @@ def test_simple_chat_logs_json_parse_failure_details(monkeypatch, caplog) -> Non
 	responses = iter(
 		[
 			"I should call RAG but this is not JSON.",
-			json.dumps({"type": "response_to_user", "content": "Recovered."}),
+			_response_to_user_json("Recovered."),
 		]
 	)
 	service = SimpleChatService(llm_responder=lambda messages: next(responses))
@@ -2643,9 +2710,7 @@ def test_progress_source_summary_uses_clean_singular_and_plural_words() -> None:
 
 def test_simple_chat_get_renders_template() -> None:
 	service = SimpleChatService(
-		llm_responder=lambda messages: json.dumps(
-			{"type": "response_to_user", "content": "unused"}
-		)
+		llm_responder=lambda messages: _response_to_user_json("unused")
 	)
 	app = create_app(simple_chat_service=service, auth_enabled=False)
 

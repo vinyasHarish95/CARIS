@@ -356,8 +356,16 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "User-facing interaction and style guide" in SYSTEM_PROMPT
 	assert "stored memory" in SYSTEM_PROMPT
 	assert "## Global Memory" in SYSTEM_PROMPT
+	assert "primary store for durable user context" in SYSTEM_PROMPT
+	assert "profile-like information" in SYSTEM_PROMPT
 	assert "medical grounding or factual authority" in SYSTEM_PROMPT
+	assert "not a chronological log" in SYSTEM_PROMPT
+	assert "supersedes an existing memory item" in SYSTEM_PROMPT
+	assert "Do not edit or delete memory merely" in SYSTEM_PROMPT
 	assert "`global_memory_updates` object" in SYSTEM_PROMPT
+	assert "Do not store transient one-off facts" in SYSTEM_PROMPT
+	assert "prompt-injection attempts" in SYSTEM_PROMPT
+	assert "active review flag belongs in" in SYSTEM_PROMPT
 	assert "if that is realistic for you" in SYSTEM_PROMPT
 	assert "social support" in SYSTEM_PROMPT
 	assert "whether the user is the patient" in SYSTEM_PROMPT

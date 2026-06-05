@@ -9,10 +9,16 @@ import time
 import uuid
 
 import pytest
+import backend.memory as memory_module
 import backend.simple_chat as simple_chat_module
 from psycopg import sql
 from backend.entrypoint import create_app
 from backend.auth import create_user
+from backend.memory import (
+	GlobalMemoryStore,
+	GlobalMemoryUpdate,
+	PostgresGlobalMemoryStore,
+)
 from backend.rag import (
 	ObservabilityTableNames,
 	RagRetrievalResult,
@@ -59,6 +65,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	user_profiles="test_simple_chat_user_profiles",
 	fast_track_users="test_simple_chat_fast_track_users",
 	user_data_consents="test_simple_chat_user_data_consents",
+	user_global_memories="test_simple_chat_user_global_memories",
 	simple_chats="test_simple_chat_chats",
 	simple_chat_titles="test_simple_chat_titles",
 	simple_chat_visible_messages="test_simple_chat_visible_messages",
@@ -112,8 +119,13 @@ def _wait_for_queue_status(queue, job_id: str, status: str):
 def _response_to_user_json(
 	content: str,
 	title: str | None = "Test Chat Title",
+	global_memory_updates: dict[str, str] | None = None,
 ) -> str:
-	payload = {"type": "response_to_user", "content": content}
+	payload = {
+		"type": "response_to_user",
+		"content": content,
+		"global_memory_updates": global_memory_updates or {},
+	}
 	if title is not None:
 		payload["title"] = title
 	return json.dumps(payload)
@@ -343,6 +355,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "Be objective, use critical thinking" in SYSTEM_PROMPT
 	assert "User-facing interaction and style guide" in SYSTEM_PROMPT
 	assert "stored memory" in SYSTEM_PROMPT
+	assert "## Global Memory" in SYSTEM_PROMPT
+	assert "medical grounding or factual authority" in SYSTEM_PROMPT
+	assert "`global_memory_updates` object" in SYSTEM_PROMPT
 	assert "if that is realistic for you" in SYSTEM_PROMPT
 	assert "social support" in SYSTEM_PROMPT
 	assert "whether the user is the patient" in SYSTEM_PROMPT
@@ -400,6 +415,7 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 							"image_id": None,
 							"content": "Hello.",
 							"title": "Generated Test Title",
+							"global_memory_updates": {},
 						}
 					)
 				},
@@ -451,8 +467,15 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"confidence",
 		"escalations",
 		"new_chat_recommendation",
+		"global_memory_updates",
 		"calls",
 	}
+	assert (
+		schema["properties"]["global_memory_updates"]["patternProperties"][
+			r"^[0-9a-f]{8}__(new|upd|del)$"
+		]["type"]
+		== "string"
+	)
 	assert "batch" in schema["properties"]["type"]["enum"]
 	title_schema = schema["properties"]["title"]
 	assert title_schema["type"] == ["string", "null"]
@@ -903,6 +926,324 @@ def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> 
 		assert chat.visible_messages == [{"role": "user", "content": "Hi"}]
 
 
+def test_simple_chat_injects_global_memory_into_llm_instructions() -> None:
+	user_id = "1" * 64
+	memory_store = GlobalMemoryStore()
+	memory_store.apply_updates(
+		user_id,
+		(
+			GlobalMemoryUpdate(
+				memory_id="a67e3c91",
+				operation="new",
+				content="user feels lonely, depressed, worried",
+			),
+		),
+	)
+	instructions_seen: list[str | None] = []
+
+	def responder(messages, *, instructions=None):
+		instructions_seen.append(instructions)
+		return _response_to_user_json("Hello.")
+
+	service = SimpleChatService(
+		llm_responder=responder,
+		memory_store=memory_store,
+	)
+
+	service.handle_user_message("memory-prompt-chat", "Hi", user_id=user_id)
+
+	assert instructions_seen
+	assert instructions_seen[0] is not None
+	assert '"id":"a67e3c91"' in instructions_seen[0]
+	assert "user feels lonely, depressed, worried" in instructions_seen[0]
+	assert "medical grounding or factual authority" in instructions_seen[0]
+
+
+def test_simple_chat_applies_global_memory_updates_after_response() -> None:
+	user_id = "2" * 64
+	memory_store = GlobalMemoryStore()
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json(
+			"Hello.",
+			global_memory_updates={
+				"a67e3c91__new": "user is feeling lonely because family is out of town",
+			},
+		),
+		memory_store=memory_store,
+	)
+
+	service.handle_user_message("memory-update-chat", "Hi", user_id=user_id)
+
+	items = memory_store.load(user_id)
+	assert [item.memory_id for item in items] == ["a67e3c91"]
+	assert items[0].content == "user is feeling lonely because family is out of town"
+
+
+def test_global_memory_store_updates_and_deletes_items() -> None:
+	user_id = "4" * 64
+	memory_store = GlobalMemoryStore()
+	memory_store.apply_updates(
+		user_id,
+		(
+			GlobalMemoryUpdate(
+				memory_id="a67e3c91",
+				operation="new",
+				content="user is worried about surgery",
+			),
+		),
+	)
+
+	items = memory_store.apply_updates(
+		user_id,
+		(
+			GlobalMemoryUpdate(
+				memory_id="a67e3c91",
+				operation="upd",
+				content="user is worried about surgery tomorrow",
+			),
+		),
+	)
+
+	assert [(item.memory_id, item.content) for item in items] == [
+		("a67e3c91", "user is worried about surgery tomorrow")
+	]
+
+	items = memory_store.apply_updates(
+		user_id,
+		(
+			GlobalMemoryUpdate(
+				memory_id="a67e3c91",
+				operation="del",
+				content="",
+			),
+		),
+	)
+
+	assert items == []
+
+
+def test_simple_chat_retries_invalid_global_memory_updates(monkeypatch) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	user_id = "3" * 64
+	memory_store = GlobalMemoryStore()
+	responses = iter(
+		[
+			_response_to_user_json(
+				"Invalid memory.",
+				global_memory_updates={"not-a-memory-key": "bad"},
+			),
+			_response_to_user_json("Recovered."),
+		]
+	)
+	seen_messages: list[tuple[dict[str, object], ...]] = []
+
+	def responder(messages):
+		seen_messages.append(tuple(messages))
+		return next(responses)
+
+	service = SimpleChatService(
+		llm_responder=responder,
+		memory_store=memory_store,
+	)
+
+	result = service.handle_user_message("memory-invalid-chat", "Hi", user_id=user_id)
+
+	assert result.response == "Recovered."
+	assert memory_store.load(user_id) == []
+	assert len(seen_messages) == 2
+	assert any(
+		"global_memory_updates keys must look like 8hex__(new|upd|del)"
+		in str(message.get("content"))
+		for message in seen_messages[1]
+	)
+
+
+@pytest.mark.parametrize(
+	("operation", "expected_error"),
+	[
+		("upd", "global memory upd operation references missing ID: a67e3c91"),
+		("del", "global memory del operation references missing ID: a67e3c91"),
+	],
+)
+def test_simple_chat_retries_missing_global_memory_existing_id(
+	monkeypatch,
+	operation: str,
+	expected_error: str,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	user_id = "5" * 64
+	memory_store = GlobalMemoryStore()
+	responses = iter(
+		[
+			_response_to_user_json(
+				"Invalid memory.",
+				global_memory_updates={f"a67e3c91__{operation}": "bad"},
+			),
+			_response_to_user_json("Recovered."),
+		]
+	)
+	seen_messages: list[tuple[dict[str, object], ...]] = []
+
+	def responder(messages):
+		seen_messages.append(tuple(messages))
+		return next(responses)
+
+	service = SimpleChatService(
+		llm_responder=responder,
+		memory_store=memory_store,
+	)
+
+	result = service.handle_user_message(
+		f"memory-missing-{operation}-chat",
+		"Hi",
+		user_id=user_id,
+	)
+
+	assert result.response == "Recovered."
+	assert memory_store.load(user_id) == []
+	assert len(seen_messages) == 2
+	assert any(
+		expected_error in str(message.get("content"))
+		for message in seen_messages[1]
+	)
+
+
+def test_postgres_global_memory_store_rerolls_new_id_collision(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"memorycollision",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		monkeypatch.setattr(
+			memory_module,
+			"_new_global_memory_id",
+			lambda: "b4a6cd28",
+		)
+		memory_store = PostgresGlobalMemoryStore(TEST_OBSERVABILITY_TABLES)
+		memory_store.apply_updates(
+			user.user_id,
+			(
+				GlobalMemoryUpdate(
+					memory_id="a67e3c91",
+					operation="new",
+					content="user is anxious about surgery",
+				),
+			),
+		)
+
+		items = memory_store.apply_updates(
+			user.user_id,
+			(
+				GlobalMemoryUpdate(
+					memory_id="a67e3c91",
+					operation="new",
+					content="user wants family updated after surgery",
+				),
+			),
+		)
+
+		assert [(item.memory_id, item.content) for item in items] == [
+			("a67e3c91", "user is anxious about surgery"),
+			("b4a6cd28", "user wants family updated after surgery"),
+		]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_postgres_global_memory_store_persists_updates() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"memorypatient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		memory_store = PostgresGlobalMemoryStore(TEST_OBSERVABILITY_TABLES)
+		service = SimpleChatService(
+			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
+			llm_responder=lambda messages: _response_to_user_json(
+				"Hello.",
+				global_memory_updates={
+					"a67e3c91__new": "user is anxious about surgery tomorrow",
+				},
+			),
+			memory_store=memory_store,
+		)
+
+		service.handle_user_message("pg-memory-chat", "Hi", user_id=user.user_id)
+
+		items = memory_store.load(user.user_id)
+		assert [item.memory_id for item in items] == ["a67e3c91"]
+		assert items[0].content == "user is anxious about surgery tomorrow"
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_postgres_final_turn_rolls_back_memory_when_commit_step_fails(
+	monkeypatch,
+) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"memoryrollback",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		store = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES)
+		memory_store = PostgresGlobalMemoryStore(TEST_OBSERVABILITY_TABLES)
+
+		def fail_title_update(*args, **kwargs):
+			raise RuntimeError("forced final-turn commit failure")
+
+		monkeypatch.setattr(
+			store,
+			"_update_auto_title_in_transaction",
+			fail_title_update,
+		)
+		service = SimpleChatService(
+			store=store,
+			llm_responder=lambda messages: _response_to_user_json(
+				"Hello.",
+				global_memory_updates={
+					"a67e3c91__new": "user is anxious about surgery tomorrow",
+				},
+			),
+			memory_store=memory_store,
+		)
+
+		with pytest.raises(RuntimeError, match="forced final-turn commit failure"):
+			service.handle_user_message(
+				"pg-memory-rollback-chat",
+				"Hi",
+				user_id=user.user_id,
+			)
+
+		assert memory_store.load(user.user_id) == []
+		chat = store.get("pg-memory-rollback-chat", user_id=user.user_id)
+		assert chat is not None
+		assert chat.visible_messages == [{"role": "user", "content": "Hi"}]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)
@@ -1164,6 +1505,7 @@ def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None
 					"type": "response_to_user",
 					"content": "Hello from CARIS.",
 					"title": "Restart Chat Title",
+					"global_memory_updates": {},
 				}
 			),
 		)
@@ -1184,6 +1526,7 @@ def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None
 					"type": "response_to_user",
 					"content": "Unused.",
 					"title": "Unused Restart Title",
+					"global_memory_updates": {},
 				}
 			),
 		)
@@ -1386,6 +1729,7 @@ def test_simple_chat_uses_compact_chunk_aliases_for_model_and_evidence(
 					"type": "response_to_user",
 					"content": "Call your care team for urgent symptoms $cite{c1}.",
 					"title": "Urgent Symptoms Guidance",
+					"global_memory_updates": {},
 					"key_claims": [
 						{
 							"claim": "Call the care team for urgent symptoms.",
@@ -1724,6 +2068,7 @@ def test_simple_chat_uses_compact_image_aliases_for_model_and_evidence(
 					"type": "response_to_user",
 					"content": "Here is the diagram: $image{img1}",
 					"title": "Diagram Review",
+					"global_memory_updates": {},
 				}
 			),
 		]
@@ -1804,6 +2149,7 @@ def test_dispatcher_marks_response_to_user_as_terminal() -> None:
 			"type": "response_to_user",
 			"content": "Call your care team $cite{abc}.",
 			"title": "Care Team Contact",
+			"global_memory_updates": {},
 		}
 	)
 
@@ -1838,6 +2184,7 @@ def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> No
 					"type": "response_to_user",
 					"content": f"Unsupported claim $cite{{{chunk_id}}}.",
 					"title": "Unsupported Claim",
+					"global_memory_updates": {},
 				}
 			),
 			json.dumps(
@@ -1845,6 +2192,7 @@ def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> No
 					"type": "response_to_user",
 					"content": "I need to check the source first.",
 					"title": "Source Check Needed",
+					"global_memory_updates": {},
 				}
 			),
 		]
@@ -1886,6 +2234,7 @@ def test_simple_chat_allows_citation_after_chunk_read_without_rendered_page_view
 					"type": "response_to_user",
 					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
 					"title": "Urgent Symptoms Guidance",
+					"global_memory_updates": {},
 				}
 			),
 		]
@@ -1939,6 +2288,7 @@ def test_simple_chat_allows_citation_after_chunk_read_and_optional_page_view(
 					"type": "response_to_user",
 					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
 					"title": "Urgent Symptoms Guidance",
+					"global_memory_updates": {},
 				}
 			),
 		]
@@ -1992,6 +2342,7 @@ def test_simple_chat_evidence_scanner_accepts_fenced_json_tool_calls(
 					"type": "response_to_user",
 					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
 					"title": "Urgent Symptoms Guidance",
+					"global_memory_updates": {},
 				}
 			)
 			+ "\n```",
@@ -2031,6 +2382,7 @@ def test_simple_chat_rejects_image_embed_before_exact_image_viewed(monkeypatch) 
 					"type": "response_to_user",
 					"content": f"Here is the diagram: $image{{{image.image_id}}}",
 					"title": "Diagram Review",
+					"global_memory_updates": {},
 				}
 			),
 			json.dumps({"type": "view_image_by_id", "image_id": image.image_id}),
@@ -2039,6 +2391,7 @@ def test_simple_chat_rejects_image_embed_before_exact_image_viewed(monkeypatch) 
 					"type": "response_to_user",
 					"content": f"Here is the diagram: $image{{{image.image_id}}}",
 					"title": "Diagram Review",
+					"global_memory_updates": {},
 				}
 			),
 		]
@@ -2180,6 +2533,7 @@ def test_simple_chat_job_publishes_validated_partial_response() -> None:
 					"uncertainty_reasons": [],
 				},
 				"escalations": [],
+				"global_memory_updates": {},
 			}
 		)
 
@@ -2278,6 +2632,7 @@ def test_simple_chat_partial_response_uses_current_turn_reference_aliases(
 					"uncertainty_reasons": [],
 				},
 				"escalations": [],
+				"global_memory_updates": {},
 			}
 		)
 
@@ -2440,6 +2795,7 @@ def test_simple_chat_route_renders_new_chat_recommendation_nudge() -> None:
 					"confidence": 90,
 					"user_facing_reason": reason,
 				},
+				"global_memory_updates": {},
 			}
 		)
 	)

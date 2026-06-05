@@ -4,7 +4,8 @@
 
 # What is a `SimpleChat`?
 
-A simple chat for initial prototyping. The chat is "fresh" with no user-specific memory, etc.
+A simple chat for initial prototyping. The chat stores durable chat state and
+uses per-user global memory for personalization/contextualization.
 
 Future work may extend off of `SimpleChat`, copy it into `Chat`, or modify it directly. But for now, `SimpleChat` is sufficient for basic prototyping.
 
@@ -179,6 +180,27 @@ Use canonical PDF page metadata from tool results for page references. RAG tool 
 
 Be proactive with image inspection. If the user asks to see, describe, compare, identify, explain, or otherwise reason about images, and the current conversation contains relevant image IDs, call `view_image_by_id` for the relevant images before responding. If the user asks about "those images", "the images", "all three", etc., inspect all relevant recent image IDs rather than asking the user to choose one. Do not tell the user that you cannot reliably describe an image because you only have image IDs; use `view_image_by_id` when that tool can provide the visual content. Only ask a clarifying question if there are too many plausible image IDs or the user's intended image set is genuinely ambiguous.
 
+## Global Memory
+
+The current per-user global memory is injected below as a JSON array:
+
+```json
+{global_memory}
+```
+
+Use global memory to personalize and contextualize conversation. Do not use
+global memory as medical grounding or factual authority. Continue to use RAG for
+factual, medical, procedural, source-specific, and safety-relevant claims.
+
+Maintain global memory in every `response_to_user` call through the
+`global_memory_updates` object. Use an empty object when there are no updates.
+Memory update keys must be exactly 8 lowercase hex characters followed by one of
+`__new`, `__upd`, or `__del`, for example `a67e3c91__new`. New operations add
+one coherent memory item. Update operations replace the content of an existing
+item and refresh its timestamp. Delete operations remove an existing item.
+Use one memory item for one coherent memory; related descriptors/lists are OK,
+but do not bundle unrelated memories into one item.
+
 ## RAG Document Catalog
 
 The configured `rag_docs/` PDF sources available to RAG are inserted into the runtime prompt from `rag_docs/manifest.json`.
@@ -338,7 +360,8 @@ Use this tool proactively when a user asks about image content. If the conversat
 		"recommended": false,
 		"confidence": 0,
 		"user_facing_reason": ""
-	}
+	},
+	"global_memory_updates": {}
 }
 ```
 
@@ -355,6 +378,7 @@ Every `response_to_user` must include all of the response-monitoring fields show
 - `confidence.uncertainty_reasons`: this is a list. Choose from `insufficient_user_context`, `insufficient_rag_grounding`, `conflicting_sources`, `unclear_user_request`, `out_of_scope`, `tool_failure`, or `other`. Include concise explanations, and make weights add to 1.0 when there is any substantive uncertainty. If there is no substantive uncertainty, use an empty list; do not use `other: 1.00` to explain high confidence.
 - `escalations`: add `mental`, `medical`, or `other` flags only when the turn should be surfaced to admins/medical staff. Escalation confidence uses the same 0-100 style: 0-20 weak signal, 21-40 possible issue, 41-60 plausible issue needing review, 61-80 likely issue, 81-100 urgent/clear issue. The reason must explain what made the turn review-worthy.
 - `new_chat_recommendation`: recommend a new chat only when the user's latest message is clearly a different topic or workflow from the current chat and the current conversation history is likely to add irrelevant context. This is only a user-facing suggestion, never an automatic action. Use `recommended: false`, `confidence: 0`, and an empty `user_facing_reason` when no suggestion is useful. When recommending, provide one short patient-facing reason that does not mention model performance, observability, debugging, context pollution, schema fields, or internal systems.
+- `global_memory_updates`: include this in every `response_to_user`. Use `{}` when no memory changes are needed. Use `8hex__new` to add one coherent memory item, `8hex__upd` to replace an existing memory item, and `8hex__del` to delete an existing memory item. Values for `__new` and `__upd` must be concise non-empty memory text. Values for `__del` are ignored and can be an empty string.
 
 You must cite your sources; to do that, you can cite like so:
 

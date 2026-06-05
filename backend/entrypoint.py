@@ -46,6 +46,7 @@ from backend.rag import (
 	run_rag_transaction,
 	try_write_rag_log,
 )
+from backend.memory import PostgresGlobalMemoryStore
 from backend.simple_chat import (
 	PostgresSimpleChatStore,
 	SimpleChatService,
@@ -292,6 +293,7 @@ def create_app(
 			tables=observability_tables,
 			rag_tables=rag_tables,
 		),
+		memory_store=PostgresGlobalMemoryStore(tables=observability_tables),
 	)
 
 	@app.context_processor

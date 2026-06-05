@@ -94,6 +94,7 @@ class ObservabilityTableNames:
 	user_profiles: str = "user_profiles"
 	fast_track_users: str = "fast_track_users"
 	user_data_consents: str = "user_data_consents"
+	user_global_memories: str = "user_global_memories"
 	simple_chats: str = "simple_chats"
 	simple_chat_titles: str = "simple_chat_titles"
 	simple_chat_visible_messages: str = "simple_chat_visible_messages"
@@ -114,6 +115,7 @@ class ObservabilityTableNames:
 			self.user_profiles,
 			self.fast_track_users,
 			self.user_data_consents,
+			self.user_global_memories,
 			self.simple_chats,
 			self.simple_chat_titles,
 			self.simple_chat_visible_messages,
@@ -416,6 +418,7 @@ def initialize_observability_schema(
 		for migration_sql in _migrate_users_table_sql(tables):
 			conn.execute(migration_sql)
 		conn.execute(_create_user_data_consents_table_sql(tables))
+		conn.execute(_create_user_global_memories_table_sql(tables))
 		conn.execute(_create_user_profiles_table_sql(tables))
 		conn.execute(_create_fast_track_users_table_sql(tables))
 		conn.execute(_create_simple_chats_table_sql(tables))
@@ -663,6 +666,7 @@ def drop_observability_schema(
 			tables.simple_chat_titles,
 			tables.simple_chat_visible_messages,
 			tables.simple_chats,
+			tables.user_global_memories,
 			tables.user_data_consents,
 			tables.fast_track_users,
 			tables.user_profiles,
@@ -713,6 +717,7 @@ def observability_schema_exists(
 		tables.user_profiles,
 		tables.fast_track_users,
 		tables.user_data_consents,
+		tables.user_global_memories,
 		tables.simple_chats,
 		tables.simple_chat_titles,
 		tables.simple_chat_visible_messages,
@@ -857,6 +862,14 @@ def _observability_required_columns(
 			"agreed_at",
 			"agreement_version",
 			"agreement_text",
+			"caris_version",
+		),
+		tables.user_global_memories: (
+			"user_id",
+			"memory_id",
+			"content",
+			"created_at",
+			"updated_at",
 			"caris_version",
 		),
 		tables.simple_chats: (
@@ -1253,6 +1266,28 @@ def _create_user_data_consents_table_sql(
 		"""
 	).format(
 		sql.Identifier(tables.user_data_consents),
+		sql.Identifier(tables.users),
+	)
+
+
+def _create_user_global_memories_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			user_id char(64) NOT NULL REFERENCES {}(user_id) ON DELETE CASCADE,
+			memory_id char(8) NOT NULL CHECK (memory_id ~ '^[0-9a-f]{{8}}$'),
+			content text NOT NULL CHECK (length(btrim(content)) > 0),
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			PRIMARY KEY (user_id, memory_id),
+			CHECK (updated_at >= created_at)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.user_global_memories),
 		sql.Identifier(tables.users),
 	)
 
@@ -2265,6 +2300,10 @@ def _create_observability_index_sql(
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (agreement_version, agreed_at DESC)").format(
 			sql.Identifier(f"{tables.user_data_consents}_version_agreed_at_idx"),
 			sql.Identifier(tables.user_data_consents),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id, updated_at)").format(
+			sql.Identifier(f"{tables.user_global_memories}_user_updated_at_idx"),
+			sql.Identifier(tables.user_global_memories),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
 			sql.Identifier(f"{tables.fast_track_users}_created_at_idx"),

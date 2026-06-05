@@ -42,6 +42,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	user_profiles="test_obs_user_profiles",
 	fast_track_users="test_obs_fast_track_users",
 	user_data_consents="test_obs_user_data_consents",
+	user_global_memories="test_obs_user_global_memories",
 	simple_chats="test_obs_simple_chats",
 	simple_chat_titles="test_obs_simple_chat_titles",
 	simple_chat_visible_messages="test_obs_simple_chat_visible_messages",
@@ -254,6 +255,7 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 					{
 						"type": "response_to_user",
 						"content": f"Call your care team about a red incision $cite{{{CHUNK_ID}}}.",
+						"title": "Red Incision Guidance",
 						"key_claims": [
 							{
 								"claim": "A red incision should be discussed with the care team.",
@@ -292,6 +294,7 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 								"This question seems separate from the earlier topic."
 							),
 						},
+						"global_memory_updates": {},
 					}
 				),
 			]

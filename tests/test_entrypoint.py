@@ -49,6 +49,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	user_profiles="test_entrypoint_user_profiles",
 	fast_track_users="test_entrypoint_fast_track_users",
 	user_data_consents="test_entrypoint_user_data_consents",
+	user_global_memories="test_entrypoint_user_global_memories",
 	simple_chats="test_entrypoint_simple_chats",
 	simple_chat_titles="test_entrypoint_simple_chat_titles",
 	simple_chat_visible_messages="test_entrypoint_simple_chat_visible_messages",

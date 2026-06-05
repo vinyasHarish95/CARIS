@@ -134,6 +134,22 @@
 			</div>
 		</form>
 	</main>
+	<dialog id="reference-viewer-dialog" class="reference-viewer-dialog">
+		<div class="reference-viewer-content">
+			<iframe
+				id="reference-viewer-frame"
+				class="reference-viewer-frame"
+				title="Reference document viewer"
+				loading="lazy"
+				scrolling="no"></iframe>
+		</div>
+		<div class="reference-viewer-actions">
+			<md-filled-button id="reference-viewer-close" type="button">
+				<md-icon slot="icon">close</md-icon>
+				Close
+			</md-filled-button>
+		</div>
+	</dialog>
 	<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.2/dist/purify.min.js"></script>
 	<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/16.3.0/lib/marked.umd.min.js"></script>
 	<script>
@@ -169,11 +185,15 @@
 			return span.innerHTML;
 		}
 
+		function escapeAttr(value) {
+			return escapeHtml(value).replace(/"/g, "&quot;");
+		}
+
 		function renderCitation(part) {
 			if (!part || !part.available) {
 				return `<sup><span class="citation-pill citation-unavailable" title="Unknown citation">${escapeHtml(part?.number ?? "?")}</span></sup>`;
 			}
-			return `<sup><a class="citation-pill" href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(part.title)}" aria-label="${escapeHtml(part.title)}">${escapeHtml(part.number)}</a></sup>`;
+			return `<sup><a class="citation-pill" href="${escapeAttr(part.href)}" title="${escapeAttr(part.title)}" aria-label="${escapeAttr(part.title)}">${escapeHtml(part.number)}</a></sup>`;
 		}
 
 		function renderImage(part) {
@@ -217,11 +237,124 @@
 				return "";
 			}
 			const items = references.map((part) => (
-				`<li value="${escapeHtml(part.number)}"><a href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(part.title)}</a></li>`
+				`<li value="${escapeAttr(part.number)}"><a href="${escapeAttr(part.href)}" title="${escapeAttr(part.title)}" aria-label="${escapeAttr(part.title)}">${escapeHtml(part.title)}</a></li>`
 			)).join("");
 			const documentCount = new Set(references.map(referenceDocumentKey)).size;
 			const countLabel = `${pluralize(references.length, "snippet")} from ${pluralize(documentCount, "source document")}`;
 			return `<hr class="references-divider"><details class="references"><summary class="references-summary"><span class="references-summary-content"><span class="references-title">References</span><span class="references-count">${escapeHtml(countLabel)}</span></span></summary><ol class="references-list">${items}</ol></details>`;
+		}
+
+		function referenceViewerTitle(link) {
+			return link.getAttribute("aria-label")
+				|| link.getAttribute("title")
+				|| link.textContent?.trim()
+				|| "Reference";
+		}
+
+		function clearReferenceViewer() {
+			const frame = document.getElementById("reference-viewer-frame");
+			if (frame) {
+				frame.removeAttribute("src");
+				frame.style.height = "";
+			}
+		}
+
+		let referenceViewerPageScrollState = null;
+
+		function setReferenceViewerPageScrollLocked(locked) {
+			if (locked) {
+				if (referenceViewerPageScrollState === null) {
+					referenceViewerPageScrollState = {
+						bodyOverflow: document.body.style.overflow,
+						documentOverflow: document.documentElement.style.overflow
+					};
+				}
+				document.body.style.overflow = "hidden";
+				document.documentElement.style.overflow = "hidden";
+				document.documentElement.classList.add("reference-viewer-page-locked");
+				return;
+			}
+			if (referenceViewerPageScrollState === null) {
+				return;
+			}
+			document.body.style.overflow = referenceViewerPageScrollState.bodyOverflow;
+			document.documentElement.style.overflow = referenceViewerPageScrollState.documentOverflow;
+			document.documentElement.classList.remove("reference-viewer-page-locked");
+			referenceViewerPageScrollState = null;
+		}
+
+		function cleanupReferenceViewer() {
+			clearReferenceViewer();
+			setReferenceViewerPageScrollLocked(false);
+		}
+
+		function resizeReferenceViewerFrame(frame, height) {
+			if (!frame) {
+				return;
+			}
+			let nextHeight = Number(height);
+			if (!Number.isFinite(nextHeight) || nextHeight <= 0) {
+				const doc = frame.contentDocument;
+				if (!doc) {
+					return;
+				}
+				nextHeight = Math.max(
+					doc.body?.scrollHeight || 0,
+					doc.documentElement?.scrollHeight || 0
+				);
+			}
+			if (Number.isFinite(nextHeight) && nextHeight > 0) {
+				frame.style.height = `${Math.ceil(nextHeight)}px`;
+			}
+		}
+
+		function scrollReferenceViewerToTarget(offset) {
+			const container = document.querySelector(".reference-viewer-content");
+			if (!container) {
+				return;
+			}
+			const targetOffset = Math.max(0, Number(offset) || 0);
+			requestAnimationFrame(() => {
+				container.scrollTop = targetOffset;
+			});
+		}
+
+		function openReferenceViewer(href, title) {
+			const dialog = document.getElementById("reference-viewer-dialog");
+			const frame = document.getElementById("reference-viewer-frame");
+			if (!dialog || !frame) {
+				window.location.href = href;
+				return;
+			}
+			frame.removeAttribute("src");
+			frame.style.height = "";
+			document.querySelector(".reference-viewer-content")?.scrollTo({ top: 0 });
+			frame.setAttribute("title", title || "Reference document viewer");
+			setReferenceViewerPageScrollLocked(true);
+			if (typeof dialog.showModal === "function" && !dialog.open) {
+				dialog.showModal();
+			} else if (typeof dialog.show === "function" && !dialog.open) {
+				dialog.show();
+			} else {
+				dialog.setAttribute("open", "");
+			}
+			requestAnimationFrame(() => {
+				frame.setAttribute("src", href);
+			});
+		}
+
+		function closeReferenceViewer() {
+			const dialog = document.getElementById("reference-viewer-dialog");
+			if (!dialog) {
+				clearReferenceViewer();
+				return;
+			}
+			if (typeof dialog.close === "function") {
+				dialog.close();
+			} else {
+				dialog.removeAttribute("open");
+			}
+			cleanupReferenceViewer();
 		}
 
 		function renderMessageElement(role, payload) {
@@ -421,6 +554,43 @@
 				console.error(error);
 			});
 		}
+
+		document.getElementById("reference-viewer-close")?.addEventListener("click", closeReferenceViewer);
+		document.getElementById("reference-viewer-dialog")?.addEventListener("closed", cleanupReferenceViewer);
+		document.getElementById("reference-viewer-dialog")?.addEventListener("close", cleanupReferenceViewer);
+		document.getElementById("reference-viewer-dialog")?.addEventListener("click", (event) => {
+			if (event.target === event.currentTarget) {
+				closeReferenceViewer();
+			}
+		});
+		document.getElementById("reference-viewer-frame")?.addEventListener("load", (event) => {
+			resizeReferenceViewerFrame(event.currentTarget);
+		});
+		window.addEventListener("message", (event) => {
+			const frame = document.getElementById("reference-viewer-frame");
+			if (!frame || event.origin !== window.location.origin || event.source !== frame.contentWindow) {
+				return;
+			}
+			if (event.data?.type === "simple_cite_viewer_height") {
+				resizeReferenceViewerFrame(frame, event.data.height);
+				if (event.data.focusTarget === true) {
+					scrollReferenceViewerToTarget(event.data.targetTop);
+				}
+			}
+		});
+		document.addEventListener("click", (event) => {
+			const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+			const link = target?.closest?.('a[href^="/simple_cite/"]');
+			if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+				return;
+			}
+			const href = link.getAttribute("href");
+			if (!href) {
+				return;
+			}
+			event.preventDefault();
+			openReferenceViewer(href, referenceViewerTitle(link));
+		});
 
 		document.querySelector(".composer")?.addEventListener("submit", async (event) => {
 			event.preventDefault();

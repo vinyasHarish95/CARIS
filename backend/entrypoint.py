@@ -309,7 +309,12 @@ def create_app(
 		response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
 		response.headers["Pragma"] = "no-cache"
 		response.headers["Expires"] = "0"
-		response.headers["X-Frame-Options"] = "DENY"
+		if request.endpoint == "simple_cite":
+			response.headers["X-Frame-Options"] = "SAMEORIGIN"
+			response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+		else:
+			response.headers["X-Frame-Options"] = "DENY"
+			response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
 		response.headers["X-Content-Type-Options"] = "nosniff"
 		response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 		response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"

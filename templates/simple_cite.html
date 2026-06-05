@@ -6,24 +6,16 @@
 	<title>{{ source.document_name }} - p. {{ source.page_number }}</title>
 	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
-	<script type="module">
-		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
-	</script>
 </head>
-<body>
-	{% include "_navbar.html" %}
+<body class="viewer-fitted">
 	<main class="viewer-shell">
 		<header class="viewer-header">
 			<div>
 				<h1 class="viewer-title">{{ source.document_name }}</h1>
 				<div class="viewer-meta">{{ source.filename }} - page {{ source.page_number }}</div>
 			</div>
-			<md-outlined-button href="{{ pdf_url }}#page={{ source.page_number }}" target="_blank" rel="noopener noreferrer">
-				<md-icon slot="icon">open_in_new</md-icon>
-				Open PDF
-			</md-outlined-button>
 		</header>
-		<div id="status" class="status" role="status">Loading PDF...</div>
+		<div id="status" class="status viewer-status" role="status" hidden></div>
 		<section id="viewer" aria-label="PDF viewer"></section>
 	</main>
 	<script type="module">
@@ -35,6 +27,33 @@
 		const targetPage = {{ source.page_number|tojson }};
 		const viewer = document.getElementById("viewer");
 		const status = document.getElementById("status");
+		const inFrame = window.self !== window.top;
+
+		if (inFrame) {
+			document.documentElement.style.overflow = "hidden";
+			document.body.style.overflow = "hidden";
+		}
+
+		function notifyViewerHeight(focusTarget = false) {
+			if (!inFrame) {
+				return;
+			}
+			requestAnimationFrame(() => {
+				const target = document.getElementById(`page-${targetPage}`);
+				window.parent.postMessage(
+					{
+						type: "simple_cite_viewer_height",
+						height: Math.max(
+							document.body.scrollHeight,
+							document.documentElement.scrollHeight
+						),
+						targetTop: target?.offsetTop || 0,
+						focusTarget
+					},
+					window.location.origin
+				);
+			});
+		}
 
 		function createPageShell(pageNumber) {
 			const section = document.createElement("section");
@@ -46,7 +65,6 @@
 			section.innerHTML = `
 				<div class="pdf-page-header">
 					<strong>Page ${pageNumber}</strong>
-					<span class="page-render-state">Waiting</span>
 				</div>
 				<div class="pdf-canvas-wrap"></div>
 			`;
@@ -199,7 +217,6 @@
 		async function renderPage(pdf, pageNumber, section) {
 			const page = await pdf.getPage(pageNumber);
 			const viewport = page.getViewport({ scale: 1.35 });
-			const headerStatus = section.querySelector(".page-render-state");
 			const canvasWrap = section.querySelector(".pdf-canvas-wrap");
 			const canvas = document.createElement("canvas");
 			const context = canvas.getContext("2d");
@@ -213,12 +230,11 @@
 			context.setTransform(outputScale, 0, 0, outputScale, 0, 0);
 			canvasWrap.appendChild(canvas);
 
-			headerStatus.textContent = "Loading";
 			await Promise.all([
 				page.render({ canvasContext: context, viewport }).promise,
 				renderLinkLayer(pdf, page, pageNumber, viewport, canvasWrap)
 			]);
-			headerStatus.textContent = "Ready";
+			notifyViewerHeight(pageNumber === targetPage);
 		}
 
 		try {
@@ -226,10 +242,10 @@
 			if (targetPage < 1 || targetPage > pdf.numPages) {
 				throw new Error(`Cited page ${targetPage} is outside this PDF's ${pdf.numPages} pages.`);
 			}
-			status.textContent = `Loaded ${pdf.numPages} pages. Loading cited page.`;
 			for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
 				viewer.appendChild(createPageShell(pageNumber));
 			}
+			notifyViewerHeight();
 			for (let pageNumber = 1; pageNumber <= targetPage; pageNumber += 1) {
 				const section = document.getElementById(`page-${pageNumber}`);
 				await renderPage(pdf, pageNumber, section);
@@ -239,10 +255,11 @@
 				const section = document.getElementById(`page-${pageNumber}`);
 				await renderPage(pdf, pageNumber, section);
 			}
-			status.textContent = "PDF loaded.";
 		} catch (error) {
+			status.hidden = false;
 			status.className = "status status-error";
 			status.textContent = `Unable to load PDF: ${error.message}`;
+			notifyViewerHeight();
 		}
 	</script>
 </body>

@@ -105,6 +105,7 @@ def test_create_app_sets_no_cache_headers() -> None:
 	assert response.headers["Pragma"] == "no-cache"
 	assert response.headers["Expires"] == "0"
 	assert response.headers["X-Frame-Options"] == "DENY"
+	assert response.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
 	assert response.headers["X-Content-Type-Options"] == "nosniff"
 	assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
 	assert response.headers["Permissions-Policy"] == (

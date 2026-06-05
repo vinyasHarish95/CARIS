@@ -99,6 +99,11 @@ body {
 	text-rendering: optimizeLegibility;
 }
 
+html.reference-viewer-page-locked,
+html.reference-viewer-page-locked body {
+	overflow: hidden;
+}
+
 a {
 	color: var(--caris-primary);
 }
@@ -796,7 +801,7 @@ md-checkbox {
 	background: var(--caris-surface-container);
 	border: 1px solid var(--caris-border);
 	border-radius: var(--md-sys-shape-corner-small);
-	color: var(--caris-on-surface);
+	color: var(--caris-text);
 	display: flex;
 	gap: 12px;
 	margin-right: clamp(18px, 9vw, 96px);
@@ -976,6 +981,52 @@ md-checkbox {
 .references-list a:hover,
 .references-list a:focus {
 	text-decoration: underline;
+}
+
+.reference-viewer-dialog {
+	--reference-viewer-inset: 24px;
+	--reference-viewer-actions-height: 88px;
+	background: var(--caris-surface-container);
+	border: 0;
+	border-radius: var(--md-sys-shape-corner-large);
+	box-shadow: var(--caris-elevation-2);
+	color: var(--caris-text);
+	margin: auto;
+	max-height: calc(100vh - (var(--reference-viewer-inset) * 2));
+	max-width: calc(100vw - (var(--reference-viewer-inset) * 2));
+	overflow: hidden;
+	padding: 0;
+	width: min(1440px, calc(100vw - (var(--reference-viewer-inset) * 2)));
+}
+
+.reference-viewer-dialog::backdrop {
+	background: rgb(0 0 0 / 0.32);
+}
+
+.reference-viewer-content {
+	height: calc(100vh - (var(--reference-viewer-inset) * 2) - var(--reference-viewer-actions-height));
+	overflow-y: auto;
+	width: 100%;
+}
+
+.reference-viewer-frame {
+	background: var(--caris-surface-container);
+	border: 0;
+	display: block;
+	height: calc(100vh - (var(--reference-viewer-inset) * 2) - var(--reference-viewer-actions-height));
+	overflow: hidden;
+	width: 100%;
+}
+
+.reference-viewer-actions {
+	align-items: center;
+	background: var(--caris-surface-container);
+	border-top: 1px solid var(--caris-border);
+	box-sizing: border-box;
+	display: flex;
+	justify-content: flex-end;
+	min-height: var(--reference-viewer-actions-height);
+	padding: 16px 24px;
 }
 
 .composer {
@@ -1312,6 +1363,10 @@ summary {
 	display: flex;
 }
 
+#status.viewer-status[hidden] {
+	display: none;
+}
+
 .file-list {
 	margin: 18px 0 0;
 	padding-left: 20px;
@@ -1321,8 +1376,22 @@ summary {
 	max-width: 1120px;
 }
 
+.viewer-fitted {
+	background: var(--caris-surface-container);
+	min-height: 100vh;
+}
+
+.viewer-fitted .viewer-shell {
+	max-width: none;
+	padding: 18px;
+}
+
 .viewer-header {
 	align-items: flex-start;
+}
+
+.viewer-fitted .viewer-header {
+	margin-bottom: 14px;
 }
 
 .viewer-title {
@@ -1350,6 +1419,16 @@ summary {
 	border-color: var(--caris-primary);
 }
 
+.viewer-fitted #viewer {
+	overflow: visible;
+}
+
+.viewer-fitted .pdf-page {
+	margin: 0 0 24px;
+	max-width: none;
+	width: 100%;
+}
+
 .pdf-page-header {
 	align-items: center;
 	background: var(--caris-surface-container);
@@ -1359,13 +1438,12 @@ summary {
 	padding: 8px 12px;
 }
 
-.page-render-state {
-	color: var(--caris-muted);
-	font-size: 0.84rem;
-}
-
 .pdf-canvas-wrap {
 	position: relative;
+}
+
+.viewer-fitted .pdf-canvas-wrap {
+	width: 100%;
 }
 
 .pdf-canvas {
@@ -1514,6 +1592,13 @@ summary {
 	.chat-nudge {
 		margin-left: 0;
 		margin-right: 0;
+	}
+
+	.reference-viewer-dialog {
+		--reference-viewer-inset: 12px;
+		--reference-viewer-actions-height: 80px;
+		max-width: calc(100vw - (var(--reference-viewer-inset) * 2));
+		width: calc(100vw - (var(--reference-viewer-inset) * 2));
 	}
 
 	.chart-wrap {

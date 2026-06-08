@@ -74,7 +74,9 @@ def test_create_app_exposes_health_and_rag_status() -> None:
 		reused_filenames=("existing.pdf",),
 		prepared_filenames=("changed.pdf",),
 	)
-	app = create_app(ingestion_result)
+	# /rag/status is admin-gated; auth_enabled=False exercises the admin bypass so
+	# the JSON payload shape can be asserted without a full admin login flow.
+	app = create_app(ingestion_result, auth_enabled=False)
 
 	with app.test_client() as client:
 		health_response = client.get("/healthz")
@@ -93,6 +95,28 @@ def test_create_app_exposes_health_and_rag_status() -> None:
 			"prepared_filenames": ["changed.pdf"],
 		},
 	}
+
+
+def test_healthz_is_public_when_auth_enabled() -> None:
+	app = create_app(auth_enabled=True)
+
+	with app.test_client() as client:
+		response = client.get("/healthz")
+
+	assert response.status_code == 200
+	assert response.get_json() == {"status": "ok"}
+
+
+def test_rag_status_requires_authentication() -> None:
+	app = create_app(auth_enabled=True)
+
+	with app.test_client() as client:
+		response = client.get("/rag/status")
+
+	# Anonymous callers must not see RAG inventory metadata; the admin gate
+	# redirects browser requests to login rather than serving the page.
+	assert response.status_code == 303
+	assert response.headers["Location"].startswith("/login?next=")
 
 
 def test_create_app_sets_no_cache_headers() -> None:
@@ -120,7 +144,7 @@ def test_create_app_sets_no_cache_headers() -> None:
 
 
 def test_create_app_reports_uninitialized_rag_status() -> None:
-	app = create_app()
+	app = create_app(auth_enabled=False)
 
 	with app.test_client() as client:
 		response = client.get("/rag/status")
@@ -218,6 +242,23 @@ def test_create_app_reads_secure_cookie_env(monkeypatch) -> None:
 	app = create_app(secret_key_path=_secret_key_test_path("secure_cookie_env"))
 
 	assert app.config["SESSION_COOKIE_SECURE"] is True
+
+
+def test_create_app_defaults_secure_cookies_when_env_unset(monkeypatch) -> None:
+	# Fail closed: with the env var unset, secure cookies must default to enabled.
+	monkeypatch.delenv(SESSION_COOKIE_SECURE_ENV, raising=False)
+
+	app = create_app(secret_key_path=_secret_key_test_path("secure_cookie_default"))
+
+	assert app.config["SESSION_COOKIE_SECURE"] is True
+
+
+def test_create_app_reads_insecure_cookie_env(monkeypatch) -> None:
+	monkeypatch.setenv(SESSION_COOKIE_SECURE_ENV, "false")
+
+	app = create_app(secret_key_path=_secret_key_test_path("insecure_cookie_env"))
+
+	assert app.config["SESSION_COOKIE_SECURE"] is False
 
 
 def test_load_server_settings_reads_host_port_and_threads_env(monkeypatch) -> None:

@@ -51,6 +51,12 @@ F = TypeVar("F", bound=Callable[..., Any])
 
 _PASSWORD_HASHER = PasswordHasher()
 _PASSWORD_HASHER_LOCK = threading.Lock()
+# A throwaway valid Argon2 hash, used only to spend comparable verification time
+# when authentication is attempted against a username that does not exist. This
+# keeps "no such account" indistinguishable, by response timing, from "account
+# exists but wrong password", closing a username-enumeration side channel. The
+# plaintext is random and never used for real authentication.
+_DUMMY_PASSWORD_HASH = _PASSWORD_HASHER.hash(secrets.token_hex(32))
 _VALID_ROLES: set[str] = {"user", "admin"}
 _USERNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|_(?!_)){1,62}[a-z0-9]$")
 _CSRF_SESSION_KEY = "csrf_token"
@@ -181,6 +187,9 @@ def authenticate_user(
 		return None
 	stored_user = _load_stored_user_by_username(clean_username, tables)
 	if stored_user is None:
+		# Spend comparable Argon2 time against a throwaway hash so a missing
+		# account is not distinguishable from a wrong password by timing.
+		_verify_password(_DUMMY_PASSWORD_HASH, password)
 		return None
 	valid_password, needs_rehash = _verify_password(stored_user.password_hash, password)
 	if not valid_password:
@@ -961,7 +970,16 @@ def _safe_next_path(raw_next: str | None) -> str | None:
 	if not isinstance(raw_next, str):
 		return None
 	next_path = raw_next.strip()
-	if not next_path or not next_path.startswith("/") or next_path.startswith("//"):
+	# Only allow site-relative paths. Reject protocol-relative targets so `next`
+	# cannot be abused as an open redirect to another origin. This includes the
+	# backslash variant (e.g. "/\\evil.com"): browsers normalize "\" to "/" in
+	# the Location header, turning it into a protocol-relative "//evil.com".
+	if (
+		not next_path
+		or not next_path.startswith("/")
+		or next_path.startswith("//")
+		or "\\" in next_path
+	):
 		return None
 	return next_path
 

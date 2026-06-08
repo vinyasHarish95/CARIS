@@ -40,7 +40,10 @@ MAX_REQUEST_BODY_BYTES: int = 1_000_000
 MAX_REQUEST_HEADER_BYTES: int = 32_768
 SESSION_REFRESH_DAYS: int = 365
 SESSION_COOKIE_SECURE_ENV: str = "CARIS_SESSION_COOKIE_SECURE"
-SESSION_COOKIE_SECURE_DEFAULT: bool = False
+# Secure by default (fail closed): if the env var is unset, session cookies are
+# only sent over HTTPS. Direct local HTTP development must explicitly set
+# CARIS_SESSION_COOKIE_SECURE=false (see README and design_docs/users.md).
+SESSION_COOKIE_SECURE_DEFAULT: bool = True
 
 SIMPLE_CHAT_JOB_WORKERS_ENV: str = "CARIS_SIMPLE_CHAT_JOB_WORKERS"
 SIMPLE_CHAT_JOB_WORKERS_DEFAULT: int = 32

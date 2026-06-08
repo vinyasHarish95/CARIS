@@ -20,6 +20,7 @@ from waitress import serve
 
 from backend.auth import (
 	AuthInputError,
+	admin_required,
 	change_user_password,
 	current_user,
 	current_user_id,
@@ -449,6 +450,7 @@ def create_app(
 		)
 
 	@app.get("/rag/status")
+	@admin_required
 	def rag_status():
 		result = app.config["RAG_INGESTION_RESULT"]
 		payload = {

@@ -14,6 +14,21 @@ for availability and trusted for security in CARIS' current deployment model.
 Subresource Integrity hashes and Content-Security-Policy headers are not
 required for these approved external resources at this stage.
 
+These three providers are explicitly treated as "too big to fail" and are
+**out of CARIS' threat model**: we accept scripts and assets from them without
+Subresource Integrity or a restricting Content-Security-Policy, and we do not
+defend against the scenario where one of these CDNs is itself compromised or
+serves malicious content. This acceptance deliberately extends to
+security-relevant libraries loaded from these CDNs, including the client-side
+HTML sanitizer (`DOMPurify`) and Markdown renderer (`marked`) that CARIS relies
+on to neutralize untrusted chat/model/admin content. A compromise of CDNJS,
+JSDelivr, or Google Fonts is considered an accepted risk, not a CARIS bug.
+Only these three origins are approved; do not add new runtime CDN origins
+without revisiting this decision. If CARIS ever needs to defend against CDN
+compromise, the fix is to self-host these assets (or pin them with SRI) and add
+a `script-src` Content-Security-Policy; this is a documented future option, not
+a current requirement.
+
 If this becomes a limitation, we may consider moving to Next.js or similar in the future.
 
 ---

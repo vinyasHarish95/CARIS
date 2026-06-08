@@ -120,9 +120,11 @@ This is a deliberate usability tradeoff for older patients who may forget a
 password or have difficulty recovering access. It does not create background
 refresh: an unused session still expires after the configured lifetime.
 
-Session cookies are `HttpOnly` and `SameSite=Lax`. HTTPS deployments must set
-`CARIS_SESSION_COOKIE_SECURE=true`; direct local HTTP development can leave it
-false.
+Session cookies are `HttpOnly` and `SameSite=Lax`. Secure cookies are enabled by
+default (fail closed): `CARIS_SESSION_COOKIE_SECURE` defaults to `true`, so an
+unset value still restricts cookies to HTTPS. Direct local HTTP development must
+explicitly set `CARIS_SESSION_COOKIE_SECURE=false`; HTTPS deployments can leave
+the default or set it `true` explicitly.
 
 Unsafe authenticated requests, including JSON requests, must include the
 session CSRF token via form field or `X-CSRF-Token`.

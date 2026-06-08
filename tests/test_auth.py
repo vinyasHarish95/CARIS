@@ -8,6 +8,7 @@ from psycopg import sql
 
 from backend.auth import (
 	AuthInputError,
+	_safe_next_path,
 	authenticate_user,
 	change_user_password,
 	create_fast_track_user,
@@ -215,6 +216,50 @@ def test_authenticate_user_rejects_invalid_inputs_without_db_lookup() -> None:
 	assert authenticate_user("patient", "", TEST_OBSERVABILITY_TABLES) is None
 
 
+def test_authenticate_user_returns_none_for_missing_account_live_tables() -> None:
+	# A well-formed username with no matching row must fail closed. This also
+	# exercises the dummy-verification branch that equalizes timing against the
+	# wrong-password path to avoid username enumeration.
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		assert (
+			authenticate_user(
+				"ghost_account",
+				"correct horse battery staple",
+				TEST_OBSERVABILITY_TABLES,
+			)
+			is None
+		)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+@pytest.mark.parametrize(
+	"raw_next, expected",
+	[
+		("/home", "/home"),
+		("/home?job=abc", "/home?job=abc"),
+		("/simple_chat/abc", "/simple_chat/abc"),
+		("", None),
+		(None, None),
+		("relative/path", None),
+		("https://evil.example", None),
+		("//evil.example", None),
+		# Backslash protocol-relative bypass: browsers normalize "\" to "/",
+		# turning "/\evil.example" into "//evil.example" (a cross-origin target).
+		("/\\evil.example", None),
+		("/\\/evil.example", None),
+		("\\\\evil.example", None),
+		("/path\\with\\backslash", None),
+	],
+)
+def test_safe_next_path_rejects_external_redirect_targets(raw_next, expected) -> None:
+	assert _safe_next_path(raw_next) == expected
+
+
 def test_unsafe_requests_require_valid_csrf_token() -> None:
 	secret_key_path = Path(".test_tmp") / f"auth-csrf-secret-{time.time_ns()}"
 	secret_key_path.parent.mkdir(exist_ok=True)
@@ -344,6 +389,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 				chat_response.get_json()["poll_url"],
 			)
 			admin_response = client.get("/admin")
+			rag_status_response = client.get("/rag/status")
 			with connect_rag() as conn:
 				with conn.transaction():
 					turn_id = conn.execute(
@@ -414,6 +460,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 			{"role": "assistant", "content": "Hello from CARIS."},
 		]
 		assert admin_response.status_code == 200
+		assert rag_status_response.status_code == 200
 		assert b"CARIS Admin" in admin_response.data
 		assert b"Admin dashboard" in admin_response.data
 		assert b"New chat" in admin_response.data

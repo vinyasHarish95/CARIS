@@ -318,7 +318,12 @@ def create_app(
 			response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
 		response.headers["X-Content-Type-Options"] = "nosniff"
 		response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-		response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+		# The SimpleChat page document needs same-origin microphone access for
+		# speech-to-text (getUserMedia); every other page keeps it disabled.
+		if request.endpoint == "simple_chat":
+			response.headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=()"
+		else:
+			response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 		return response
 
 	@app.get("/healthz")

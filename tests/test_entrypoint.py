@@ -35,6 +35,7 @@ from backend.rag import (
 	drop_rag_schema,
 	initialize_observability_schema,
 )
+from backend.simple_chat import SimpleChatService
 
 
 TEST_TABLES = RagTableNames(
@@ -141,6 +142,24 @@ def test_create_app_sets_no_cache_headers() -> None:
 	)
 	assert app.config["SESSION_COOKIE_HTTPONLY"] is True
 	assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
+
+
+def test_simple_chat_page_allows_microphone_for_voice_input() -> None:
+	# The SimpleChat document needs same-origin microphone access so speech-to-text
+	# getUserMedia is not blocked by Permissions-Policy; other pages stay locked.
+	app = create_app(simple_chat_service=SimpleChatService(), auth_enabled=False)
+
+	with app.test_client() as client:
+		chat_response = client.get("/simple_chat/voice-headers-chat")
+		other_response = client.get("/healthz")
+
+	assert chat_response.status_code == 200
+	assert chat_response.headers["Permissions-Policy"] == (
+		"camera=(), microphone=(self), geolocation=()"
+	)
+	assert other_response.headers["Permissions-Policy"] == (
+		"camera=(), microphone=(), geolocation=()"
+	)
 
 
 def test_create_app_reports_uninitialized_rag_status() -> None:

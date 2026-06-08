@@ -1143,8 +1143,9 @@ md-checkbox {
 }
 
 .stt-record-button .stt-record-icon {
-	--md-icon-size: 52px;
 	font-size: 52px;
+	height: 52px;
+	width: 52px;
 }
 
 .stt-record-button.is-recording {

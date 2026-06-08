@@ -17,6 +17,10 @@ EMBEDDING_MODEL_SLUG: str = f"openai/{EMBEDDING_MODEL}"
 RAG_INGESTION_LLM_MODEL: str = "gpt-5.4-mini-2026-03-17"
 USER_FACING_LLM_MODEL: str = "gpt-5.4-2026-03-05"
 
+# Speech-to-text transcription model for chat voice input. Transcription is not
+# a generative completion call; see policies/llm.md and design_docs/stt.md.
+TRANSCRIPTION_MODEL: str = "gpt-4o-transcribe"
+
 OPENAI_SERVICE_TIER_ENV: str = "CARIS_OPENAI_SERVICE_TIER"
 OPENAI_SERVICE_TIER_DEFAULT: str = "default"
 OPENAI_SERVICE_TIER_ALLOWED: tuple[str, ...] = ("default", "priority", "auto")
@@ -36,7 +40,11 @@ POSTGRES_POOL_MIN_SIZE_DEFAULT: int = 8
 POSTGRES_POOL_MAX_SIZE_ENV: str = "CARIS_POSTGRES_POOL_MAX_SIZE"
 POSTGRES_POOL_MAX_SIZE_DEFAULT: int = 64
 
-MAX_REQUEST_BODY_BYTES: int = 1_000_000
+# 30 MiB. Raised from 1 MB to accommodate speech-to-text audio uploads (see
+# design_docs/stt.md). Sits just above OpenAI's 25 MB transcription cap to leave
+# room for multipart overhead. Applied process-wide as both the Flask
+# MAX_CONTENT_LENGTH and the Waitress max_request_body_size in backend/entrypoint.py.
+MAX_REQUEST_BODY_BYTES: int = 30 * 1024 * 1024
 MAX_REQUEST_HEADER_BYTES: int = 32_768
 SESSION_REFRESH_DAYS: int = 365
 SESSION_COOKIE_SECURE_ENV: str = "CARIS_SESSION_COOKIE_SECURE"

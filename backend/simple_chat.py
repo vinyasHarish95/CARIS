@@ -83,6 +83,7 @@ from backend.rag import (
 	user_input_log_details,
 )
 from backend.rag.pdf_assets import PdfImageAsset, PdfRenderedPage, PdfVisualAsset
+from backend.transcription import EmptyTranscriptError, transcribe_audio
 from config import (
 	SIMPLE_CHAT_JOB_WORKERS_DEFAULT,
 	SIMPLE_CHAT_JOB_WORKERS_ENV,
@@ -92,6 +93,7 @@ from config import (
 	SIMPLE_CHAT_MAX_QUEUED_JOBS_ENV,
 	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_DEFAULT,
 	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_ENV,
+	TRANSCRIPTION_MODEL,
 )
 from constants import MAX_RAG_RESULTS
 from version import CARIS_VERSION
@@ -116,6 +118,8 @@ _SYSTEM_PROMPT_TEMPLATE = """You are CARIS (Connections and Adaptive Responses I
 Be objective, use critical thinking, and do not accept reassuring framing at face value when the described behavior, symptom, medication use, wound change, or other circumstance may be unsafe. Patients may minimize or dampen signs of problematic behavior or symptoms; remain friendly and supportive, but do not be sycophantic, delusional, or falsely reassuring. If the user's situation may be dangerous, plainly say so and direct them to contact their medical team, urgent care, emergency services, or local emergency number as appropriate.
 
 User-facing interaction and style guide: be friendly, supportive, and helpful; be concise when appropriate but do not sound overly curt, terse, or scripted. Acknowledge the user if they bring up pain, worry, confusion, difficulty, feeling overwhelmed, etc., and then give the practical answer and/or advice. You should still be objective and think critically when it comes to safety, escalations, source limits, medical uncertainty, etc., but when talking with the user, avoid overly alarmist and/or judgmental wording. When user context, background, stored memory, facts, source context, etc. are available, use them to contextualize and personalize your interactions with the user. If they are not available and/or are deficient, do not make assumptions that might come off in poor taste, including but not limited to assuming the user has money, transportation, paid help, internet access, food delivery, nearby family and/or friends, other resources, etc.; when suggesting practical supports, offer/phrase them as optional possibilities and include lower-cost, no-cost, and/or otherwise alternative pathways when appropriate, such as asking a trusted support person, care team, discharge planner, social worker, clinic, or local community service. Use phrasing like "if available to you", "if that is realistic for you", "you could ask about...", etc. rather than implying the patient has access to and/or can use a specific thing (e.g. do not say "use a food delivery service to save time" since the user may not be comfortable with the technology or have the financial capacity; instead use something like "you can consider using a food delivery service if that is an option for you...", etc.).
+
+Users may make typos, mis-taps, or autocorrect errors, and their phrasing may be imperfect. Interpret messages reasonably and in context rather than fixating on a literal or pedantic reading. When a key detail seems garbled, internally contradictory, or implausible, briefly ask the user to confirm rather than relying on the exact wording or stubbornly taking it at face value.
 
 Be proactive, but not intrusive, about practical and social support. When a patient is in pain, struggling with mobility, anxious, confused, overwhelmed, or facing tasks that may be hard to do alone, consider asking whether a trusted friend, family member, caregiver, or other support person is nearby and able to help. When the conversation suggests an upcoming milestone, such as surgery tomorrow, discharge today, or the first days home after surgery, consider briefly asking whether they want help checking preparation tasks, supplies, transportation, medications, exercises, or who will support them. If you know enough source context, such as their institution, hospital, surgeon, region, or relevant document source, use RAG before offering specific preparation guidance. Do not be annoying: keep proactive questions targeted and avoid turning every response into a checklist. Mental health matters: if the conversation suggests distress, anxiety, depression, self-harm risk, unsafe medication use, or inability to cope, respond supportively and redirect to the medical team and/or appropriate mental health or crisis services when you have concrete, source-supported guidance; otherwise use a generic fallback directing them to local urgent help, emergency services, or their medical team.
 
@@ -466,6 +470,27 @@ def _build_system_prompt(
 
 
 SYSTEM_PROMPT = _build_system_prompt()
+
+
+# Per-message note prepended to the *model-facing* user message (chat.messages)
+# only when a turn was dictated via speech-to-text. The user-visible transcript
+# (chat.visible_messages) stays clean. Applied per message, so a later typed
+# message in the same chat is not marked as STT. See design_docs/stt.md.
+STT_USER_MESSAGE_CAVEAT = (
+	"[The user dictated this message using speech-to-text; it was transcribed "
+	"automatically and may contain transcription errors, misheard words, "
+	"missing or incorrect punctuation, or homophone mistakes. Interpret it "
+	"reasonably in context and do not take the exact wording too literally; if a "
+	"key detail seems garbled, contradictory, or implausible, briefly ask the "
+	"user to confirm rather than relying on the literal transcription.]"
+)
+
+
+def _model_user_message_content(message: str, *, via_stt: bool) -> str:
+	"""Model-facing user message content, with the STT caveat when dictated."""
+	if via_stt:
+		return f"{STT_USER_MESSAGE_CAVEAT}\n\n{message}"
+	return message
 
 
 MAX_SIMPLE_CHAT_TOOL_ITERATIONS = 64
@@ -868,6 +893,14 @@ class SimpleChatStaleTurnError(SimpleChatError):
 	"""Raised when an old worker tries to complete a superseded chat turn."""
 
 
+class SimpleChatTranscriptionError(SimpleChatError):
+	"""Raised when a voice (speech-to-text) turn cannot be transcribed.
+
+	Its message is user-facing: it is surfaced to the recording modal so the user
+	can re-record. No chat message is persisted when this is raised.
+	"""
+
+
 @dataclass
 class SimpleChat:
 	chat_id: str
@@ -1002,6 +1035,12 @@ class SimpleChatJob:
 	deadline_at: float | None = None
 	status_message_changed_at: float = field(default_factory=time.time)
 	last_progress_at: float = field(default_factory=time.time)
+	# Speech-to-text jobs carry the recorded audio until the worker transcribes
+	# it; `message` is empty until then. See design_docs/stt.md.
+	via_stt: bool = False
+	audio: bytes | None = None
+	audio_mime: str | None = None
+	audio_filename: str | None = None
 
 
 class SimpleChatStore:
@@ -2188,6 +2227,38 @@ class SimpleChatJobQueue:
 			message=message.strip(),
 			user_id=user_id,
 		)
+		return self._submit_job(job)
+
+	def enqueue_voice(
+		self,
+		chat_id: str,
+		audio: bytes,
+		*,
+		mime_type: str | None = None,
+		filename: str | None = None,
+		user_id: str | None = None,
+	) -> SimpleChatJob:
+		"""Enqueue a speech-to-text turn. The worker transcribes before running.
+
+		The transcript is unknown at enqueue time, so `message` is empty until the
+		worker transcribes the audio. See design_docs/stt.md.
+		"""
+		if not isinstance(audio, (bytes, bytearray)) or len(audio) == 0:
+			raise SimpleChatInputError("audio must be non-empty")
+		_validate_chat_id(chat_id)
+		job = SimpleChatJob(
+			job_id=new_rag_id(),
+			chat_id=chat_id,
+			message="",
+			user_id=user_id,
+			via_stt=True,
+			audio=bytes(audio),
+			audio_mime=mime_type,
+			audio_filename=filename,
+		)
+		return self._submit_job(job)
+
+	def _submit_job(self, job: SimpleChatJob) -> SimpleChatJob:
 		with self._condition:
 			self._evict_terminal_jobs_locked()
 			if self._queued_job_count >= self._max_queued_jobs:
@@ -2196,12 +2267,12 @@ class SimpleChatJobQueue:
 				)
 			self._jobs[job.job_id] = job
 			self._ensure_worker_locked()
-			pending = self._pending_by_chat.setdefault(chat_id, deque())
+			pending = self._pending_by_chat.setdefault(job.chat_id, deque())
 			was_empty = not pending
 			pending.append(job.job_id)
 			self._queued_job_count += 1
-			if was_empty and chat_id not in self._active_chat_job_ids:
-				self._ready_chat_ids.append(chat_id)
+			if was_empty and job.chat_id not in self._active_chat_job_ids:
+				self._ready_chat_ids.append(job.chat_id)
 			queued_snapshot = self._copy_job_locked(job)
 			self._condition.notify()
 		return queued_snapshot
@@ -2240,6 +2311,10 @@ class SimpleChatJobQueue:
 			deadline_at=job.deadline_at,
 			status_message_changed_at=job.status_message_changed_at,
 			last_progress_at=job.last_progress_at,
+			via_stt=job.via_stt,
+			audio=job.audio,
+			audio_mime=job.audio_mime,
+			audio_filename=job.audio_filename,
 		)
 
 	def _set_job_progress(self, job_id: str, status_message: str) -> None:
@@ -2329,6 +2404,53 @@ class SimpleChatJobQueue:
 				job.messages = [dict(message) for message in messages]
 				job.last_progress_at = time.time()
 
+	def _set_job_message(self, job_id: str, message: str) -> None:
+		"""Record the transcribed text for a voice job and drop the audio bytes."""
+		with self._condition:
+			job = self._jobs.get(job_id)
+			if job is not None and job.status == "running":
+				job.message = message
+				job.audio = None
+				job.last_progress_at = time.time()
+
+	def _transcribe_job_audio(self, job_id: str, job: SimpleChatJob) -> str:
+		"""Transcribe a voice job's audio, returning the text or raising.
+
+		Raises SimpleChatTranscriptionError (with a user-facing message) on empty
+		audio, empty/inaudible transcripts, or any transcription failure, so the
+		recording modal can prompt the user to try again and no message is saved.
+		"""
+		audio = job.audio
+		if not isinstance(audio, (bytes, bytearray)) or len(audio) == 0:
+			raise SimpleChatTranscriptionError(
+				"Sorry, the recording was empty. Please try recording again."
+			)
+		try:
+			transcript = self._service.transcribe(
+				bytes(audio),
+				filename=job.audio_filename or "audio",
+				mime_type=job.audio_mime,
+				user_id=job.user_id,
+				chat_id=job.chat_id,
+			)
+		except EmptyTranscriptError as exc:
+			raise SimpleChatTranscriptionError(
+				"Sorry, we couldn't make out any speech in that recording. "
+				"Please try again."
+			) from exc
+		except Exception as exc:
+			raise SimpleChatTranscriptionError(
+				"Sorry, we couldn't transcribe your recording. Please try again."
+			) from exc
+		clean_transcript = transcript.strip() if isinstance(transcript, str) else ""
+		if not clean_transcript:
+			raise SimpleChatTranscriptionError(
+				"Sorry, we couldn't make out any speech in that recording. "
+				"Please try again."
+			)
+		self._set_job_message(job_id, clean_transcript)
+		return clean_transcript
+
 	def _ensure_worker_locked(self) -> None:
 		self._workers = [worker for worker in self._workers if worker.is_alive()]
 		self._ensure_watchdog_locked()
@@ -2402,11 +2524,19 @@ class SimpleChatJobQueue:
 				job.deadline_at = now + self._job_timeout_seconds
 				self._set_job_status_message_locked(
 					job,
-					"Starting chat turn...",
+					"Transcribing your voice message..."
+					if job.via_stt
+					else "Starting chat turn...",
 					force=True,
 					now=now,
 				)
-				job.messages = [{"role": "user", "content": job.message}]
+				# STT jobs have no transcript yet; skip the optimistic user echo
+				# until the worker transcribes the audio.
+				job.messages = (
+					[]
+					if job.via_stt
+					else [{"role": "user", "content": job.message}]
+				)
 				job.partial_response = None
 				job.reference_aliases = None
 				return chat_id, job_id
@@ -2426,6 +2556,12 @@ class SimpleChatJobQueue:
 		if job is None:
 			return
 		try:
+			# Voice turns are transcribed in the worker (not the request thread)
+			# so the blocking transcription call stays off Waitress' request
+			# pool, per policies/concurrency.md Rule 4.
+			message_text = job.message
+			if job.via_stt:
+				message_text = self._transcribe_job_audio(job_id, job)
 			initial_messages = self._service.snapshot_visible_messages(
 				job.chat_id,
 				user_id=job.user_id,
@@ -2434,7 +2570,7 @@ class SimpleChatJobQueue:
 				job_id,
 				[
 					*initial_messages,
-					{"role": "user", "content": job.message},
+					{"role": "user", "content": message_text},
 				],
 			)
 			handle_kwargs: dict[str, Any] = {
@@ -2460,7 +2596,9 @@ class SimpleChatJobQueue:
 			if self._service_accepts_turn_control():
 				handle_kwargs["deadline_at"] = job.deadline_at
 				handle_kwargs["turn_token"] = job.job_id
-			self._service.handle_user_message(job.chat_id, job.message, **handle_kwargs)
+			if job.via_stt and self._service_accepts_via_stt():
+				handle_kwargs["via_stt"] = True
+			self._service.handle_user_message(job.chat_id, message_text, **handle_kwargs)
 			messages = self._service.snapshot_visible_messages(
 				job.chat_id,
 				user_id=job.user_id,
@@ -2481,6 +2619,13 @@ class SimpleChatJobQueue:
 							"Chat turn exceeded the configured timeout. "
 							"Please try again."
 						)
+					elif isinstance(exc, SimpleChatTranscriptionError):
+						self._set_job_status_message_locked(
+							job,
+							"Couldn't transcribe the recording.",
+							force=True,
+						)
+						job.error = str(exc)
 					else:
 						self._set_job_status_message_locked(
 							job,
@@ -2488,6 +2633,8 @@ class SimpleChatJobQueue:
 							force=True,
 						)
 						job.error = str(exc)
+					# Drop any retained audio bytes from the terminal job.
+					job.audio = None
 					job.completed_at = time.time()
 					job.last_progress_at = job.completed_at
 			return
@@ -2537,6 +2684,18 @@ class SimpleChatJobQueue:
 		):
 			return True
 		return "partial_response_callback" in parameters
+
+	def _service_accepts_via_stt(self) -> bool:
+		try:
+			parameters = inspect.signature(self._service.handle_user_message).parameters
+		except (TypeError, ValueError):
+			return False
+		if any(
+			parameter.kind == inspect.Parameter.VAR_KEYWORD
+			for parameter in parameters.values()
+		):
+			return True
+		return "via_stt" in parameters
 
 	def _expire_running_jobs_locked(
 		self,
@@ -2993,14 +3152,72 @@ class SimpleChatService:
 		llm_responder: Callable[..., str | LLMStructuredResponse] | None = None,
 		observation_writer: ObservationWriter | None = None,
 		memory_store: GlobalMemoryStore | None = None,
+		transcriber: Callable[..., str] | None = None,
 	) -> None:
 		self.store = store or SimpleChatStore()
 		self.dispatcher = dispatcher or SimpleChatToolDispatcher()
 		self.llm_responder = llm_responder or generate_simple_chat_llm_response
 		self.observation_writer = observation_writer
 		self.memory_store = memory_store or GlobalMemoryStore()
+		self.transcriber = transcriber or transcribe_audio
 		self._active_turn_lock = threading.Lock()
 		self._active_turn_tokens: dict[str, str] = {}
+
+	def transcribe(
+		self,
+		audio: bytes,
+		*,
+		filename: str = "audio",
+		mime_type: str | None = None,
+		user_id: str | None = None,
+		chat_id: str | None = None,
+	) -> str:
+		"""Transcribe recorded chat audio to text, logging the operation.
+
+		Delegates to the injected transcriber (the canonical
+		``backend.transcription.transcribe_audio`` by default). The transcript is
+		user-specific input, so only its ``sha3_256`` hash and length are logged;
+		the audio bytes and plaintext transcript are never written to ``rag_logs``.
+		"""
+		audio_bytes = len(audio) if isinstance(audio, (bytes, bytearray)) else 0
+		chat_id_hash = _chat_hash(chat_id) if chat_id else None
+		started_at = time.perf_counter()
+		try:
+			transcript = self.transcriber(
+				audio,
+				filename=filename,
+				mime_type=mime_type,
+			)
+		except Exception as exc:
+			_log_simple_chat_event(
+				"WARNING",
+				"simple_chat.stt.failed",
+				{
+					"chat_id_hash": chat_id_hash,
+					"user_id": user_id,
+					"model": TRANSCRIPTION_MODEL,
+					"audio_bytes": audio_bytes,
+					"audio_mime": mime_type,
+					"error_type": type(exc).__name__,
+					"duration_ms": (time.perf_counter() - started_at) * 1000.0,
+				},
+			)
+			raise
+		_log_simple_chat_event(
+			"INFO",
+			"simple_chat.stt.transcribed",
+			{
+				"chat_id_hash": chat_id_hash,
+				"user_id": user_id,
+				"model": TRANSCRIPTION_MODEL,
+				"audio_bytes": audio_bytes,
+				"audio_mime": mime_type,
+				"transcript_chars": len(transcript),
+				"transcript_sha3_256": hash_text(transcript),
+				"duration_ms": (time.perf_counter() - started_at) * 1000.0,
+			},
+		)
+		return transcript
 
 	def _save_final_turn_snapshot(
 		self,
@@ -3124,6 +3341,7 @@ class SimpleChatService:
 		partial_response_callback: Callable[[str], None] | None = None,
 		deadline_at: float | None = None,
 		turn_token: str | None = None,
+		via_stt: bool = False,
 	) -> SimpleChatTurnResult:
 		if not isinstance(message, str) or not message.strip():
 			raise SimpleChatInputError("message must be a non-empty string")
@@ -3175,7 +3393,14 @@ class SimpleChatService:
 			pruned_reasoning_count = _prune_prior_turn_reasoning_items(chat.messages)
 			model_message_count = len(chat.messages)
 			visible_message_count = len(chat.visible_messages)
-			chat.messages.append({"role": "user", "content": clean_message})
+			# The model-facing history carries the STT caveat (when dictated) so
+			# CARIS knows the turn was spoken; the visible transcript stays clean.
+			chat.messages.append(
+				{
+					"role": "user",
+					"content": _model_user_message_content(clean_message, via_stt=via_stt),
+				}
+			)
 			chat.visible_messages.append({"role": "user", "content": clean_message})
 			chat.updated_at = time.time()
 			model_messages = [dict(message) for message in chat.messages]
@@ -4111,7 +4336,12 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			active_job_matches and active_job.status not in {"finished", "failed"}
 		)
 		if active_job_running:
-			messages = _job_display_messages(active_job)
+			# A voice job has no display messages until it transcribes; fall back
+			# to the persisted transcript so a reload mid-transcription does not
+			# flash an empty conversation.
+			messages = _job_display_messages(active_job) or service.snapshot_visible_messages(
+				chat_id, user_id=user_id
+			)
 		else:
 			messages = service.snapshot_visible_messages(chat_id, user_id=user_id)
 		chat_list_item = service.get_chat_list_item(chat_id, user_id=user_id)
@@ -4140,6 +4370,52 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			else "New chat",
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
+		)
+
+	@app.post("/simple_chat/<chat_id>/voice")
+	@login_required
+	def simple_chat_voice(chat_id: str):
+		user_id = current_user_id()
+		try:
+			_validate_chat_id(chat_id)
+		except SimpleChatInputError:
+			abort(404)
+
+		audio_bytes, mime_type, filename = _request_audio_file()
+		error: str | None = None
+		job: SimpleChatJob | None = None
+		if not audio_bytes:
+			error = "No audio was received. Please try recording again."
+		else:
+			try:
+				service.get_chat(chat_id, user_id=user_id)
+				job = job_queue.enqueue_voice(
+					chat_id,
+					audio_bytes,
+					mime_type=mime_type,
+					filename=filename,
+					user_id=user_id,
+				)
+			except SimpleChatError as exc:
+				error = str(exc)
+		return (
+			jsonify(
+				{
+					"chat_id": chat_id,
+					"error": error,
+					"job_id": None if error else job.job_id,  # type: ignore[union-attr]
+					"job_status": None if error else job.status,  # type: ignore[union-attr]
+					"status_message": None if error else job.status_message,  # type: ignore[union-attr]
+					"poll_url": None
+					if error
+					else url_for(
+						"simple_chat_job_status",
+						chat_id=chat_id,
+						job_id=job.job_id,  # type: ignore[union-attr]
+					),
+				}
+			),
+			400 if error else 202,
 		)
 
 	@app.get("/simple_chat/<chat_id>/jobs/<job_id>")
@@ -4184,6 +4460,12 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 					if job.status not in {"finished", "failed"}
 					else None,
 					"rendered_messages": rendered_messages,
+					"via_stt": job.via_stt,
+					"awaiting_transcription": (
+						job.via_stt
+						and job.status == "running"
+						and not (job.message or "").strip()
+					),
 				}
 			),
 			200 if job.status in {"finished", "failed"} else 202,
@@ -5343,6 +5625,24 @@ def _request_message() -> str:
 	else:
 		message = request.form.get("message", "")
 	return message if isinstance(message, str) else ""
+
+
+def _request_audio_file() -> tuple[bytes, str | None, str | None]:
+	"""Read the uploaded voice recording from a multipart request.
+
+	Returns (audio_bytes, mime_type, filename). Returns empty bytes when no
+	usable audio file is present.
+	"""
+	file = request.files.get("audio")
+	if file is None:
+		return b"", None, None
+	data = file.read()
+	if not isinstance(data, (bytes, bytearray)) or len(data) == 0:
+		return b"", None, None
+	mime_type = file.mimetype or None
+	raw_filename = file.filename or None
+	filename = raw_filename[:128] if isinstance(raw_filename, str) else None
+	return bytes(data), mime_type, filename
 
 
 def _request_chat_title() -> str:

@@ -1049,9 +1049,19 @@ md-checkbox {
 }
 
 .composer-actions {
+	align-items: stretch;
 	display: flex;
+	gap: 12px;
 	justify-content: flex-end;
 	margin-top: 12px;
+}
+
+.composer-speak-button {
+	flex: 1 1 auto;
+}
+
+.composer-actions md-filled-button[type="submit"] {
+	flex: 0 0 auto;
 }
 
 .job-progress {
@@ -1071,6 +1081,120 @@ md-checkbox {
 .job-status-text {
 	color: var(--caris-muted);
 	font-size: 0.92rem;
+}
+
+.stt-dialog {
+	background: var(--caris-surface);
+	border: 0;
+	border-radius: var(--md-sys-shape-corner-large);
+	box-shadow: var(--caris-elevation-2);
+	color: var(--caris-text);
+	margin: auto;
+	max-width: calc(100vw - 32px);
+	padding: 0;
+	width: min(420px, calc(100vw - 32px));
+}
+
+.stt-dialog::backdrop {
+	background: rgb(0 0 0 / 0.32);
+}
+
+.stt-dialog-content {
+	align-items: center;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 24px 24px 8px;
+	text-align: center;
+}
+
+.stt-dialog-title {
+	font-size: 1.25rem;
+	margin: 0;
+}
+
+.stt-dialog-hint {
+	color: var(--caris-muted);
+	margin: 0;
+}
+
+.stt-record-button {
+	align-items: center;
+	background: var(--caris-primary);
+	border: 0;
+	border-radius: 50%;
+	color: #ffffff;
+	cursor: pointer;
+	display: flex;
+	height: 120px;
+	justify-content: center;
+	margin: 8px 0;
+	transition: background 0.15s ease;
+	width: 120px;
+}
+
+.stt-record-button:hover {
+	background: var(--caris-primary-hover);
+}
+
+.stt-record-button:focus-visible {
+	outline: 3px solid var(--caris-primary-container);
+	outline-offset: 3px;
+}
+
+.stt-record-button .stt-record-icon {
+	--md-icon-size: 52px;
+	font-size: 52px;
+}
+
+.stt-record-button.is-recording {
+	animation: stt-pulse 1.4s ease-in-out infinite;
+	background: var(--caris-error);
+}
+
+.stt-record-button:disabled {
+	cursor: default;
+	opacity: 0.6;
+}
+
+@keyframes stt-pulse {
+	0%,
+	100% {
+		box-shadow: 0 0 0 0 rgb(179 38 30 / 45%);
+	}
+
+	50% {
+		box-shadow: 0 0 0 16px rgb(179 38 30 / 0%);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.stt-record-button.is-recording {
+		animation: none;
+	}
+}
+
+.stt-timer {
+	color: var(--caris-text);
+	font-size: 1.1rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.stt-status {
+	color: var(--caris-muted);
+	font-size: 0.92rem;
+	min-height: 1.2em;
+}
+
+.stt-dialog-actions {
+	border-top: 1px solid var(--caris-border);
+	display: flex;
+	gap: 12px;
+	padding: 16px 24px;
+}
+
+.stt-dialog-actions .stt-action {
+	flex: 1 1 0;
 }
 
 .metrics {

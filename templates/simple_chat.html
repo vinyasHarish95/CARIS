@@ -127,6 +127,10 @@
 				<div class="job-status-text">{{ active_status_message or "Working on your response..." }}</div>
 			</section>
 			<div class="composer-actions">
+				<md-outlined-button type="button" class="composer-speak-button" id="composer-speak-button">
+					<md-icon slot="icon">mic</md-icon>
+					Speak instead of typing
+				</md-outlined-button>
 				<md-filled-button type="submit" trailing-icon>
 					<md-icon slot="icon">send</md-icon>
 					<span data-submit-label>Send</span>
@@ -147,6 +151,28 @@
 			<md-filled-button id="reference-viewer-close" type="button">
 				<md-icon slot="icon">close</md-icon>
 				Close
+			</md-filled-button>
+		</div>
+	</dialog>
+	<dialog id="stt-dialog" class="stt-dialog" aria-labelledby="stt-dialog-title">
+		<div class="stt-dialog-content">
+			<h2 id="stt-dialog-title" class="stt-dialog-title">Speak your message</h2>
+			<p id="stt-dialog-hint" class="stt-dialog-hint">Tap the microphone to start recording.</p>
+			<button
+				type="button"
+				id="stt-record-button"
+				class="stt-record-button"
+				aria-label="Start recording">
+				<md-icon class="stt-record-icon" aria-hidden="true">mic</md-icon>
+			</button>
+			<div id="stt-timer" class="stt-timer" aria-hidden="true">0:00</div>
+			<div id="stt-status" class="stt-status" role="status" aria-live="polite"></div>
+		</div>
+		<div class="stt-dialog-actions">
+			<md-outlined-button id="stt-cancel-button" class="stt-action" type="button">Cancel</md-outlined-button>
+			<md-filled-button id="stt-send-button" class="stt-action" type="button" disabled>
+				<md-icon slot="icon">send</md-icon>
+				Send
 			</md-filled-button>
 		</div>
 	</dialog>
@@ -691,6 +717,412 @@
 				window.location.reload();
 			});
 		}
+
+		// ---- Speech-to-text recording modal ----
+		(() => {
+			const speakButton = document.getElementById("composer-speak-button");
+			const dialog = document.getElementById("stt-dialog");
+			if (!speakButton || !dialog) {
+				return;
+			}
+			const recordButton = document.getElementById("stt-record-button");
+			const recordIcon = dialog.querySelector(".stt-record-icon");
+			const sendButton = document.getElementById("stt-send-button");
+			const cancelButton = document.getElementById("stt-cancel-button");
+			const statusEl = document.getElementById("stt-status");
+			const hintEl = document.getElementById("stt-dialog-hint");
+			const timerEl = document.getElementById("stt-timer");
+
+			// ~3 minutes keeps uploads well under the server request-body limit.
+			const MAX_RECORDING_MS = 180000;
+			const MIME_CANDIDATES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+			const supported = Boolean(
+				navigator.mediaDevices
+				&& typeof navigator.mediaDevices.getUserMedia === "function"
+				&& typeof window.MediaRecorder === "function"
+			);
+
+			let mediaStream = null;
+			let mediaRecorder = null;
+			let chunks = [];
+			let recordedBlob = null;
+			let recording = false;
+			let uploading = false;
+			let pendingDiscard = false;
+			let timerInterval = null;
+			let maxTimeout = null;
+			let recordStartedAt = 0;
+
+			function setStatus(text) {
+				if (statusEl) {
+					statusEl.textContent = text || "";
+				}
+			}
+
+			function setHint(text) {
+				if (hintEl) {
+					hintEl.textContent = text || "";
+				}
+			}
+
+			function formatElapsed(ms) {
+				const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+				const minutes = Math.floor(totalSeconds / 60);
+				const seconds = totalSeconds % 60;
+				return `${minutes}:${String(seconds).padStart(2, "0")}`;
+			}
+
+			function updateTimer() {
+				if (timerEl) {
+					timerEl.textContent = formatElapsed(Date.now() - recordStartedAt);
+				}
+			}
+
+			function clearTimers() {
+				if (timerInterval) {
+					clearInterval(timerInterval);
+					timerInterval = null;
+				}
+				if (maxTimeout) {
+					clearTimeout(maxTimeout);
+					maxTimeout = null;
+				}
+			}
+
+			function stopTracks() {
+				if (mediaStream) {
+					for (const track of mediaStream.getTracks()) {
+						track.stop();
+					}
+					mediaStream = null;
+				}
+			}
+
+			function pickMimeType() {
+				if (typeof MediaRecorder.isTypeSupported !== "function") {
+					return "";
+				}
+				for (const candidate of MIME_CANDIDATES) {
+					if (MediaRecorder.isTypeSupported(candidate)) {
+						return candidate;
+					}
+				}
+				return "";
+			}
+
+			function extensionFor(mimeType) {
+				if (typeof mimeType === "string") {
+					if (mimeType.includes("mp4")) {
+						return "mp4";
+					}
+					if (mimeType.includes("ogg")) {
+						return "ogg";
+					}
+				}
+				return "webm";
+			}
+
+			function setRecordingUi(isRecording) {
+				recording = isRecording;
+				if (recordButton) {
+					recordButton.classList.toggle("is-recording", isRecording);
+					recordButton.setAttribute("aria-label", isRecording ? "Stop recording" : "Start recording");
+				}
+				if (recordIcon) {
+					recordIcon.textContent = isRecording ? "stop" : "mic";
+				}
+			}
+
+			function resetRecorder() {
+				clearTimers();
+				stopTracks();
+				mediaRecorder = null;
+				chunks = [];
+				recordedBlob = null;
+				recording = false;
+				uploading = false;
+				pendingDiscard = false;
+				setRecordingUi(false);
+				if (sendButton) {
+					sendButton.disabled = true;
+				}
+				if (recordButton) {
+					recordButton.disabled = false;
+				}
+				if (cancelButton) {
+					cancelButton.disabled = false;
+				}
+				if (timerEl) {
+					timerEl.textContent = "0:00";
+				}
+			}
+
+			function cleanupRecorder() {
+				// Stop and discard any in-progress recording, releasing the mic.
+				pendingDiscard = true;
+				if (mediaRecorder && mediaRecorder.state === "recording") {
+					try {
+						mediaRecorder.stop();
+					} catch (error) {
+						/* ignore */
+					}
+				}
+				resetRecorder();
+			}
+
+			async function startRecording() {
+				if (!supported) {
+					setStatus("Voice input isn't supported in this browser. Please type your message instead.");
+					return;
+				}
+				recordedBlob = null;
+				pendingDiscard = false;
+				if (sendButton) {
+					sendButton.disabled = true;
+				}
+				let stream;
+				try {
+					stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+				} catch (error) {
+					const name = error && error.name;
+					if (name === "NotAllowedError" || name === "SecurityError") {
+						setStatus("Microphone access was blocked. Please allow microphone access and try again.");
+					} else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+						setStatus("No microphone was found. Please connect a microphone and try again.");
+					} else {
+						setStatus("Couldn't start recording. Please check your microphone and try again.");
+					}
+					return;
+				}
+				mediaStream = stream;
+				const mimeType = pickMimeType();
+				try {
+					mediaRecorder = mimeType
+						? new MediaRecorder(stream, { mimeType })
+						: new MediaRecorder(stream);
+				} catch (error) {
+					stopTracks();
+					setStatus("Couldn't start recording in this browser. Please type your message instead.");
+					return;
+				}
+				chunks = [];
+				mediaRecorder.addEventListener("dataavailable", (event) => {
+					if (event.data && event.data.size > 0) {
+						chunks.push(event.data);
+					}
+				});
+				mediaRecorder.addEventListener("stop", () => {
+					clearTimers();
+					stopTracks();
+					setRecordingUi(false);
+					if (pendingDiscard) {
+						chunks = [];
+						recordedBlob = null;
+						return;
+					}
+					const type = (mediaRecorder && mediaRecorder.mimeType) || mimeType || "audio/webm";
+					recordedBlob = chunks.length ? new Blob(chunks, { type }) : null;
+					if (recordedBlob && recordedBlob.size > 0) {
+						if (sendButton) {
+							sendButton.disabled = false;
+						}
+						setHint("Recording ready.");
+						setStatus("Tap Send, or tap the microphone to record again.");
+					} else {
+						if (sendButton) {
+							sendButton.disabled = true;
+						}
+						setStatus("That recording was empty. Please try again.");
+					}
+				});
+				recordStartedAt = Date.now();
+				setRecordingUi(true);
+				setHint("Recording… tap the microphone again to stop.");
+				setStatus("Recording…");
+				updateTimer();
+				timerInterval = setInterval(updateTimer, 250);
+				maxTimeout = setTimeout(() => {
+					if (mediaRecorder && mediaRecorder.state === "recording") {
+						setStatus("Reached the maximum recording length. Tap Send or record again.");
+						mediaRecorder.stop();
+					}
+				}, MAX_RECORDING_MS);
+				try {
+					mediaRecorder.start();
+				} catch (error) {
+					clearTimers();
+					stopTracks();
+					setRecordingUi(false);
+					setStatus("Couldn't start recording. Please try again.");
+				}
+			}
+
+			function toggleRecording() {
+				if (uploading) {
+					return;
+				}
+				if (recording) {
+					if (mediaRecorder && mediaRecorder.state === "recording") {
+						mediaRecorder.stop();
+					}
+				} else {
+					startRecording();
+				}
+			}
+
+			function openDialog() {
+				resetRecorder();
+				setStatus("");
+				setHint(
+					supported
+						? "Tap the microphone to start recording."
+						: "Voice input isn't supported in this browser. Please type your message instead."
+				);
+				if (recordButton) {
+					recordButton.disabled = !supported;
+				}
+				if (typeof dialog.showModal === "function" && !dialog.open) {
+					dialog.showModal();
+				} else if (!dialog.open) {
+					dialog.setAttribute("open", "");
+				}
+			}
+
+			function closeDialog() {
+				if (typeof dialog.close === "function" && dialog.open) {
+					dialog.close();
+				} else {
+					dialog.removeAttribute("open");
+					cleanupRecorder();
+				}
+			}
+
+			async function pollTranscription(pollUrl) {
+				// Phase 1: keep the modal open until the audio is transcribed (or
+				// transcription fails). The turn itself is handed off afterwards.
+				let consecutiveErrors = 0;
+				while (true) {
+					let payload = null;
+					try {
+						payload = await fetchJobPayload(pollUrl);
+						consecutiveErrors = 0;
+					} catch (error) {
+						consecutiveErrors += 1;
+						if (consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+							throw new Error("Lost connection while transcribing. Please reload the page and try again.");
+						}
+						await delay(POLL_RETRY_INTERVAL_MS);
+						continue;
+					}
+					const transcribed = !payload.awaiting_transcription;
+					const hasMessages = Array.isArray(payload.rendered_messages) && payload.rendered_messages.length > 0;
+					if (payload.status === "failed" && !hasMessages) {
+						throw new Error(payload.error || "Couldn't transcribe your recording. Please try again.");
+					}
+					if (transcribed || hasMessages || payload.status === "finished") {
+						return;
+					}
+					await delay(POLL_INTERVAL_MS);
+				}
+			}
+
+			async function sendRecording() {
+				if (uploading || !recordedBlob || recordedBlob.size === 0) {
+					return;
+				}
+				uploading = true;
+				if (sendButton) {
+					sendButton.disabled = true;
+				}
+				if (cancelButton) {
+					cancelButton.disabled = true;
+				}
+				if (recordButton) {
+					recordButton.disabled = true;
+				}
+				setHint("Transcribing your message…");
+				setStatus("Transcribing…");
+				const submitButton = document.querySelector("md-filled-button[type='submit']");
+				const form = new FormData();
+				form.append("audio", recordedBlob, `recording.${extensionFor(recordedBlob.type)}`);
+				let pollUrl = null;
+				// Phase 1: upload and transcribe, with errors shown in the modal so
+				// the user can re-record.
+				try {
+					const response = await fetch(`${location.pathname}/voice`, {
+						method: "POST",
+						headers: {
+							"Accept": "application/json",
+							"X-CSRF-Token": csrfToken,
+							"X-Requested-With": "XMLHttpRequest"
+						},
+						body: form
+					});
+					let payload = null;
+					try {
+						payload = await response.json();
+					} catch (error) {
+						payload = null;
+					}
+					if (!response.ok || !payload) {
+						const message = (payload && payload.error)
+							|| (response.status === 413
+								? "That recording is too long. Please record a shorter message."
+								: "Couldn't send your recording. Please reload the page and try again.");
+						throw new Error(message);
+					}
+					if (payload.error) {
+						throw new Error(payload.error);
+					}
+					pollUrl = payload.poll_url;
+					await pollTranscription(pollUrl);
+				} catch (error) {
+					uploading = false;
+					if (recordButton) {
+						recordButton.disabled = false;
+					}
+					if (cancelButton) {
+						cancelButton.disabled = false;
+					}
+					if (sendButton) {
+						sendButton.disabled = !(recordedBlob && recordedBlob.size > 0);
+					}
+					setStatus(error.message || "Couldn't send your recording. Please try again.");
+					setHint("Tap Send to try again, or record a new message.");
+					return;
+				}
+				// Phase 2: transcription succeeded. Close the modal and hand the
+				// turn off to the page's normal job poller; turn errors surface on
+				// the page (the modal is gone), matching the typed-message flow.
+				uploading = false;
+				closeDialog();
+				setComposerBusy(submitButton, true, "Sending");
+				setJobProgress("Working on your response...", true);
+				try {
+					await pollJob(pollUrl, submitButton);
+				} catch (error) {
+					const list = document.querySelector(".message-list");
+					if (list) {
+						const alert = document.createElement("div");
+						alert.className = "error-alert";
+						alert.textContent = error.message;
+						list.prepend(alert);
+					}
+				}
+			}
+
+			speakButton.addEventListener("click", openDialog);
+			recordButton?.addEventListener("click", toggleRecording);
+			sendButton?.addEventListener("click", sendRecording);
+			cancelButton?.addEventListener("click", closeDialog);
+			// Escape behaves like Cancel, but not while a recording is uploading.
+			dialog.addEventListener("cancel", (event) => {
+				if (uploading) {
+					event.preventDefault();
+				}
+			});
+			dialog.addEventListener("close", cleanupRecorder);
+		})();
 	</script>
 </body>
 </html>

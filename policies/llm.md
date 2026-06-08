@@ -16,6 +16,17 @@ first.
 All embedding calls must go through `backend.rag.embeddings.embed_texts`. Do not
 call `client.embeddings.create` directly elsewhere.
 
+All speech-to-text transcription calls must go through
+`backend.transcription.transcribe_audio`. Transcription uses the OpenAI audio
+transcriptions endpoint (`/v1/audio/transcriptions`) with the pinned
+`TRANSCRIPTION_MODEL` (`gpt-4o-transcribe`). It is **not** a generative
+completion call, so it does not go through `generate_structured_llm_response`
+and is not subject to the structured-output / Responses settings below. CARIS
+uses a single non-streaming transcription request (`policies/concurrency.md`
+Rule 5 forbids keep-alive transports for product flows). Do not call
+`client.audio...` directly elsewhere. See `design_docs/stt.md` for the
+product/UX design.
+
 ## Model Tiers
 
 | Tier | Model | Reasoning effort | Used for |
@@ -154,5 +165,9 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/models/gpt-5.4>
 - GPT-5.4 mini model reference:
   <https://developers.openai.com/api/docs/models/gpt-5.4-mini>
+- gpt-4o-transcribe model reference:
+  <https://developers.openai.com/api/docs/models/gpt-4o-transcribe>
+- Speech-to-text guide (transcription endpoint, formats, size cap):
+  <https://developers.openai.com/api/docs/guides/speech-to-text>
 - OpenAI Python SDK timeout and retry configuration:
   <https://github.com/openai/openai-python#timeouts>

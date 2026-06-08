@@ -6,11 +6,18 @@ import logging
 import shutil
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 import pytest
 import backend.memory as memory_module
 import backend.simple_chat as simple_chat_module
+import backend.transcription as transcription_module
+from backend.transcription import (
+	EmptyAudioError,
+	EmptyTranscriptError,
+	transcribe_audio,
+)
 from psycopg import sql
 from backend.entrypoint import create_app
 from backend.auth import create_user
@@ -3305,3 +3312,217 @@ def test_visible_chat_payload_numbers_unique_citations(monkeypatch) -> None:
 
 	assert payload["citations"][first_chunk_id]["number"] == 1
 	assert payload["citations"][second_chunk_id]["number"] == 2
+
+
+# ---- Speech-to-text (STT) ----
+
+
+def _fake_transcription_client(text: str) -> SimpleNamespace:
+	captured: dict = {}
+
+	class _FakeTranscriptions:
+		def create(self, *, model, file, **kwargs):
+			captured["model"] = model
+			captured["file"] = file
+			captured["kwargs"] = kwargs
+			return SimpleNamespace(text=text)
+
+	client = SimpleNamespace(audio=SimpleNamespace(transcriptions=_FakeTranscriptions()))
+	client.captured = captured  # type: ignore[attr-defined]
+	return client
+
+
+def test_transcribe_audio_strips_text_and_uses_pinned_model(monkeypatch) -> None:
+	client = _fake_transcription_client("  Recovery takes about six weeks.  ")
+	monkeypatch.setattr(transcription_module, "get_openai_client", lambda: client)
+
+	text = transcribe_audio(b"audio-bytes", filename="r.webm", mime_type="audio/webm")
+
+	assert text == "Recovery takes about six weeks."
+	assert client.captured["model"] == "gpt-4o-transcribe"
+	assert transcription_module.TRANSCRIPTION_MODEL == "gpt-4o-transcribe"
+	# Audio is forwarded as a (filename, bytes, content_type) tuple.
+	assert client.captured["file"] == ("r.webm", b"audio-bytes", "audio/webm")
+
+
+def test_transcribe_audio_rejects_empty_audio() -> None:
+	with pytest.raises(EmptyAudioError):
+		transcribe_audio(b"")
+
+
+def test_transcribe_audio_rejects_blank_transcript(monkeypatch) -> None:
+	client = _fake_transcription_client("   ")
+	monkeypatch.setattr(transcription_module, "get_openai_client", lambda: client)
+
+	with pytest.raises(EmptyTranscriptError):
+		transcribe_audio(b"abc", filename="a.webm", mime_type="audio/webm")
+
+
+def test_handle_user_message_via_stt_adds_caveat_to_model_only(monkeypatch) -> None:
+	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json("Got it.")
+	)
+
+	service.handle_user_message("stt-chat", "How long is recovery?", via_stt=True)
+
+	chat = service.get_chat("stt-chat")
+	model_user = [m for m in chat.messages if m.get("role") == "user"][-1]["content"]
+	visible_user = [m for m in chat.visible_messages if m.get("role") == "user"][-1]["content"]
+	# The model sees the spoken-message caveat; the user transcript stays clean.
+	assert model_user.startswith(simple_chat_module.STT_USER_MESSAGE_CAVEAT)
+	assert "How long is recovery?" in model_user
+	assert visible_user == "How long is recovery?"
+	assert simple_chat_module.STT_USER_MESSAGE_CAVEAT not in visible_user
+
+
+def test_handle_user_message_without_stt_has_no_caveat(monkeypatch) -> None:
+	monkeypatch.setattr(simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None)
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json("Got it.")
+	)
+
+	service.handle_user_message("plain-chat", "How long is recovery?")
+
+	chat = service.get_chat("plain-chat")
+	model_user = [m for m in chat.messages if m.get("role") == "user"][-1]["content"]
+	assert model_user == "How long is recovery?"
+	assert simple_chat_module.STT_USER_MESSAGE_CAVEAT not in model_user
+
+
+def test_service_transcribe_logs_hash_not_plaintext(monkeypatch) -> None:
+	logged: list[tuple[str, dict]] = []
+	monkeypatch.setattr(
+		simple_chat_module,
+		"try_write_rag_log",
+		lambda level, event, details, source=None: logged.append((event, details)),
+	)
+	service = SimpleChatService(
+		transcriber=lambda audio, *, filename="audio", mime_type=None: "Recovery takes time."
+	)
+
+	text = service.transcribe(
+		b"abc", filename="r.webm", mime_type="audio/webm", user_id=None, chat_id="c1"
+	)
+
+	assert text == "Recovery takes time."
+	details = next(d for event, d in logged if event == "simple_chat.stt.transcribed")
+	assert details["transcript_sha3_256"] == simple_chat_module.hash_text("Recovery takes time.")
+	assert details["model"] == "gpt-4o-transcribe"
+	# The plaintext transcript must never be written to the operational log.
+	assert "Recovery takes time." not in json.dumps(details)
+
+
+def test_service_transcribe_logs_failure_and_reraises(monkeypatch) -> None:
+	logged: list[str] = []
+	monkeypatch.setattr(
+		simple_chat_module,
+		"try_write_rag_log",
+		lambda level, event, details, source=None: logged.append(event),
+	)
+
+	def boom(audio, *, filename="audio", mime_type=None):
+		raise EmptyTranscriptError("no speech")
+
+	service = SimpleChatService(transcriber=boom)
+
+	with pytest.raises(EmptyTranscriptError):
+		service.transcribe(b"abc", filename="r.webm", mime_type="audio/webm")
+
+	assert "simple_chat.stt.failed" in logged
+
+
+def test_enqueue_voice_rejects_empty_audio() -> None:
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json("ok")
+	)
+	queue = simple_chat_module.SimpleChatJobQueue(
+		service,
+		worker_count=1,
+		max_queued_jobs=10,
+		terminal_job_retention_seconds=60.0,
+	)
+
+	with pytest.raises(SimpleChatInputError):
+		queue.enqueue_voice(
+			"voice-chat", b"", mime_type="audio/webm", filename="r.webm", user_id=None
+		)
+
+
+def test_simple_chat_voice_route_transcribes_and_runs_turn() -> None:
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json("Hello from CARIS."),
+		transcriber=lambda audio, *, filename="audio", mime_type=None: "How long is recovery?",
+	)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.post(
+			"/simple_chat/voice-chat/voice",
+			data={"audio": (BytesIO(b"fake-audio-bytes"), "recording.webm", "audio/webm")},
+			content_type="multipart/form-data",
+		)
+		assert response.status_code == 202
+		poll_url = response.get_json()["poll_url"]
+		job_response = _wait_for_job(client, poll_url)
+
+	payload = job_response.get_json()
+	assert payload["status"] == "finished"
+	assert payload["via_stt"] is True
+	assert payload["messages"] == [
+		{"role": "user", "content": "How long is recovery?"},
+		{"role": "assistant", "content": "Hello from CARIS."},
+	]
+	# The persisted model history carries the spoken-message caveat.
+	chat = service.get_chat("voice-chat")
+	model_user = [m for m in chat.messages if m.get("role") == "user"][-1]["content"]
+	assert model_user.startswith(simple_chat_module.STT_USER_MESSAGE_CAVEAT)
+	assert "How long is recovery?" in model_user
+
+
+def test_simple_chat_voice_route_requires_audio() -> None:
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json("Hello."),
+		transcriber=lambda audio, *, filename="audio", mime_type=None: "hi",
+	)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.post(
+			"/simple_chat/voice-chat/voice",
+			data={},
+			content_type="multipart/form-data",
+		)
+
+	assert response.status_code == 400
+	body = response.get_json()
+	assert body["error"]
+	assert body["job_id"] is None
+
+
+def test_simple_chat_voice_empty_transcript_fails_without_message() -> None:
+	def empty_transcriber(audio, *, filename="audio", mime_type=None):
+		raise EmptyTranscriptError("no speech")
+
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json("Should not run."),
+		transcriber=empty_transcriber,
+	)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.post(
+			"/simple_chat/empty-voice-chat/voice",
+			data={"audio": (BytesIO(b"fake-audio-bytes"), "recording.webm", "audio/webm")},
+			content_type="multipart/form-data",
+		)
+		assert response.status_code == 202
+		poll_url = response.get_json()["poll_url"]
+		job_response = _wait_for_job(client, poll_url)
+
+	payload = job_response.get_json()
+	# Transcription failed: the turn never ran and no message was produced.
+	assert payload["status"] == "failed"
+	assert payload["error"]
+	assert payload["messages"] == []
+	assert payload["rendered_messages"] == []

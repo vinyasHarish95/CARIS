@@ -63,6 +63,9 @@ See `design_docs/rag.md`.
 
 See `design_docs/chat.md`.
 
+Speech-to-text voice input for the chat composer is described in
+`design_docs/stt.md`.
+
 ---
 
 ## Sources

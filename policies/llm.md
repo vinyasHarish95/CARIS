@@ -27,6 +27,15 @@ Rule 5 forbids keep-alive transports for product flows). Do not call
 `client.audio...` directly elsewhere. See `design_docs/stt.md` for the
 product/UX design.
 
+All text-to-speech synthesis calls must go through
+`backend.tts.synthesize_speech`. Synthesis uses the OpenAI speech endpoint
+(`/v1/audio/speech`) with the pinned `TTS_MODEL` (`gpt-4o-mini-tts`). It is also
+**not** a generative completion call, so it does not go through
+`generate_structured_llm_response`. CARIS requests the complete audio file
+(non-streaming) and serves it through a background job, not a held-open response
+(`policies/concurrency.md` Rule 5). Do not call `client.audio.speech...`
+directly elsewhere. See `design_docs/tts.md` for the product/UX design.
+
 ## Model Tiers
 
 | Tier | Model | Reasoning effort | Used for |

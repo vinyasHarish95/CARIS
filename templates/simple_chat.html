@@ -93,6 +93,14 @@
 				<article class="message message-{{ message.role }}">
 					<div class="message-role">{{ "CARIS" if message.role == "assistant" else message.role }}</div>
 					<div class="message-body" data-message-payload='{{ render_payload(message.content)|tojson }}'></div>
+					{% if message.role == "assistant" %}
+						<div class="message-actions">
+							<button type="button" class="tts-button" data-message-idx="{{ loop.index0 }}" aria-label="Read aloud">
+								<md-icon class="tts-button-icon" aria-hidden="true">volume_up</md-icon>
+								<span class="tts-button-label">Listen</span>
+							</button>
+						</div>
+					{% endif %}
 				</article>
 				{% if recommendation %}
 					<aside class="chat-nudge" role="note">
@@ -383,7 +391,27 @@
 			cleanupReferenceViewer();
 		}
 
-		function renderMessageElement(role, payload) {
+		function renderTtsButton(messageIdx) {
+			const actions = document.createElement("div");
+			actions.className = "message-actions";
+			const button = document.createElement("button");
+			button.type = "button";
+			button.className = "tts-button";
+			button.dataset.messageIdx = String(messageIdx);
+			button.setAttribute("aria-label", "Read aloud");
+			const icon = document.createElement("md-icon");
+			icon.className = "tts-button-icon";
+			icon.setAttribute("aria-hidden", "true");
+			icon.textContent = "volume_up";
+			const label = document.createElement("span");
+			label.className = "tts-button-label";
+			label.textContent = "Listen";
+			button.append(icon, label);
+			actions.appendChild(button);
+			return actions;
+		}
+
+		function renderMessageElement(role, payload, messageIdx) {
 			const article = document.createElement("article");
 			article.className = `message message-${role}`;
 			const roleElement = document.createElement("div");
@@ -394,6 +422,9 @@
 			body.dataset.messagePayload = JSON.stringify(payload);
 			body.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
 			article.append(roleElement, body);
+			if (role === "assistant" && Number.isInteger(messageIdx)) {
+				article.appendChild(renderTtsButton(messageIdx));
+			}
 			return article;
 		}
 
@@ -432,8 +463,8 @@
 			return aside;
 		}
 
-		function appendRenderedMessage(list, message) {
-			list.appendChild(renderMessageElement(message.role, message.payload));
+		function appendRenderedMessage(list, message, messageIdx) {
+			list.appendChild(renderMessageElement(message.role, message.payload, messageIdx));
 			if (message.role !== "assistant") {
 				return;
 			}
@@ -466,9 +497,9 @@
 				list.appendChild(empty);
 				return;
 			}
-			for (const message of renderedMessages) {
-				appendRenderedMessage(list, message);
-			}
+			renderedMessages.forEach((message, index) => {
+				appendRenderedMessage(list, message, index);
+			});
 		}
 
 		function syncRenderedMessages(renderedMessages) {
@@ -1122,6 +1153,163 @@
 				}
 			});
 			dialog.addEventListener("close", cleanupRecorder);
+		})();
+
+		// ---- Text-to-speech playback ----
+		(() => {
+			const list = document.querySelector(".message-list");
+			if (!list) {
+				return;
+			}
+
+			const TTS_POLL_INTERVAL_MS = 150;
+			const TTS_MAX_POLL_ERRORS = 5;
+			const audioCache = new Map(); // message_idx -> object URL (session reuse)
+			let activeAudio = null;
+			let activeButton = null;
+
+			function setButtonState(button, state) {
+				if (!button) {
+					return;
+				}
+				const icon = button.querySelector(".tts-button-icon");
+				const label = button.querySelector(".tts-button-label");
+				button.classList.toggle("is-loading", state === "loading");
+				button.classList.toggle("is-playing", state === "playing");
+				button.disabled = state === "loading";
+				if (state === "loading") {
+					if (icon) icon.textContent = "progress_activity";
+					if (label) label.textContent = "Loading…";
+					button.setAttribute("aria-label", "Loading audio");
+				} else if (state === "playing") {
+					if (icon) icon.textContent = "stop";
+					if (label) label.textContent = "Stop";
+					button.setAttribute("aria-label", "Stop");
+				} else {
+					if (icon) icon.textContent = "volume_up";
+					if (label) label.textContent = "Listen";
+					button.setAttribute("aria-label", "Read aloud");
+				}
+			}
+
+			function stopActive() {
+				if (activeAudio) {
+					activeAudio.pause();
+					activeAudio = null;
+				}
+				if (activeButton) {
+					setButtonState(activeButton, "idle");
+					activeButton = null;
+				}
+			}
+
+			function playUrl(url, button) {
+				stopActive();
+				const audio = new Audio(url);
+				activeAudio = audio;
+				activeButton = button;
+				setButtonState(button, "playing");
+				const reset = () => {
+					if (activeAudio === audio) {
+						activeAudio = null;
+						activeButton = null;
+					}
+					setButtonState(button, "idle");
+				};
+				audio.addEventListener("ended", reset);
+				audio.addEventListener("error", reset);
+				const playPromise = audio.play();
+				if (playPromise && typeof playPromise.catch === "function") {
+					playPromise.catch(reset);
+				}
+			}
+
+			async function pollUntilReady(pollUrl) {
+				let consecutiveErrors = 0;
+				while (true) {
+					await delay(TTS_POLL_INTERVAL_MS);
+					let payload = null;
+					try {
+						const response = await fetch(pollUrl, { headers: { "Accept": "application/json" } });
+						payload = await response.json();
+						consecutiveErrors = 0;
+					} catch (error) {
+						consecutiveErrors += 1;
+						if (consecutiveErrors >= TTS_MAX_POLL_ERRORS) {
+							throw new Error("Lost connection while preparing audio. Please try again.");
+						}
+						continue;
+					}
+					if (payload.status === "finished") {
+						return payload;
+					}
+					if (payload.status === "failed") {
+						throw new Error(payload.error || "Couldn't read that aloud. Please try again.");
+					}
+				}
+			}
+
+			async function synthesizeAndPlay(messageIdx, button) {
+				setButtonState(button, "loading");
+				try {
+					const response = await fetch(`${location.pathname}/tts`, {
+						method: "POST",
+						headers: {
+							"Accept": "application/json",
+							"Content-Type": "application/json",
+							"X-CSRF-Token": csrfToken
+						},
+						body: JSON.stringify({ message_idx: messageIdx })
+					});
+					let payload = null;
+					try {
+						payload = await response.json();
+					} catch (error) {
+						payload = null;
+					}
+					if (!response.ok || !payload) {
+						throw new Error((payload && payload.error) || "Couldn't read that aloud. Please try again.");
+					}
+					const ready = payload.status === "finished" ? payload : await pollUntilReady(payload.poll_url);
+					const audioResponse = await fetch(ready.audio_url || payload.audio_url, {
+						headers: { "Accept": "audio/mpeg" }
+					});
+					if (!audioResponse.ok) {
+						throw new Error("Couldn't load the audio. Please try again.");
+					}
+					const objectUrl = URL.createObjectURL(await audioResponse.blob());
+					audioCache.set(messageIdx, objectUrl);
+					playUrl(objectUrl, button);
+				} catch (error) {
+					setButtonState(button, "idle");
+					const label = button.querySelector(".tts-button-label");
+					if (label) {
+						label.textContent = "Try again";
+					}
+				}
+			}
+
+			list.addEventListener("click", (event) => {
+				const target = event.target instanceof Element ? event.target : null;
+				const button = target?.closest?.(".tts-button");
+				if (!button || !list.contains(button)) {
+					return;
+				}
+				const messageIdx = Number(button.dataset.messageIdx);
+				if (!Number.isInteger(messageIdx)) {
+					return;
+				}
+				if (activeButton === button && activeAudio) {
+					stopActive();
+					return;
+				}
+				const cached = audioCache.get(messageIdx);
+				if (cached) {
+					playUrl(cached, button);
+					return;
+				}
+				synthesizeAndPlay(messageIdx, button);
+			});
 		})();
 	</script>
 </body>

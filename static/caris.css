@@ -1198,6 +1198,69 @@ md-checkbox {
 	flex: 1 1 0;
 }
 
+.message-actions {
+	display: flex;
+	justify-content: flex-start;
+	margin-top: 10px;
+}
+
+.tts-button {
+	align-items: center;
+	background: transparent;
+	border: 1px solid var(--caris-border);
+	border-radius: var(--md-sys-shape-corner-full);
+	color: var(--caris-primary);
+	cursor: pointer;
+	display: inline-flex;
+	font: inherit;
+	font-size: 0.85rem;
+	font-weight: 600;
+	gap: 6px;
+	padding: 6px 14px;
+}
+
+.tts-button:hover {
+	background: var(--caris-surface-container);
+}
+
+.tts-button:focus-visible {
+	outline: 2px solid var(--caris-primary);
+	outline-offset: 2px;
+}
+
+.tts-button:disabled {
+	cursor: default;
+	opacity: 0.7;
+}
+
+.tts-button .tts-button-icon {
+	font-size: 18px;
+	height: 18px;
+	width: 18px;
+}
+
+.tts-button.is-playing {
+	background: var(--caris-primary-container);
+	border-color: var(--caris-primary-container);
+	color: var(--caris-on-primary-container);
+}
+
+.tts-button.is-loading .tts-button-icon {
+	animation: tts-spin 1s linear infinite;
+}
+
+@keyframes tts-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.tts-button.is-loading .tts-button-icon {
+		animation: none;
+	}
+}
+
 .metrics {
 	display: grid;
 	gap: 10px;

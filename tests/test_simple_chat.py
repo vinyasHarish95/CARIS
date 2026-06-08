@@ -18,6 +18,8 @@ from backend.transcription import (
 	EmptyTranscriptError,
 	transcribe_audio,
 )
+import backend.tts as tts_module
+from backend.tts import EmptyTTSTextError, synthesize_speech
 from psycopg import sql
 from backend.entrypoint import create_app
 from backend.auth import create_user
@@ -3526,3 +3528,202 @@ def test_simple_chat_voice_empty_transcript_fails_without_message() -> None:
 	assert payload["error"]
 	assert payload["messages"] == []
 	assert payload["rendered_messages"] == []
+
+
+# ---- Text-to-speech (TTS) ----
+
+
+def _fake_speech_client(audio: bytes) -> SimpleNamespace:
+	captured: dict = {}
+
+	class _FakeSpeech:
+		def create(self, *, model, voice, input, response_format):
+			captured["model"] = model
+			captured["voice"] = voice
+			captured["input"] = input
+			captured["response_format"] = response_format
+			return SimpleNamespace(content=audio)
+
+	client = SimpleNamespace(audio=SimpleNamespace(speech=_FakeSpeech()))
+	client.captured = captured  # type: ignore[attr-defined]
+	return client
+
+
+def test_synthesize_speech_returns_audio_and_uses_pinned_model(monkeypatch) -> None:
+	client = _fake_speech_client(b"FAKE-MP3")
+	monkeypatch.setattr(tts_module, "get_openai_client", lambda: client)
+
+	audio = synthesize_speech("Walk daily.", voice="alloy")
+
+	assert audio == b"FAKE-MP3"
+	assert client.captured["model"] == "gpt-4o-mini-tts-2025-12-15"
+	assert client.captured["voice"] == "alloy"
+	assert client.captured["input"] == "Walk daily."
+	assert client.captured["response_format"] == "mp3"
+
+
+def test_synthesize_speech_rejects_empty_text() -> None:
+	with pytest.raises(EmptyTTSTextError):
+		synthesize_speech("   ")
+
+
+def test_spoken_text_for_tts_strips_markup_and_markers() -> None:
+	content = (
+		"## Recovery\n\nWalk **daily** and ice the knee $cite{c1}. "
+		"See:\n$image{img1}\n- Rest\n- [Call your team](tel:123) $cite{c2}"
+	)
+	spoken = simple_chat_module._spoken_text_for_tts(content)  # noqa: SLF001
+	assert "$cite" not in spoken
+	assert "$image" not in spoken
+	assert "**" not in spoken
+	assert "tel:123" not in spoken
+	assert "Call your team" in spoken
+	# Citation removed before punctuation must not leave a space before the period.
+	assert "knee ." not in spoken
+	assert "ice the knee." in spoken
+
+
+def test_cap_spoken_text_prefers_sentence_boundary() -> None:
+	assert simple_chat_module._cap_spoken_text("One. Two. Three.", 100) == "One. Two. Three."  # noqa: SLF001
+	assert simple_chat_module._cap_spoken_text("One. Two. Three.", 9) == "One. Two."  # noqa: SLF001
+
+
+def test_service_synthesize_logs_metadata_not_audio(monkeypatch) -> None:
+	logged: list[tuple[str, dict]] = []
+	monkeypatch.setattr(
+		simple_chat_module,
+		"try_write_rag_log",
+		lambda level, event, details, source=None: logged.append((event, details)),
+	)
+	service = SimpleChatService(
+		synthesizer=lambda text, *, voice=None: b"AUDIO-BYTES"
+	)
+
+	audio = service.synthesize(
+		"Recovery takes time.", voice="alloy", user_id=None, chat_id="c1"
+	)
+
+	assert audio == b"AUDIO-BYTES"
+	details = next(d for event, d in logged if event == "simple_chat.tts.synthesized")
+	assert details["model"] == "gpt-4o-mini-tts-2025-12-15"
+	assert details["voice"] == "alloy"
+	assert details["audio_bytes"] == len(b"AUDIO-BYTES")
+	assert details["text_sha3_256"] == simple_chat_module.hash_text("Recovery takes time.")
+
+
+def test_service_synthesize_logs_failure_and_reraises(monkeypatch) -> None:
+	logged: list[str] = []
+	monkeypatch.setattr(
+		simple_chat_module,
+		"try_write_rag_log",
+		lambda level, event, details, source=None: logged.append(event),
+	)
+
+	def boom(text, *, voice=None):
+		raise RuntimeError("tts down")
+
+	service = SimpleChatService(synthesizer=boom)
+
+	with pytest.raises(RuntimeError):
+		service.synthesize("hello", voice="alloy")
+
+	assert "simple_chat.tts.failed" in logged
+
+
+def test_tts_job_queue_runs_and_holds_audio() -> None:
+	service = SimpleChatService(
+		synthesizer=lambda text, *, voice=None: b"MP3:" + text.encode("utf-8")
+	)
+	queue = simple_chat_module.TTSJobQueue(
+		service, max_workers=2, retention_seconds=60.0
+	)
+
+	job = queue.enqueue("tts-chat", None, "Hello there.")
+	finished = _wait_for_queue_status(queue, job.job_id, "finished")
+
+	assert finished.audio == b"MP3:Hello there."
+	assert finished.error is None
+
+
+def test_tts_job_queue_marks_failure_without_audio() -> None:
+	def boom(text, *, voice=None):
+		raise RuntimeError("tts down")
+
+	service = SimpleChatService(synthesizer=boom)
+	queue = simple_chat_module.TTSJobQueue(
+		service, max_workers=2, retention_seconds=60.0
+	)
+
+	job = queue.enqueue("tts-chat", None, "Hello there.")
+	failed = _wait_for_queue_status(queue, job.job_id, "failed")
+
+	assert failed.audio is None
+	assert failed.error
+
+
+def test_tts_job_queue_rejects_empty_text() -> None:
+	service = SimpleChatService(synthesizer=lambda text, *, voice=None: b"x")
+	queue = simple_chat_module.TTSJobQueue(
+		service, max_workers=1, retention_seconds=60.0
+	)
+
+	with pytest.raises(SimpleChatInputError):
+		queue.enqueue("tts-chat", None, "   ")
+
+
+def _seed_assistant_message(client, chat_id: str) -> None:
+	send = client.post(f"/simple_chat/{chat_id}", json={"message": "Hi"})
+	_wait_for_job(client, send.get_json()["poll_url"])
+
+
+def test_simple_chat_tts_route_synthesizes_and_serves_audio() -> None:
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json("Hello from CARIS."),
+		synthesizer=lambda text, *, voice=None: b"FAKE-MP3-BYTES",
+	)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		_seed_assistant_message(client, "tts-chat")
+		response = client.post("/simple_chat/tts-chat/tts", json={"message_idx": 1})
+		assert response.status_code == 202
+		tts_payload = response.get_json()
+		status_response = _wait_for_job(client, tts_payload["poll_url"])
+		audio_response = client.get(tts_payload["audio_url"])
+
+	assert status_response.get_json()["status"] == "finished"
+	assert audio_response.status_code == 200
+	assert audio_response.mimetype == "audio/mpeg"
+	assert audio_response.data == b"FAKE-MP3-BYTES"
+
+
+def test_simple_chat_tts_route_rejects_non_assistant_message() -> None:
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json("Hello from CARIS."),
+		synthesizer=lambda text, *, voice=None: b"FAKE-MP3-BYTES",
+	)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		_seed_assistant_message(client, "tts-chat")
+		# Index 0 is the user message; index 99 is out of range.
+		user_msg = client.post("/simple_chat/tts-chat/tts", json={"message_idx": 0})
+		out_of_range = client.post("/simple_chat/tts-chat/tts", json={"message_idx": 99})
+		missing = client.post("/simple_chat/tts-chat/tts", json={})
+
+	assert user_msg.status_code == 400
+	assert user_msg.get_json()["job_id"] is None
+	assert out_of_range.status_code == 400
+	assert missing.status_code == 400
+
+
+def test_simple_chat_tts_audio_404_for_unknown_job() -> None:
+	service = SimpleChatService(
+		synthesizer=lambda text, *, voice=None: b"FAKE-MP3-BYTES"
+	)
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.get("/simple_chat/tts-chat/tts/jobs/" + ("a" * 64) + "/audio")
+
+	assert response.status_code == 404

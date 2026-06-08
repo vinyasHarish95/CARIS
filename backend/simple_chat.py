@@ -84,6 +84,7 @@ from backend.rag import (
 )
 from backend.rag.pdf_assets import PdfImageAsset, PdfRenderedPage, PdfVisualAsset
 from backend.transcription import EmptyTranscriptError, transcribe_audio
+from backend.tts import synthesize_speech
 from config import (
 	SIMPLE_CHAT_JOB_WORKERS_DEFAULT,
 	SIMPLE_CHAT_JOB_WORKERS_ENV,
@@ -94,6 +95,14 @@ from config import (
 	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_DEFAULT,
 	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_ENV,
 	TRANSCRIPTION_MODEL,
+	TTS_AUDIO_MIME,
+	TTS_JOB_RETENTION_SECONDS_DEFAULT,
+	TTS_JOB_RETENTION_SECONDS_ENV,
+	TTS_JOB_WORKERS_DEFAULT,
+	TTS_JOB_WORKERS_ENV,
+	TTS_MAX_INPUT_CHARS,
+	TTS_MODEL,
+	TTS_VOICE,
 )
 from constants import MAX_RAG_RESULTS
 from version import CARIS_VERSION
@@ -491,6 +500,57 @@ def _model_user_message_content(message: str, *, via_stt: bool) -> str:
 	if via_stt:
 		return f"{STT_USER_MESSAGE_CAVEAT}\n\n{message}"
 	return message
+
+
+_TTS_CITE_IMAGE_MARKER_RE = re.compile(r"\$(?:cite|image)\{[^}]*\}")
+
+
+def _spoken_text_for_tts(content: str) -> str:
+	"""Extract clean spoken prose from a stored assistant message for TTS.
+
+	Removes citation/image markers and Markdown formatting so the synthesizer
+	does not read markup, URLs, or "dollar cite c one" aloud. See
+	design_docs/tts.md.
+	"""
+	text = content if isinstance(content, str) else ""
+	# Drop inline citation/image markers entirely.
+	text = _TTS_CITE_IMAGE_MARKER_RE.sub("", text)
+	# Fenced code blocks and inline code.
+	text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+	text = re.sub(r"`([^`]*)`", r"\1", text)
+	# Images and links: keep alt/link text, drop the URL.
+	text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
+	text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+	# Line-leading heading, blockquote, and list markers.
+	text = re.sub(r"(?m)^[ \t]{0,3}#{1,6}[ \t]*", "", text)
+	text = re.sub(r"(?m)^[ \t]{0,3}>[ \t]?", "", text)
+	text = re.sub(r"(?m)^[ \t]{0,3}(?:[-*+]|\d+\.)[ \t]+", "", text)
+	# Emphasis / strikethrough markers.
+	text = re.sub(r"(\*\*|__|~~|\*|_)", "", text)
+	# Any stray HTML tags (e.g. <br>).
+	text = re.sub(r"<[^>]+>", " ", text)
+	# Tidy whitespace left before punctuation by removed markers (e.g. "knee .").
+	text = re.sub(r"[ \t]+([.,!?;:])", r"\1", text)
+	# Normalize whitespace.
+	text = re.sub(r"[ \t]+", " ", text)
+	text = re.sub(r"\n{3,}", "\n\n", text)
+	return text.strip()
+
+
+def _cap_spoken_text(text: str, max_chars: int) -> str:
+	"""Cap spoken text to max_chars, preferring a sentence boundary near the cap."""
+	if len(text) <= max_chars:
+		return text
+	truncated = text[:max_chars]
+	boundary = max(
+		truncated.rfind(". "),
+		truncated.rfind("! "),
+		truncated.rfind("? "),
+		truncated.rfind("\n"),
+	)
+	if boundary >= int(max_chars * 0.6):
+		return truncated[: boundary + 1].strip()
+	return truncated.strip()
 
 
 MAX_SIMPLE_CHAT_TOOL_ITERATIONS = 64
@@ -3153,6 +3213,7 @@ class SimpleChatService:
 		observation_writer: ObservationWriter | None = None,
 		memory_store: GlobalMemoryStore | None = None,
 		transcriber: Callable[..., str] | None = None,
+		synthesizer: Callable[..., bytes] | None = None,
 	) -> None:
 		self.store = store or SimpleChatStore()
 		self.dispatcher = dispatcher or SimpleChatToolDispatcher()
@@ -3160,8 +3221,60 @@ class SimpleChatService:
 		self.observation_writer = observation_writer
 		self.memory_store = memory_store or GlobalMemoryStore()
 		self.transcriber = transcriber or transcribe_audio
+		self.synthesizer = synthesizer or synthesize_speech
 		self._active_turn_lock = threading.Lock()
 		self._active_turn_tokens: dict[str, str] = {}
+
+	def synthesize(
+		self,
+		text: str,
+		*,
+		voice: str | None = None,
+		user_id: str | None = None,
+		chat_id: str | None = None,
+	) -> bytes:
+		"""Synthesize spoken audio for chat text-to-speech, logging the operation.
+
+		Delegates to the injected synthesizer (the canonical
+		``backend.tts.synthesize_speech`` by default). The voiced text is
+		CARIS-generated response content, so only its length/hash and audio size
+		are logged.
+		"""
+		clean_voice = voice or TTS_VOICE
+		chat_id_hash = _chat_hash(chat_id) if chat_id else None
+		started_at = time.perf_counter()
+		try:
+			audio = self.synthesizer(text, voice=clean_voice)
+		except Exception as exc:
+			_log_simple_chat_event(
+				"WARNING",
+				"simple_chat.tts.failed",
+				{
+					"chat_id_hash": chat_id_hash,
+					"user_id": user_id,
+					"model": TTS_MODEL,
+					"voice": clean_voice,
+					"text_chars": len(text) if isinstance(text, str) else 0,
+					"error_type": type(exc).__name__,
+					"duration_ms": (time.perf_counter() - started_at) * 1000.0,
+				},
+			)
+			raise
+		_log_simple_chat_event(
+			"INFO",
+			"simple_chat.tts.synthesized",
+			{
+				"chat_id_hash": chat_id_hash,
+				"user_id": user_id,
+				"model": TTS_MODEL,
+				"voice": clean_voice,
+				"text_chars": len(text) if isinstance(text, str) else 0,
+				"text_sha3_256": hash_text(text) if isinstance(text, str) else None,
+				"audio_bytes": len(audio) if isinstance(audio, (bytes, bytearray)) else 0,
+				"duration_ms": (time.perf_counter() - started_at) * 1000.0,
+			},
+		)
+		return bytes(audio)
 
 	def transcribe(
 		self,
@@ -4276,8 +4389,147 @@ def _job_reference_aliases(
 	return ReferenceAliaser(job.reference_aliases)
 
 
+@dataclass
+class TTSJob:
+	"""One text-to-speech synthesis job. Audio is transient (see TTSJobQueue)."""
+
+	job_id: str
+	chat_id: str
+	user_id: str | None
+	status: str = "queued"  # queued | running | finished | failed
+	error: str | None = None
+	audio: bytes | None = None
+	mime_type: str = TTS_AUDIO_MIME
+	created_at: float = field(default_factory=time.time)
+	completed_at: float | None = None
+
+
+class TTSJobQueue:
+	"""Parallel background runner for text-to-speech synthesis.
+
+	Unlike SimpleChatJobQueue, TTS jobs are independent: reading a message
+	changes no chat state, so jobs are not serialized per chat and run
+	concurrently on a bounded worker pool. Synthesized audio is held only until
+	the retention window elapses, then evicted; nothing is persisted. See
+	design_docs/tts.md.
+	"""
+
+	_TERMINAL_STATUSES = {"finished", "failed"}
+
+	def __init__(
+		self,
+		service: "SimpleChatService",
+		max_workers: int | None = None,
+		retention_seconds: float | None = None,
+	) -> None:
+		self._service = service
+		if max_workers is None:
+			max_workers = _read_positive_int_env(
+				TTS_JOB_WORKERS_ENV,
+				TTS_JOB_WORKERS_DEFAULT,
+			)
+		if retention_seconds is None:
+			retention_seconds = _read_positive_float_env(
+				TTS_JOB_RETENTION_SECONDS_ENV,
+				TTS_JOB_RETENTION_SECONDS_DEFAULT,
+			)
+		if max_workers <= 0:
+			raise ValueError("max_workers must be positive")
+		if retention_seconds <= 0:
+			raise ValueError("retention_seconds must be positive")
+		self._retention_seconds = retention_seconds
+		self._lock = threading.Lock()
+		self._jobs: dict[str, TTSJob] = {}
+		self._executor = ThreadPoolExecutor(
+			max_workers=max_workers,
+			thread_name_prefix="tts-worker",
+		)
+
+	def enqueue(
+		self,
+		chat_id: str,
+		user_id: str | None,
+		text: str,
+		*,
+		voice: str | None = None,
+	) -> TTSJob:
+		if not isinstance(text, str) or not text.strip():
+			raise SimpleChatInputError("text must be non-empty")
+		_validate_chat_id(chat_id)
+		job = TTSJob(job_id=new_rag_id(), chat_id=chat_id, user_id=user_id)
+		with self._lock:
+			self._evict_expired_locked()
+			self._jobs[job.job_id] = job
+			snapshot = self._copy_locked(job)
+		self._executor.submit(self._run, job.job_id, text, voice)
+		return snapshot
+
+	def snapshot(self, job_id: str) -> TTSJob | None:
+		with self._lock:
+			self._evict_expired_locked()
+			job = self._jobs.get(job_id)
+			return self._copy_locked(job) if job is not None else None
+
+	def _run(self, job_id: str, text: str, voice: str | None) -> None:
+		with self._lock:
+			job = self._jobs.get(job_id)
+			if job is None:
+				return
+			job.status = "running"
+			chat_id = job.chat_id
+			user_id = job.user_id
+		try:
+			audio = self._service.synthesize(
+				text,
+				voice=voice,
+				user_id=user_id,
+				chat_id=chat_id,
+			)
+		except Exception:
+			logger.exception("TTS synthesis job failed: job_id=%s", job_id)
+			with self._lock:
+				job = self._jobs.get(job_id)
+				if job is not None:
+					job.status = "failed"
+					job.error = "Sorry, we couldn't read that aloud. Please try again."
+					job.completed_at = time.time()
+			return
+		with self._lock:
+			job = self._jobs.get(job_id)
+			if job is not None:
+				job.status = "finished"
+				job.audio = audio
+				job.completed_at = time.time()
+
+	def _copy_locked(self, job: TTSJob) -> TTSJob:
+		return TTSJob(
+			job_id=job.job_id,
+			chat_id=job.chat_id,
+			user_id=job.user_id,
+			status=job.status,
+			error=job.error,
+			audio=job.audio,
+			mime_type=job.mime_type,
+			created_at=job.created_at,
+			completed_at=job.completed_at,
+		)
+
+	def _evict_expired_locked(self) -> None:
+		now = time.time()
+		expired = [
+			job_id
+			for job_id, job in self._jobs.items()
+			if job.status in self._TERMINAL_STATUSES
+			and job.completed_at is not None
+			and now - job.completed_at > self._retention_seconds
+		]
+		for job_id in expired:
+			self._jobs.pop(job_id, None)
+
+
 def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 	job_queue = SimpleChatJobQueue(service)
+	tts_queue = TTSJobQueue(service)
 
 	@app.route("/simple_chat/<chat_id>", methods=["GET", "POST"])
 	@login_required
@@ -4417,6 +4669,106 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			),
 			400 if error else 202,
 		)
+
+	@app.post("/simple_chat/<chat_id>/tts")
+	@login_required
+	def simple_chat_tts(chat_id: str):
+		user_id = current_user_id()
+		try:
+			_validate_chat_id(chat_id)
+		except SimpleChatInputError:
+			abort(404)
+
+		message_idx = _request_message_idx()
+		error: str | None = None
+		job: TTSJob | None = None
+		if message_idx is None:
+			error = "Invalid message reference."
+		else:
+			try:
+				messages = service.snapshot_visible_messages(chat_id, user_id=user_id)
+			except SimpleChatError as exc:
+				messages = []
+				error = str(exc)
+			if error is None:
+				if (
+					message_idx < 0
+					or message_idx >= len(messages)
+					or messages[message_idx].get("role") != "assistant"
+				):
+					error = "That message can't be read aloud."
+				else:
+					spoken = _cap_spoken_text(
+						_spoken_text_for_tts(messages[message_idx].get("content", "")),
+						TTS_MAX_INPUT_CHARS,
+					)
+					if not spoken:
+						error = "There is nothing to read aloud in that message."
+					else:
+						try:
+							job = tts_queue.enqueue(chat_id, user_id, spoken)
+						except SimpleChatError as exc:
+							error = str(exc)
+		if error is not None or job is None:
+			return jsonify({"chat_id": chat_id, "error": error, "job_id": None}), 400
+		return (
+			jsonify(
+				{
+					"chat_id": chat_id,
+					"error": None,
+					"job_id": job.job_id,
+					"status": job.status,
+					"poll_url": url_for(
+						"simple_chat_tts_status", chat_id=chat_id, job_id=job.job_id
+					),
+					"audio_url": url_for(
+						"simple_chat_tts_audio", chat_id=chat_id, job_id=job.job_id
+					),
+				}
+			),
+			202,
+		)
+
+	@app.get("/simple_chat/<chat_id>/tts/jobs/<job_id>")
+	@login_required
+	def simple_chat_tts_status(chat_id: str, job_id: str):
+		user_id = current_user_id()
+		job = tts_queue.snapshot(job_id)
+		if job is None or job.chat_id != chat_id or job.user_id != user_id:
+			abort(404)
+		audio_ready = job.status == "finished" and job.audio is not None
+		return (
+			jsonify(
+				{
+					"chat_id": chat_id,
+					"job_id": job.job_id,
+					"status": job.status,
+					"error": job.error,
+					"audio_ready": audio_ready,
+					"audio_url": url_for(
+						"simple_chat_tts_audio", chat_id=chat_id, job_id=job.job_id
+					)
+					if audio_ready
+					else None,
+				}
+			),
+			200 if job.status in {"finished", "failed"} else 202,
+		)
+
+	@app.get("/simple_chat/<chat_id>/tts/jobs/<job_id>/audio")
+	@login_required
+	def simple_chat_tts_audio(chat_id: str, job_id: str):
+		user_id = current_user_id()
+		job = tts_queue.snapshot(job_id)
+		if (
+			job is None
+			or job.chat_id != chat_id
+			or job.user_id != user_id
+			or job.status != "finished"
+			or not job.audio
+		):
+			abort(404)
+		return Response(job.audio, mimetype=job.mime_type)
 
 	@app.get("/simple_chat/<chat_id>/jobs/<job_id>")
 	@login_required
@@ -5625,6 +5977,21 @@ def _request_message() -> str:
 	else:
 		message = request.form.get("message", "")
 	return message if isinstance(message, str) else ""
+
+
+def _request_message_idx() -> int | None:
+	"""Read the addressed visible-message index from a TTS request."""
+	if request.is_json:
+		data = request.get_json(silent=True) or {}
+		value = data.get("message_idx")
+	else:
+		value = request.form.get("message_idx")
+	if isinstance(value, bool):
+		return None
+	try:
+		return int(value)
+	except (TypeError, ValueError):
+		return None
 
 
 def _request_audio_file() -> tuple[bytes, str | None, str | None]:

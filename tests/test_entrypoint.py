@@ -64,6 +64,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_turn_notes="test_entrypoint_chat_turn_notes",
 	chat_turn_evaluations="test_entrypoint_chat_turn_evaluations",
 	chat_turn_escalations="test_entrypoint_chat_turn_escalations",
+	admin_dashboard_preferences="test_entrypoint_admin_dashboard_preferences",
 )
 
 
@@ -186,6 +187,14 @@ def test_create_app_renders_browser_home_when_auth_disabled() -> None:
 		with app.test_client() as client:
 			response = client.get("/")
 			home_response = client.get("/home")
+			admin_preferences_response = client.post(
+				"/admin/preferences",
+				data={
+					"dashboard_view": "medical",
+					"time_window_key": "all",
+					"escalation_priority_threshold": "40",
+				},
+			)
 			dismiss_response = client.post("/home/intro-dismiss")
 			dismissed_home_response = client.get("/home")
 
@@ -211,6 +220,8 @@ def test_create_app_renders_browser_home_when_auth_disabled() -> None:
 		assert b"Log out of CARIS?" in home_response.data
 		assert b"data-caris-logout-confirm" in home_response.data
 		assert b"sweetalert" not in home_response.data.lower()
+		assert admin_preferences_response.status_code == 400
+		assert b"Authenticated admin required" in admin_preferences_response.data
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

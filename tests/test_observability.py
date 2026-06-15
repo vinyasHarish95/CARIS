@@ -6,9 +6,13 @@ from psycopg import sql
 
 import backend.simple_chat as simple_chat_module
 from backend.admin_dashboard import (
+	ALL_ESCALATION_TYPES,
+	EffectiveEscalationFilters,
 	load_admin_dashboard,
 	load_admin_turn_detail,
+	load_escalation_queue,
 	resolve_admin_time_window,
+	update_escalation_group_review,
 )
 from backend.auth import create_user
 from backend.llm import LLMStructuredResponse, LLMUsage
@@ -56,6 +60,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_turn_notes="test_obs_chat_turn_notes",
 	chat_turn_evaluations="test_obs_chat_turn_evaluations",
 	chat_turn_escalations="test_obs_chat_turn_escalations",
+	admin_dashboard_preferences="test_obs_admin_dashboard_preferences",
 )
 
 DOC_ID = "b" * 64
@@ -283,7 +288,7 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 						"escalations": [
 							{
 								"type": "medical",
-								"confidence": 80,
+								"priority": 80,
 								"reason": "Incision redness may need clinical review.",
 							}
 						],
@@ -415,10 +420,11 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert dashboard.charts.model_usage["labels"] == [
 			"gpt-5.4-2026-03-05 (low)"
 		]
-		assert dashboard.escalations[0].escalation_type == "medical"
-		assert dashboard.escalations[0].reason_text == (
+		assert dashboard.escalation_queue.new_groups[0].escalation_type == "medical"
+		assert dashboard.escalation_queue.new_groups[0].reason_text == (
 			"Incision redness may need clinical review."
 		)
+		assert dashboard.escalation_queue.new_row_count == 1
 		assert dashboard.top_documents[0].document_name == "Patient Guide"
 		assert dashboard.user_summaries[0].username == "patient"
 		assert {row.tool_type: row.call_count for row in dashboard.tool_usage} == {
@@ -512,12 +518,12 @@ def test_admin_activity_counts_turn_once_with_multiple_escalations() -> None:
 			"escalations": [
 				{
 					"type": "medical",
-					"confidence": 82,
+					"priority": 82,
 					"reason": "The described symptoms may need clinical review.",
 				},
 				{
 					"type": "other",
-					"confidence": 65,
+					"priority": 65,
 					"reason": "The message may require non-clinical follow-up.",
 				},
 			],
@@ -551,6 +557,129 @@ def test_admin_activity_counts_turn_once_with_multiple_escalations() -> None:
 		assert dashboard.charts.activity["escalations"] == [2]
 		assert dashboard.charts.quality["estimated_cost_usd"] == [2.5]
 		assert dashboard.charts.quality["total_tokens"] == [15]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def _write_medical_escalation_turn(chat_id: str, turn_idx: int, priority: int) -> str:
+	builder = TurnObservationBuilder(
+		user_id=None,
+		chat_id=chat_id,
+		turn_idx=turn_idx,
+		user_message=f"Concern at turn {turn_idx}.",
+	)
+	response_tool_request = {
+		"type": "response_to_user",
+		"content": "Please contact your care team.",
+		"key_claims": [],
+		"assumptions": [],
+		"open_questions": [],
+		"source_agreement": {"applicable": False, "score": None, "reason": "n/a"},
+		"confidence": {"score": 70, "reason": "ok", "uncertainty_reasons": []},
+		"escalations": [
+			{"type": "medical", "priority": priority, "reason": f"reason-{turn_idx}"}
+		],
+		"global_memory_updates": {},
+	}
+	observation = builder.finish(
+		response_tool_request=response_tool_request,
+		response_text=response_tool_request["content"],
+		tool_iterations=0,
+		duration_ms=100.0,
+		llm_usage_records=[],
+	)
+	write_chat_turn_observation(
+		observation,
+		tables=TEST_OBSERVABILITY_TABLES,
+		rag_tables=TEST_TABLES,
+	)
+	return observation.turn_id
+
+
+def test_escalation_queue_watermark_aggregation_and_grouped_ack() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		# One chat, one type, three turns with priorities 40/90/70. The watermark
+		# is the max (90) and the representative is the max-priority turn (turn 1).
+		turn_ids = {
+			0: _write_medical_escalation_turn("agg-chat", 0, 40),
+			1: _write_medical_escalation_turn("agg-chat", 1, 90),
+			2: _write_medical_escalation_turn("agg-chat", 2, 70),
+		}
+		all_window = resolve_admin_time_window("all")
+		all_filters = EffectiveEscalationFilters(
+			escalation_types=ALL_ESCALATION_TYPES,
+			priority_threshold=0,
+			time_window=all_window,
+		)
+
+		queue = load_escalation_queue(all_filters, TEST_OBSERVABILITY_TABLES)
+		assert len(queue.new_groups) == 1
+		group = queue.new_groups[0]
+		assert group.escalation_type == "medical"
+		assert group.priority == 90  # watermark = max priority over new rows
+		assert group.contributing_count == 3
+		assert group.representative_turn_id == turn_ids[1]
+		assert group.reason_text == "reason-1"  # representative reason, not latest
+		assert queue.new_row_count == 3
+
+		# A technical lens (security only) sees no medical group — type scoping.
+		security_filters = EffectiveEscalationFilters(
+			escalation_types=("security",),
+			priority_threshold=0,
+			time_window=all_window,
+		)
+		assert load_escalation_queue(
+			security_filters, TEST_OBSERVABILITY_TABLES
+		).new_groups == ()
+
+		# A threshold of 80 collapses the group to only the priority-90 turn.
+		high_filters = EffectiveEscalationFilters(
+			escalation_types=ALL_ESCALATION_TYPES,
+			priority_threshold=80,
+			time_window=all_window,
+		)
+		high_queue = load_escalation_queue(high_filters, TEST_OBSERVABILITY_TABLES)
+		assert high_queue.new_row_count == 1
+		assert high_queue.new_groups[0].contributing_count == 1
+		assert high_queue.new_groups[0].priority == 90
+		high_dashboard = load_admin_dashboard(
+			TEST_OBSERVABILITY_TABLES,
+			escalation_filters=high_filters,
+		)
+		assert high_dashboard.charts.activity["escalations"] == [1]
+		security_dashboard = load_admin_dashboard(
+			TEST_OBSERVABILITY_TABLES,
+			escalation_filters=security_filters,
+		)
+		assert security_dashboard.charts.activity["escalations"] == [0]
+
+		# Grouped ack at threshold 80 marks ONLY the rows the admin can see (the
+		# priority-90 turn). Sub-threshold rows stay new for a wider lens.
+		updated = update_escalation_group_review(
+			high_queue.new_groups[0].representative_escalation_id,
+			"read",
+			None,
+			high_filters,
+			TEST_OBSERVABILITY_TABLES,
+		)
+		assert updated == 1
+
+		# A threshold-0 lens still sees the group, now with the priority-90 turn
+		# acked: watermark drops to 70 and the count to 2.
+		after = load_escalation_queue(all_filters, TEST_OBSERVABILITY_TABLES)
+		assert len(after.new_groups) == 1
+		assert after.new_groups[0].priority == 70
+		assert after.new_groups[0].contributing_count == 2
+		assert after.new_row_count == 2
+
+		# The reconstructed chat history drill-in lists all sibling turns.
+		detail = load_admin_turn_detail(turn_ids[0], TEST_OBSERVABILITY_TABLES)
+		assert detail is not None
+		assert [h["turn_idx"] for h in detail.chat_history] == [0, 1, 2]
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
@@ -892,7 +1021,7 @@ def _load_observation_rows() -> dict[str, object]:
 					"""
 					SELECT
 						escalation_type,
-						confidence,
+						priority,
 						reason_text,
 						reason_logging_mode
 					FROM {}

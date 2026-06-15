@@ -1122,9 +1122,9 @@
 					setHint("Tap Send to try again, or record a new message.");
 					return;
 				}
-				// Phase 2: transcription succeeded. Close the modal and hand the
-				// turn off to the page's normal job poller; turn errors surface on
-				// the page (the modal is gone), matching the typed-message flow.
+				// After transcription succeeds, close the modal and hand the turn
+				// off to the page's normal job poller; turn errors surface on the
+				// page, matching the typed-message flow.
 				uploading = false;
 				closeDialog();
 				setComposerBusy(submitButton, true, "Sending");

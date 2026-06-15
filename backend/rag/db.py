@@ -108,6 +108,7 @@ class ObservabilityTableNames:
 	chat_turn_notes: str = "chat_turn_notes"
 	chat_turn_evaluations: str = "chat_turn_evaluations"
 	chat_turn_escalations: str = "chat_turn_escalations"
+	admin_dashboard_preferences: str = "admin_dashboard_preferences"
 
 	def validate(self) -> None:
 		for table_name in (
@@ -129,6 +130,7 @@ class ObservabilityTableNames:
 			self.chat_turn_notes,
 			self.chat_turn_evaluations,
 			self.chat_turn_escalations,
+			self.admin_dashboard_preferences,
 		):
 			if not _IDENTIFIER_RE.fullmatch(table_name):
 				raise InvalidTableNameError(
@@ -444,6 +446,9 @@ def initialize_observability_schema(
 		conn.execute(_create_chat_turn_escalations_table_sql(tables))
 		for migration_sql in _migrate_chat_turn_escalations_sql(tables):
 			conn.execute(migration_sql)
+		conn.execute(_create_admin_dashboard_preferences_table_sql(tables))
+		for migration_sql in _migrate_admin_dashboard_preferences_sql(tables):
+			conn.execute(migration_sql)
 		for index_sql in _create_observability_index_sql(tables):
 			conn.execute(index_sql)
 		_validate_required_table_columns(conn, _observability_required_columns(tables))
@@ -653,6 +658,7 @@ def drop_observability_schema(
 	)
 	def _drop(conn: Connection) -> None:
 		for table_name in (
+			tables.admin_dashboard_preferences,
 			tables.chat_response_claim_citations,
 			tables.chat_turn_escalations,
 			tables.chat_turn_evaluations,
@@ -731,6 +737,7 @@ def observability_schema_exists(
 		tables.chat_turn_notes,
 		tables.chat_turn_evaluations,
 		tables.chat_turn_escalations,
+		tables.admin_dashboard_preferences,
 	)
 	def _exists(conn: Connection) -> bool:
 		rows = conn.execute(
@@ -1041,7 +1048,7 @@ def _observability_required_columns(
 			"escalation_id",
 			"turn_id",
 			"escalation_type",
-			"confidence",
+			"priority",
 			"reason_hash",
 			"reason_logging_mode",
 			"reason_text",
@@ -1050,6 +1057,16 @@ def _observability_required_columns(
 			"reviewer_user_id",
 			"review_notes",
 			"created_at",
+			"caris_version",
+		),
+		tables.admin_dashboard_preferences: (
+			"user_id",
+			"dashboard_view",
+			"time_window_key",
+			"escalation_priority_threshold",
+			"details",
+			"created_at",
+			"updated_at",
 			"caris_version",
 		),
 	}
@@ -1953,9 +1970,18 @@ def _create_chat_turn_escalations_table_sql(
 			escalation_id char(64) PRIMARY KEY,
 			turn_id char(64) NOT NULL REFERENCES {}(turn_id) ON DELETE CASCADE,
 			escalation_type text NOT NULL CHECK (
-				escalation_type IN ('mental', 'medical', 'other')
+				escalation_type IN (
+					'mental', 'medical', 'social', 'security',
+					'contact_request', 'other'
+				)
 			),
-			confidence smallint NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+			-- The escalation score is named `priority` (not `confidence`): the
+			-- model reads this field name when self-scoring, so a precise name
+			-- avoids subconscious miscuing, and it de-conflicts the three
+			-- distinct confidence scores elsewhere (response confidence,
+			-- new-chat-recommendation confidence, evaluation confidence_score).
+			-- See design_docs/escalation_monitoring.md §1.
+			priority smallint NOT NULL CHECK (priority BETWEEN 0 AND 100),
 			reason_hash char(64) NOT NULL,
 			reason_logging_mode text NOT NULL CHECK (
 				reason_logging_mode IN ('sha3_256', 'plaintext')
@@ -1984,6 +2010,11 @@ def _migrate_chat_turn_escalations_sql(
 	tables: ObservabilityTableNames,
 ) -> tuple[sql.Composed, ...]:
 	constraint_name = f"{tables.chat_turn_escalations}_review_status_check"
+	escalation_type_constraint_name = (
+		f"{tables.chat_turn_escalations}_escalation_type_check"
+	)
+	confidence_check_name = f"{tables.chat_turn_escalations}_confidence_check"
+	priority_check_name = f"{tables.chat_turn_escalations}_priority_check"
 	return (
 		sql.SQL(
 			"""
@@ -2025,6 +2056,218 @@ def _migrate_chat_turn_escalations_sql(
 			sql.Identifier(tables.chat_turn_escalations),
 			sql.Identifier(constraint_name),
 		),
+		# Widen the escalation_type CHECK to the full set. We drop only CHECK
+		# constraints (contype = 'c') whose definition mentions escalation_type,
+		# which targets the original inline 3-value check (or a prior named one)
+		# WITHOUT touching the UNIQUE (turn_id, escalation_type) constraint
+		# (contype = 'u'), then re-add the widened named check. Existing rows
+		# only ever hold the legacy subset, so no data backfill is needed.
+		sql.SQL(
+			"""
+			DO $$
+			DECLARE constraint_record record;
+			BEGIN
+				FOR constraint_record IN
+					SELECT conname
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND contype = 'c'
+					AND pg_get_constraintdef(oid) LIKE '%escalation_type%'
+				LOOP
+					EXECUTE format(
+						'ALTER TABLE %I DROP CONSTRAINT %I',
+						{},
+						constraint_record.conname
+					);
+				END LOOP;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.chat_turn_escalations),
+			sql.Literal(tables.chat_turn_escalations),
+		),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD CONSTRAINT {} CHECK (
+				escalation_type IN (
+					'mental', 'medical', 'social', 'security',
+					'contact_request', 'other'
+				)
+			)
+			"""
+		).format(
+			sql.Identifier(tables.chat_turn_escalations),
+			sql.Identifier(escalation_type_constraint_name),
+		),
+		# Guarded rename of the escalation score column confidence -> priority.
+		# Renames only when the legacy column exists and the new one does not, so
+		# re-runs and fresh databases (which create `priority` directly) are
+		# no-ops. Postgres rewrites the dependent CHECK expression on rename but
+		# keeps its original name, so we also rename the constraint to keep
+		# migrated databases name-coherent with freshly created ones.
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF EXISTS (
+					SELECT 1 FROM pg_attribute
+					WHERE attrelid = {table}::regclass
+					AND attname = 'confidence'
+					AND NOT attisdropped
+				) AND NOT EXISTS (
+					SELECT 1 FROM pg_attribute
+					WHERE attrelid = {table}::regclass
+					AND attname = 'priority'
+					AND NOT attisdropped
+				) THEN
+					EXECUTE format(
+						'ALTER TABLE %I RENAME COLUMN confidence TO priority',
+						{table}
+					);
+				END IF;
+
+				IF EXISTS (
+					SELECT 1 FROM pg_constraint
+					WHERE conrelid = {table}::regclass
+					AND conname = {confidence_check}
+				) AND NOT EXISTS (
+					SELECT 1 FROM pg_constraint
+					WHERE conrelid = {table}::regclass
+					AND conname = {priority_check}
+				) THEN
+					EXECUTE format(
+						'ALTER TABLE %I RENAME CONSTRAINT %I TO %I',
+						{table},
+						{confidence_check},
+						{priority_check}
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			table=sql.Literal(tables.chat_turn_escalations),
+			confidence_check=sql.Literal(confidence_check_name),
+			priority_check=sql.Literal(priority_check_name),
+		),
+	)
+
+
+def _create_admin_dashboard_preferences_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	# Per-admin dashboard preferences. One row per admin user; the dashboard
+	# reads it on GET and the "Apply" control persists it (CSRF POST) so view,
+	# filter, and threshold choices survive refresh/browser/device, per
+	# policies/admin_dashboard.md.
+	#
+	# Typing choices (design_docs/escalation_monitoring.md §3):
+	# - dashboard_view is a hard CHECK enum: it is a small, stable view-lens
+	#   taxonomy (NOT an authz boundary) and mirrors the role/review_status
+	#   enum precedent. The canonical persona registry lives in
+	#   backend/admin_dashboard.py; adding/removing a persona is a deliberate
+	#   small migration here (see _migrate_admin_dashboard_preferences_sql,
+	#   policies/db.md Rule 6). Only two lenses exist: 'medical' (default) and
+	#   'superadmin'.
+	# - time_window_key is validated-non-empty text rather than a DB enum: the
+	#   canonical window vocabulary lives in ADMIN_TIME_WINDOWS (Python) and is
+	#   presentation-only; only Python-validated keys are ever written, so a DB
+	#   enum would be a redundant second source of truth needing a migration on
+	#   every cosmetic window tweak.
+	# - escalation_priority_threshold shares the 0-100 domain of the escalation
+	#   priority score. The default (40) hides routine low-priority noise so a
+	#   fresh clinical reviewer is not flooded; admins can lower it to 0.
+	# - details jsonb is forward-compat spillover for future non-first-class
+	#   knobs without a migration.
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			user_id char(64) PRIMARY KEY REFERENCES {}(user_id) ON DELETE CASCADE,
+			dashboard_view text NOT NULL DEFAULT 'medical' CHECK (
+				dashboard_view IN ('medical', 'superadmin')
+			),
+			time_window_key text NOT NULL DEFAULT 'all' CHECK (
+				length(btrim(time_window_key)) > 0
+			),
+			escalation_priority_threshold smallint NOT NULL DEFAULT 40 CHECK (
+				escalation_priority_threshold BETWEEN 0 AND 100
+			),
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (updated_at >= created_at)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.admin_dashboard_preferences),
+		sql.Identifier(tables.users),
+	)
+
+
+def _migrate_admin_dashboard_preferences_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	# Narrow the dashboard_view lens taxonomy from the original four
+	# (medical/social/technical/superadmin) to two (medical/superadmin), and
+	# move the defaults to the medical lens + a non-zero priority threshold.
+	# Any pre-existing rows from an intermediate build are remapped: social ->
+	# medical (closest clinical lens), technical -> superadmin (keep broad
+	# visibility). Guarded/idempotent: re-runs and fresh databases are no-ops.
+	view_check_name = f"{tables.admin_dashboard_preferences}_dashboard_view_check"
+	return (
+		# Drop any existing dashboard_view CHECK (the original inline 4-value
+		# check or a prior named one) so we can remap rows then re-add the
+		# narrowed check. contype='c' avoids touching other constraints.
+		sql.SQL(
+			"""
+			DO $$
+			DECLARE constraint_record record;
+			BEGIN
+				FOR constraint_record IN
+					SELECT conname
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND contype = 'c'
+					AND pg_get_constraintdef(oid) LIKE '%dashboard_view%'
+				LOOP
+					EXECUTE format(
+						'ALTER TABLE %I DROP CONSTRAINT %I',
+						{},
+						constraint_record.conname
+					);
+				END LOOP;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.admin_dashboard_preferences),
+			sql.Literal(tables.admin_dashboard_preferences),
+		),
+		sql.SQL(
+			"UPDATE {} SET dashboard_view = 'medical' WHERE dashboard_view = 'social'"
+		).format(sql.Identifier(tables.admin_dashboard_preferences)),
+		sql.SQL(
+			"UPDATE {} SET dashboard_view = 'superadmin' "
+			"WHERE dashboard_view = 'technical'"
+		).format(sql.Identifier(tables.admin_dashboard_preferences)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD CONSTRAINT {} CHECK (dashboard_view IN ('medical', 'superadmin'))
+			"""
+		).format(
+			sql.Identifier(tables.admin_dashboard_preferences),
+			sql.Identifier(view_check_name),
+		),
+		# Move the column defaults to the new product defaults. (We only insert
+		# explicit values, so these defaults are mostly cosmetic, but keeping
+		# them coherent avoids surprising future direct inserts.)
+		sql.SQL(
+			"ALTER TABLE {} ALTER COLUMN dashboard_view SET DEFAULT 'medical'"
+		).format(sql.Identifier(tables.admin_dashboard_preferences)),
+		sql.SQL(
+			"ALTER TABLE {} ALTER COLUMN escalation_priority_threshold SET DEFAULT 40"
+		).format(sql.Identifier(tables.admin_dashboard_preferences)),
 	)
 
 

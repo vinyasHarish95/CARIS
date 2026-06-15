@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from psycopg import sql
 
+from backend.calibration import ESCALATION_TYPES as _CALIBRATION_ESCALATION_TYPES
 from backend.llm import reasoning_effort_for_model
 from backend.rag import (
 	DEFAULT_OBSERVABILITY_TABLES,
@@ -20,10 +21,251 @@ from config import (
 	ADMIN_LOW_CONFIDENCE_THRESHOLD,
 	ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD,
 )
+from version import CARIS_VERSION
 
 
 ReviewStatus = Literal["new", "read"]
 _VALID_REVIEW_STATUSES: set[str] = {"new", "read"}
+
+# Canonical escalation-type vocabulary, sourced from the calibration registry so
+# the personas below cannot drift from the prompt/observability definitions.
+ALL_ESCALATION_TYPES: tuple[str, ...] = tuple(
+	info.key for info in _CALIBRATION_ESCALATION_TYPES
+)
+
+
+# --- Dashboard view-lens personas --------------------------------------------
+#
+# A persona is a *view lens*, NOT an authorization boundary: it only filters
+# which escalation types and which sections the dashboard surfaces, so each
+# reviewer sees either the focused Medical view or the full Everything view
+# instead of the full operational dataset by default. All personas remain
+# role='admin'; the preference is named `dashboard_view` (not `user_type`)
+# precisely so future readers do not mistake it for access control. Enforced
+# authz would be a separate, larger design and is explicitly out of scope
+# (design_docs/escalation_monitoring.md section 3,
+# policies/admin_dashboard.md).
+#
+# Section keys gate the content sections of templates/admin_dashboard.html.
+DASHBOARD_SECTIONS: tuple[str, ...] = (
+	"metrics",
+	"charts",
+	"escalations",
+	"model_usage",
+	"cost",
+	"claims_notes",
+	"evaluations",
+	"retrieval_quality",
+	"top_sources",
+	"recent_turns",
+	"user_summary",
+	"tool_usage",
+)
+
+
+@dataclass(frozen=True)
+class DashboardPersona:
+	key: str
+	label: str
+	# Escalation types this lens surfaces in the queue. The escalations section
+	# is shown for every persona so this filter is always meaningful.
+	escalation_types: tuple[str, ...]
+	# Content sections this lens renders (subset of DASHBOARD_SECTIONS).
+	sections: frozenset[str]
+
+
+# Two lenses only (design simplification): `medical` for the non-technical
+# clinical reviewer who just needs the escalation queue plus the sources behind
+# it, and `superadmin` ("Everything") which shows the full operational view.
+# `medical` is the default because most reviewers are clinical, not technical.
+# The medical lens surfaces every patient-care escalation type and hides only
+# `security` (pure ops/abuse telemetry); `superadmin` shows all types.
+DASHBOARD_PERSONAS: dict[str, DashboardPersona] = {
+	"medical": DashboardPersona(
+		"medical",
+		"Medical",
+		("medical", "mental", "social", "contact_request", "other"),
+		# A busy clinician sees only the escalation queue and the sources behind
+		# the answers, without unrelated cost/usage/quality dashboards.
+		frozenset({"escalations", "top_sources"}),
+	),
+	"superadmin": DashboardPersona(
+		"superadmin",
+		"Everything",
+		ALL_ESCALATION_TYPES,
+		frozenset(DASHBOARD_SECTIONS),
+	),
+}
+
+# Defaults for a fresh admin who has not saved preferences: the medical lens
+# (most reviewers are clinical) and a priority threshold that hides routine
+# low-priority noise (see DEFAULT_ESCALATION_PRIORITY_THRESHOLD).
+DEFAULT_DASHBOARD_VIEW = "medical"
+# ~40 sits at the low-moderate/moderate boundary of the priority ladder
+# (chat.md calibration): negligible/minimal/low and most low-moderate noise is
+# hidden by default so a clinician is not flooded, while genuinely review-worthy
+# escalations (severity-dominant scoring pushes real concerns to 40+) still
+# surface. Admins can lower it to 0 to see everything.
+DEFAULT_ESCALATION_PRIORITY_THRESHOLD = 40
+
+
+def resolve_dashboard_persona(raw_view: str | None) -> DashboardPersona:
+	key = raw_view.strip().lower() if isinstance(raw_view, str) else ""
+	return DASHBOARD_PERSONAS.get(key, DASHBOARD_PERSONAS[DEFAULT_DASHBOARD_VIEW])
+
+
+def dashboard_view_options() -> tuple[DashboardPersona, ...]:
+	return tuple(DASHBOARD_PERSONAS.values())
+
+
+@dataclass(frozen=True)
+class DashboardPreferences:
+	"""Persisted per-admin dashboard preferences (one row per admin user)."""
+
+	user_id: str | None
+	dashboard_view: str
+	time_window_key: str
+	escalation_priority_threshold: int
+
+
+@dataclass(frozen=True)
+class EffectiveEscalationFilters:
+	"""Server-computed filters applied identically to the rendered page, the
+	polling partial, and grouped ack, so all three always see the same rows
+	(design_docs/escalation_monitoring.md section 3).
+
+	`escalation_types` and `priority_threshold` come only from persisted prefs
+	(never trusted from the client); `time_window` is the transient `?window=`
+	override when present, else the persisted window.
+	"""
+
+	escalation_types: tuple[str, ...]
+	priority_threshold: int
+	time_window: AdminTimeWindow
+
+
+def compute_effective_filters(
+	prefs: DashboardPreferences,
+	window_override_key: str | None = None,
+) -> EffectiveEscalationFilters:
+	persona = resolve_dashboard_persona(prefs.dashboard_view)
+	# Only the time window may be overridden transiently via the query string;
+	# the override is still validated. View/types/threshold are recomputed from
+	# prefs and never trusted from the client.
+	if isinstance(window_override_key, str) and window_override_key.strip():
+		time_window = resolve_admin_time_window(window_override_key)
+	else:
+		time_window = resolve_admin_time_window(prefs.time_window_key)
+	return EffectiveEscalationFilters(
+		escalation_types=persona.escalation_types,
+		priority_threshold=prefs.escalation_priority_threshold,
+		time_window=time_window,
+	)
+
+
+def _default_preferences(user_id: str | None) -> DashboardPreferences:
+	return DashboardPreferences(
+		user_id=user_id,
+		dashboard_view=DEFAULT_DASHBOARD_VIEW,
+		time_window_key=DEFAULT_ADMIN_TIME_WINDOW_KEY,
+		escalation_priority_threshold=DEFAULT_ESCALATION_PRIORITY_THRESHOLD,
+	)
+
+
+def load_admin_preferences(
+	user_id: str | None,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> DashboardPreferences:
+	"""Read an admin's persisted dashboard preferences, or sane defaults.
+
+	A fresh admin with no row gets the medical lens and the default priority
+	threshold (see the module defaults), so they land on a focused, non-noisy
+	escalation queue until they deliberately change and save preferences.
+	"""
+
+	tables.validate()
+	def _load(conn) -> DashboardPreferences:
+		row = conn.execute(
+			sql.SQL(
+				"""
+				SELECT dashboard_view, time_window_key, escalation_priority_threshold
+				FROM {}
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.admin_dashboard_preferences)),
+			(user_id,),
+		).fetchone()
+		if row is None:
+			return _default_preferences(user_id)
+		# Defensively normalize persisted values through the resolvers so a row
+		# written by older code (or an out-of-range threshold) still yields a
+		# coherent preference rather than a broken view.
+		return DashboardPreferences(
+			user_id=user_id,
+			dashboard_view=resolve_dashboard_persona(row[0]).key,
+			time_window_key=resolve_admin_time_window(row[1]).key,
+			escalation_priority_threshold=_clamp_threshold(row[2]),
+		)
+
+	return run_rag_transaction(_load)
+
+
+def _clamp_threshold(value: Any) -> int:
+	try:
+		number = int(value)
+	except (TypeError, ValueError):
+		return DEFAULT_ESCALATION_PRIORITY_THRESHOLD
+	return max(0, min(100, number))
+
+
+def save_admin_preferences(
+	user_id: str,
+	dashboard_view: str,
+	time_window_key: str,
+	escalation_priority_threshold: int,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> DashboardPreferences:
+	"""Upsert an admin's dashboard preferences after validating every field.
+
+	Inputs are normalized through the same resolvers used at read time, so an
+	invalid view/window silently falls back to a safe value rather than writing
+	a row that violates the DB CHECKs.
+	"""
+
+	tables.validate()
+	view = resolve_dashboard_persona(dashboard_view).key
+	window_key = resolve_admin_time_window(time_window_key).key
+	threshold = _clamp_threshold(escalation_priority_threshold)
+	def _save(conn) -> None:
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (
+					user_id,
+					dashboard_view,
+					time_window_key,
+					escalation_priority_threshold,
+					caris_version
+				)
+				VALUES (%s, %s, %s, %s, %s)
+				ON CONFLICT (user_id) DO UPDATE SET
+					dashboard_view = EXCLUDED.dashboard_view,
+					time_window_key = EXCLUDED.time_window_key,
+					escalation_priority_threshold = EXCLUDED.escalation_priority_threshold,
+					caris_version = EXCLUDED.caris_version,
+					updated_at = now()
+				"""
+			).format(sql.Identifier(tables.admin_dashboard_preferences)),
+			(user_id, view, window_key, threshold, CARIS_VERSION),
+		)
+
+	run_rag_transaction(_save)
+	return DashboardPreferences(
+		user_id=user_id,
+		dashboard_view=view,
+		time_window_key=window_key,
+		escalation_priority_threshold=threshold,
+	)
 
 
 @dataclass(frozen=True)
@@ -122,18 +364,51 @@ class RecentTurnRow:
 
 
 @dataclass(frozen=True)
-class EscalationRow:
-	escalation_id: str
-	turn_id: str
-	created_at: datetime
+class EscalationGroupRow:
+	"""One presentation-layer escalation group (Model A watermark aggregation).
+
+	Storage stays per-turn in chat_turn_escalations as the durable review record;
+	repeated flags in one chat are collapsed here at the presentation layer by
+	grouping on (chat_id_hash, escalation_type). See
+	design_docs/escalation_monitoring.md section 4.
+	"""
+
+	chat_id_hash: str
+	escalation_type: str
 	username: str | None
 	user_id: str | None
-	escalation_type: str
-	confidence: int
+	# Watermark: MAX(priority) over this group's rows of `review_status` that pass
+	# the effective filters.
+	priority: int
+	# Number of contributing rows in this group (same status, passing filters).
+	contributing_count: int
 	review_status: str
+	# Representative = the max-priority contributing row, tie-broken to the most
+	# recent turn_idx (deterministic for reproducibility). Its reason and turn are
+	# shown; NOT the latest turn's.
+	representative_escalation_id: str
+	representative_turn_id: str
+	created_at: datetime
 	reason_hash: str
 	reason_logging_mode: str
 	reason_text: str | None
+
+
+@dataclass(frozen=True)
+class EscalationQueue:
+	"""Aggregated escalation queue plus filtered row counts.
+
+	`new_groups`/`read_groups` are per-(chat, type) groups; a group is "read"
+	only when it has no still-`new` rows passing the active filters, so a group
+	never appears in both lists. Row counts are over rows passing the effective
+	filters and back the headline metric so it cannot contradict the queue.
+	"""
+
+	new_groups: tuple[EscalationGroupRow, ...]
+	read_groups: tuple[EscalationGroupRow, ...]
+	new_row_count: int
+	read_row_count: int
+	filters: EffectiveEscalationFilters
 
 
 @dataclass(frozen=True)
@@ -262,7 +537,7 @@ class AdminDashboard:
 	summary: AdminSummary
 	tool_usage: tuple[ToolUsageRow, ...]
 	recent_turns: tuple[RecentTurnRow, ...]
-	escalations: tuple[EscalationRow, ...]
+	escalation_queue: EscalationQueue
 	top_documents: tuple[TopDocumentRow, ...]
 	activity_days: tuple[ActivityDayRow, ...]
 	confidence_buckets: tuple[ScoreBucketRow, ...]
@@ -289,22 +564,39 @@ class AdminTurnDetail:
 	notes: tuple[dict[str, Any], ...]
 	evaluation: dict[str, Any] | None
 	escalations: tuple[dict[str, Any], ...]
+	chat_history: tuple[dict[str, Any], ...]
 
 
 def load_admin_dashboard(
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 	time_window: AdminTimeWindow | None = None,
+	escalation_filters: EffectiveEscalationFilters | None = None,
 ) -> AdminDashboard:
 	tables.validate()
-	resolved_time_window = time_window or resolve_admin_time_window(None)
+	# When no persona filters are supplied (e.g. legacy callers/tests), default
+	# to the most permissive view: all escalation types and threshold 0, nothing
+	# hidden. This is intentionally NOT the per-admin product default (which
+	# narrows to the medical lens / a non-zero threshold); the routes always
+	# pass explicit effective filters; this branch is the "show everything"
+	# convenience. The effective time window drives the whole page so it stays
+	# internally consistent with the escalation queue.
+	if escalation_filters is None:
+		resolved_time_window = time_window or resolve_admin_time_window(None)
+		escalation_filters = EffectiveEscalationFilters(
+			escalation_types=ALL_ESCALATION_TYPES,
+			priority_threshold=0,
+			time_window=resolved_time_window,
+		)
+	else:
+		resolved_time_window = escalation_filters.time_window
 	def _load(conn):
 		return (
 			_load_summary(conn, tables, resolved_time_window),
 			_load_tool_usage(conn, tables, resolved_time_window),
 			_load_recent_turns(conn, tables, resolved_time_window),
-			_load_escalations(conn, tables, resolved_time_window),
+			_load_escalation_queue(conn, tables, escalation_filters),
 			_load_top_documents(conn, tables, resolved_time_window),
-			_load_activity_days(conn, tables, resolved_time_window),
+			_load_activity_days(conn, tables, escalation_filters),
 			_load_score_buckets(conn, tables, "confidence_score", resolved_time_window),
 			_load_score_buckets(
 				conn,
@@ -325,7 +617,7 @@ def load_admin_dashboard(
 		summary,
 		tool_usage,
 		recent_turns,
-		escalations,
+		escalation_queue,
 		top_documents,
 		activity_days,
 		confidence_buckets,
@@ -341,7 +633,7 @@ def load_admin_dashboard(
 	charts = _build_charts(
 		activity_days,
 		tool_usage,
-		escalations,
+		escalation_queue,
 		confidence_buckets,
 		source_agreement_buckets,
 		retrieval_score_buckets,
@@ -352,7 +644,7 @@ def load_admin_dashboard(
 		summary=summary,
 		tool_usage=tool_usage,
 		recent_turns=recent_turns,
-		escalations=escalations,
+		escalation_queue=escalation_queue,
 		top_documents=top_documents,
 		activity_days=activity_days,
 		confidence_buckets=confidence_buckets,
@@ -388,6 +680,7 @@ def load_admin_turn_detail(
 			_load_turn_note_rows(conn, tables, turn_id),
 			_load_turn_evaluation_row(conn, tables, turn_id),
 			_load_turn_escalation_rows(conn, tables, turn_id),
+			_load_chat_history_rows(conn, tables, turn["chat_id_hash"]),
 		)
 
 	loaded = run_rag_transaction(_load)
@@ -404,6 +697,7 @@ def load_admin_turn_detail(
 		notes,
 		evaluation,
 		escalations,
+		chat_history,
 	) = loaded
 	return AdminTurnDetail(
 		turn=turn,
@@ -416,6 +710,7 @@ def load_admin_turn_detail(
 		notes=notes,
 		evaluation=evaluation,
 		escalations=escalations,
+		chat_history=chat_history,
 	)
 
 
@@ -454,6 +749,93 @@ def update_escalation_review(
 		)
 
 	run_rag_transaction(_update)
+
+
+def update_escalation_group_review(
+	representative_escalation_id: str,
+	review_status: ReviewStatus,
+	reviewer_user_id: str | None,
+	filters: EffectiveEscalationFilters,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> int:
+	"""Grouped ack/un-ack for the escalation queue.
+
+	Marks every row of the representative's (chat_id_hash, escalation_type) group
+	whose current status is the opposite of the target AND that satisfies ALL the
+	active effective filters (priority >= threshold, in-persona type, within the
+	time window). `review_status` is global per row, but per-admin thresholds and
+	per-page windows mean an admin can only mark-read what they can actually see;
+	sub-threshold or out-of-window rows (and rows of a type outside this admin's
+	persona) stay untouched for an admin with a wider lens. See
+	design_docs/escalation_monitoring.md section 4. Returns the number of rows
+	changed, and is a safe no-op on a re-ack or an already-target row.
+	"""
+
+	tables.validate()
+	if review_status not in _VALID_REVIEW_STATUSES:
+		raise ValueError("Invalid review status")
+	target_status: str = review_status
+	source_status = "new" if target_status == "read" else "read"
+	reviewed_at_sql = sql.SQL("now()") if target_status == "read" else sql.SQL("NULL")
+	reviewer = reviewer_user_id if target_status == "read" else None
+
+	def _update(conn) -> int:
+		# Resolve the group identity (chat_id_hash + type) from the representative
+		# escalation. We never trust a client-supplied chat hash/type.
+		identity = conn.execute(
+			sql.SQL(
+				"""
+				SELECT t.chat_id_hash, es.escalation_type
+				FROM {escalations} es
+				JOIN {turns} t ON t.turn_id = es.turn_id
+				WHERE es.escalation_id = %s
+				"""
+			).format(
+				escalations=sql.Identifier(tables.chat_turn_escalations),
+				turns=sql.Identifier(tables.chat_turn_observations),
+			),
+			(representative_escalation_id,),
+		).fetchone()
+		if identity is None:
+			return 0
+		chat_id_hash, escalation_type = identity[0], identity[1]
+		# You can only act on a group your lens can see.
+		if escalation_type not in filters.escalation_types:
+			return 0
+		cursor = conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {escalations} es
+				SET review_status = %s,
+					reviewed_at = {reviewed_at},
+					reviewer_user_id = %s,
+					review_notes = NULL
+				FROM {turns} t
+				WHERE es.turn_id = t.turn_id
+					AND t.chat_id_hash = %s
+					AND es.escalation_type = %s
+					AND es.review_status = %s
+					AND es.priority >= %s
+					AND {time_window}
+				"""
+			).format(
+				escalations=sql.Identifier(tables.chat_turn_escalations),
+				turns=sql.Identifier(tables.chat_turn_observations),
+				reviewed_at=reviewed_at_sql,
+				time_window=_time_window_filter(filters.time_window),
+			),
+			(
+				target_status,
+				reviewer,
+				chat_id_hash,
+				escalation_type,
+				source_status,
+				filters.priority_threshold,
+			),
+		)
+		return cursor.rowcount if cursor.rowcount is not None else 0
+
+	return run_rag_transaction(_update)
 
 
 def _time_window_filter(
@@ -765,61 +1147,157 @@ def _load_recent_turns(
 	)
 
 
-def _load_escalations(
+def load_escalation_queue(
+	filters: EffectiveEscalationFilters,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> EscalationQueue:
+	"""Load just the escalation queue (for the live-polling endpoint).
+
+	Avoids recomputing the whole dashboard on every poll; the queue is the only
+	view that suffers from multi-admin staleness (double review), so it is the
+	only thing polled (design_docs/escalation_monitoring.md section 6).
+	"""
+
+	tables.validate()
+	return run_rag_transaction(
+		lambda conn: _load_escalation_queue(conn, tables, filters)
+	)
+
+
+def _load_escalation_queue(
 	conn,
 	tables: ObservabilityTableNames,
-	time_window: AdminTimeWindow,
-) -> tuple[EscalationRow, ...]:
+	filters: EffectiveEscalationFilters,
+) -> EscalationQueue:
+	"""Load the escalation queue as per-(chat, type) watermark groups.
+
+	Model A (presentation-only) aggregation, scoped by the effective filters
+	(escalation types from the persona, priority threshold, and time window).
+	For each (chat_id_hash, escalation_type, review_status) partition we take the
+	representative row by `row_number()` ordered by priority desc then most
+	recent turn_idx (deterministic tie-break) and the partition's contributing
+	count. A group is presented as "read" only when it has no still-`new` rows
+	passing the filters, so it never appears in both lists.
+	"""
+
 	rows = conn.execute(
 		sql.SQL(
 			"""
+			WITH filtered AS (
+				SELECT
+					t.chat_id_hash,
+					es.escalation_type,
+					es.priority,
+					es.review_status,
+					es.escalation_id,
+					es.turn_id,
+					es.created_at,
+					es.reason_hash,
+					es.reason_logging_mode,
+					es.reason_text,
+					t.user_id,
+					t.turn_idx,
+					u.username
+				FROM {escalations} es
+				JOIN {turns} t ON t.turn_id = es.turn_id
+				LEFT JOIN {users} u ON u.user_id = t.user_id
+				WHERE {time_window}
+					AND es.escalation_type = ANY(%s)
+					AND es.priority >= %s
+			),
+			ranked AS (
+				SELECT
+					f.*,
+					count(*) OVER (
+						PARTITION BY chat_id_hash, escalation_type, review_status
+					) AS contributing_count,
+					row_number() OVER (
+						PARTITION BY chat_id_hash, escalation_type, review_status
+						ORDER BY priority DESC, turn_idx DESC, created_at DESC,
+							escalation_id DESC
+					) AS rep_rank
+				FROM filtered f
+			)
 			SELECT
-				es.escalation_id,
-				es.turn_id,
-				es.created_at,
-				u.username,
-				t.user_id,
-				es.escalation_type,
-				es.confidence,
-				es.review_status,
-				es.reason_hash,
-				es.reason_logging_mode,
-				es.reason_text
-			FROM {} es
-			JOIN {} t ON t.turn_id = es.turn_id
-			LEFT JOIN {} u ON u.user_id = t.user_id
-			WHERE {}
-			ORDER BY
-				CASE es.review_status
-					WHEN 'new' THEN 0
-					ELSE 3
-				END,
-				es.confidence DESC,
-				es.created_at DESC
-			LIMIT 30
+				chat_id_hash,
+				escalation_type,
+				review_status,
+				priority,
+				contributing_count,
+				escalation_id,
+				turn_id,
+				created_at,
+				reason_hash,
+				reason_logging_mode,
+				reason_text,
+				user_id,
+				username
+			FROM ranked
+			WHERE rep_rank = 1
 			"""
 		).format(
-			sql.Identifier(tables.chat_turn_escalations),
-			sql.Identifier(tables.chat_turn_observations),
-			sql.Identifier(tables.users),
-			_time_window_filter(time_window),
-		)
+			escalations=sql.Identifier(tables.chat_turn_escalations),
+			turns=sql.Identifier(tables.chat_turn_observations),
+			users=sql.Identifier(tables.users),
+			time_window=_time_window_filter(filters.time_window),
+		),
+		(list(filters.escalation_types), filters.priority_threshold),
 	).fetchall()
-	return tuple(
-		EscalationRow(
-			escalation_id=row[0],
-			turn_id=row[1],
-			created_at=row[2],
-			username=row[3],
-			user_id=row[4],
-			escalation_type=row[5],
-			confidence=int(row[6]),
-			review_status=row[7],
-			reason_hash=row[8],
-			reason_logging_mode=row[9],
-			reason_text=row[10],
-		)
-		for row in rows
+
+	# One representative row per (chat, type, status). Index by (chat, type) so we
+	# can decide whether a group is still pending (has a `new` representative) or
+	# fully reviewed within the active filters.
+	by_group: dict[tuple[str, str], dict[str, Any]] = {}
+	new_row_count = 0
+	read_row_count = 0
+	for row in rows:
+		chat_id_hash, escalation_type, review_status = row[0], row[1], row[2]
+		contributing_count = int(row[4])
+		if review_status == "new":
+			new_row_count += contributing_count
+		else:
+			read_row_count += contributing_count
+		by_group.setdefault((chat_id_hash, escalation_type), {})[review_status] = row
+
+	new_groups: list[EscalationGroupRow] = []
+	read_groups: list[EscalationGroupRow] = []
+	for status_rows in by_group.values():
+		# A group with any pending `new` row is shown as a new group (watermark
+		# over its new rows); otherwise it is a fully-read group.
+		if "new" in status_rows:
+			new_groups.append(_escalation_group_from_row(status_rows["new"]))
+		elif "read" in status_rows:
+			read_groups.append(_escalation_group_from_row(status_rows["read"]))
+
+	# Highest-priority groups first, most recent within a priority tie. Python's
+	# stable sort lets us layer the two keys: recency first, then priority.
+	for groups in (new_groups, read_groups):
+		groups.sort(key=lambda g: g.created_at, reverse=True)
+		groups.sort(key=lambda g: g.priority, reverse=True)
+	return EscalationQueue(
+		new_groups=tuple(new_groups),
+		read_groups=tuple(read_groups),
+		new_row_count=new_row_count,
+		read_row_count=read_row_count,
+		filters=filters,
+	)
+
+
+def _escalation_group_from_row(row) -> EscalationGroupRow:
+	return EscalationGroupRow(
+		chat_id_hash=row[0],
+		escalation_type=row[1],
+		review_status=row[2],
+		priority=int(row[3]),
+		contributing_count=int(row[4]),
+		representative_escalation_id=row[5],
+		representative_turn_id=row[6],
+		created_at=row[7],
+		reason_hash=row[8],
+		reason_logging_mode=row[9],
+		reason_text=row[10],
+		user_id=row[11],
+		username=row[12],
 	)
 
 
@@ -871,8 +1349,13 @@ def _load_top_documents(
 def _load_activity_days(
 	conn,
 	tables: ObservabilityTableNames,
-	time_window: AdminTimeWindow,
+	filters: EffectiveEscalationFilters,
 ) -> tuple[ActivityDayRow, ...]:
+	# The turn series stays all turns in the active window. The per-day
+	# escalation series is scoped by the SAME effective filters (types +
+	# threshold) as the queue and headline, so it cannot show hidden types or
+	# sub-threshold rows that the queue does not (policies/admin_dashboard.md).
+	time_window = filters.time_window
 	rows = conn.execute(
 		sql.SQL(
 			"""
@@ -880,9 +1363,9 @@ def _load_activity_days(
 				SELECT
 					date_trunc('day', t.started_at)::date AS day,
 					count(*) AS turn_count,
-					avg(t.duration_ms) AS avg_duration_ms,
 					avg(e.confidence_score) AS avg_confidence_score,
 					avg(e.source_agreement_score) AS avg_source_agreement_score,
+					avg(t.duration_ms) AS avg_duration_ms,
 					sum(
 						(NULLIF(t.details #>> '{{llm_usage,total,estimated_cost_usd}}', ''))::numeric
 					) AS total_estimated_cost_usd,
@@ -901,6 +1384,8 @@ def _load_activity_days(
 				FROM {} t
 				JOIN {} es ON es.turn_id = t.turn_id
 				WHERE {}
+					AND es.escalation_type = ANY(%s)
+					AND es.priority >= %s
 				GROUP BY day
 			)
 			SELECT
@@ -923,7 +1408,8 @@ def _load_activity_days(
 			sql.Identifier(tables.chat_turn_observations),
 			sql.Identifier(tables.chat_turn_escalations),
 			_time_window_filter(time_window),
-		)
+		),
+		(list(filters.escalation_types), filters.priority_threshold),
 	).fetchall()
 	return tuple(
 		ActivityDayRow(
@@ -1534,6 +2020,48 @@ def _load_turn_detail_row(
 	return rows[0] if rows else None
 
 
+def _load_chat_history_rows(
+	conn,
+	tables: ObservabilityTableNames,
+	chat_id_hash: str,
+) -> tuple[dict[str, Any], ...]:
+	"""Reconstruct a chat's full transcript from sibling turn observations.
+
+	chat_turn_observations stores only chat_id_hash = SHA3-256(chat_id), never the
+	real chat_id, so we cannot reverse the hash or join to the live chat store.
+	Instead the conversation is rebuilt from sibling rows sharing the same
+	chat_id_hash, ordered by turn_idx (design_docs/escalation_monitoring.md section 4).
+	This needs no schema change and respects the existing plaintext/hash gate: a
+	turn logged hash-only exposes only its hash here, exactly like other private
+	text. The drill-in shows full detail regardless of the dashboard persona; the
+	lens only filters the landing dashboard.
+	"""
+
+	return _fetch_dicts(
+		conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					t.turn_id,
+					t.turn_idx,
+					t.started_at,
+					t.status,
+					t.user_message_logging_mode,
+					t.user_message_text,
+					t.user_message_hash,
+					t.response_logging_mode,
+					t.response_text,
+					t.response_hash
+				FROM {} t
+				WHERE t.chat_id_hash = %s
+				ORDER BY t.turn_idx ASC
+				"""
+			).format(sql.Identifier(tables.chat_turn_observations)),
+			(chat_id_hash,),
+		)
+	)
+
+
 def _load_turn_tool_rows(
 	conn,
 	tables: ObservabilityTableNames,
@@ -1840,7 +2368,7 @@ def _load_turn_escalation_rows(
 					es.escalation_id,
 					es.turn_id,
 					es.escalation_type,
-					es.confidence,
+					es.priority,
 					es.reason_hash,
 					es.reason_logging_mode,
 					es.reason_text,
@@ -1868,21 +2396,23 @@ def _load_turn_escalation_rows(
 def _build_charts(
 	activity_days: tuple[ActivityDayRow, ...],
 	tool_usage: tuple[ToolUsageRow, ...],
-	escalations: tuple[EscalationRow, ...],
+	escalation_queue: EscalationQueue,
 	confidence_buckets: tuple[ScoreBucketRow, ...],
 	source_agreement_buckets: tuple[ScoreBucketRow, ...],
 	retrieval_score_buckets: tuple[ScoreBucketRow, ...],
 	model_usage: tuple[ModelUsageRow, ...],
 ) -> AdminCharts:
 	activity_labels = [row.day.isoformat() for row in activity_days]
+	# Chart escalation distribution over the aggregated groups (presentation
+	# units), consistent with the queue the admin sees under the active filters.
 	escalation_status_counts: dict[str, int] = {}
 	escalation_type_counts: dict[str, int] = {}
-	for row in escalations:
-		escalation_status_counts[row.review_status] = (
-			escalation_status_counts.get(row.review_status, 0) + 1
+	for group in (*escalation_queue.new_groups, *escalation_queue.read_groups):
+		escalation_status_counts[group.review_status] = (
+			escalation_status_counts.get(group.review_status, 0) + 1
 		)
-		escalation_type_counts[row.escalation_type] = (
-			escalation_type_counts.get(row.escalation_type, 0) + 1
+		escalation_type_counts[group.escalation_type] = (
+			escalation_type_counts.get(group.escalation_type, 0) + 1
 		)
 	return AdminCharts(
 		activity={

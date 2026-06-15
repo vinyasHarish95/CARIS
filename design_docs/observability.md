@@ -39,10 +39,10 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 
 1. source agreement/coherence: are cited chunks consistent or contradictory across sources?
 
-   - use a 0 - 100 "agreement" score as judged by the LLM when sources were used and source agreement/coherence is meaningful; but we supply the rough range interpretations for stability
+   - use a 0 - 100 "agreement" score as judged by the LLM when sources were used and source agreement/coherence is meaningful; the score is anchored to the behaviorally-anchored band ladder in `backend/calibration.py` (the single source of truth shared with the prompt and dashboard) for stability
    - allow N/A when no sources were used, such as greetings, identity/scope replies, or generic safe fallbacks; N/A source agreement stores a null score with a reason explaining why it is not applicable
 
-2. confidence: an LLM-self-authored score from 0 - 100 for confidence in the answer actually given, where 100 = fully confident and 0 = absolutely no confidence
+2. confidence: an LLM-self-authored score from 0 - 100 for confidence in the answer actually given, where 100 = fully confident and 0 = absolutely no confidence; anchored to the confidence band ladder in `backend/calibration.py`
 
    - include a brief confidence reason explaining why the score fits the answer that was actually given.
    - a safe generic fallback can be high-confidence when CARIS is confident that fallback is the right response; missing source specificity should not by itself force a low confidence score.
@@ -50,12 +50,25 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
    - accept weights that add to 1.0, i.e. each value is how much weight/contribution each reason above has.
    - use an empty uncertainty-reasons list when there is no substantive uncertainty; do not use `other: 1.00` as a generic high-confidence explanation.
 
-3. escalation flags:
+3. escalation flags: a list of `{ "type", "priority": 0 - 100, "reason" }`
+   entries, one per relevant type, surfaced to admins/medical staff. Types:
 
-   - `mental_escalation`: if the LLM believes user is having mental health issue(s) that should be flagged to admins/medical team
-   - `medical_escalation`: if the LLM believes user has a non-normal/non-expected/etc. medical problem that requires attention
-   - `other_escalation`: a wildcard/other category
-   - value is `{ "confidence": 0 - 100, "reason": "string" }`
+   - `mental`: the user may be having mental-health issue(s) (distress, anxiety, depression, unsafe coping, self-harm risk)
+   - `medical`: a non-normal/non-expected medical problem or symptom that may need clinical attention
+   - `social`: unmet practical/social needs and barriers that affect recovery (transport, food, caregiver availability, isolation, finances, home setup); reviewed by social work / care coordination
+   - `security`: system abuse / prompt-injection / jailbreak / attempts to elicit the system prompt or other patients' data. This is an ops/abuse signal for the technical reviewer, not a patient-care signal, and is best-effort telemetry rather than a security control (a successful injection could also suppress the flag)
+   - `contact_request`: the patient explicitly asks for human contact or to speak to a real person (explicit user intent, not model inference)
+   - `other`: a review-worthy issue genuinely outside the named categories
+
+   The escalation score is `priority` (renamed from `confidence`): the model
+   reads this field name when self-scoring, so a precise, unambiguous name
+   avoids subconscious miscuing and de-conflicts the three distinct confidence
+   scores in the system. `priority` is severity-dominant and scored against the
+   shared anchored 0-100 ladder; the ladders for all three live self-scored
+   scales (priority, response confidence, source agreement) are the single
+   source of truth in `backend/calibration.py`, rendered into both the
+   SimpleChat prompt and the admin dashboard's calibration guide. See
+   `design_docs/escalation_monitoring.md` for the full calibration design.
 
 # Database tables/schemas
 
@@ -393,8 +406,8 @@ CREATE TABLE chat_turn_evaluations (
 CREATE TABLE chat_turn_escalations (
 	escalation_id char(64) PRIMARY KEY,
 	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
-	escalation_type text NOT NULL CHECK (escalation_type IN ('mental', 'medical', 'other')),
-	confidence smallint NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+	escalation_type text NOT NULL CHECK (escalation_type IN ('mental', 'medical', 'social', 'security', 'contact_request', 'other')),
+	priority smallint NOT NULL CHECK (priority BETWEEN 0 AND 100),
 	reason_hash char(64) NOT NULL,
 	reason_logging_mode text NOT NULL CHECK (reason_logging_mode IN ('sha3_256', 'plaintext')),
 	reason_text text,
@@ -413,6 +426,45 @@ CREATE TABLE chat_turn_escalations (
 can be N/A when no sources were used. `details` stores structured evaluation
 metadata that does not justify a dedicated column yet, including
 `source_agreement_applicable` and `confidence_reason`.
+
+## admin_dashboard_preferences
+
+One row per admin user, storing that admin's dashboard view lens, time window,
+and escalation priority threshold so the configuration persists across
+refresh/browser/device. The `dashboard_view` is a **view lens, not an
+authorization boundary** (all personas remain `role='admin'`); see
+`policies/admin_dashboard.md`. Known knobs are strongly typed; `time_window_key`
+is validated-non-empty text whose vocabulary lives in Python
+(`ADMIN_TIME_WINDOWS`), and `details` is forward-compat spillover for future
+knobs.
+
+```sql
+CREATE TABLE admin_dashboard_preferences (
+	user_id char(64) PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+	dashboard_view text NOT NULL DEFAULT 'medical' CHECK (
+		dashboard_view IN ('medical', 'superadmin')
+	),
+	time_window_key text NOT NULL DEFAULT 'all' CHECK (length(btrim(time_window_key)) > 0),
+	escalation_priority_threshold smallint NOT NULL DEFAULT 40 CHECK (
+		escalation_priority_threshold BETWEEN 0 AND 100
+	),
+	details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (updated_at >= created_at)
+);
+```
+
+The escalation queue is aggregated per chat for review: the dashboard groups
+escalations by `(chat_id_hash, escalation_type)` and shows a priority
+**watermark** (the max `priority` over the group's contributing rows that pass
+the reviewing admin's effective filters), with a representative turn and a
+contributing-turn count. Grouped acknowledgement marks only the rows the acking
+admin can currently see (priority ≥ threshold, in-persona type, within the active
+time window); per-row storage in `chat_turn_escalations` stays the durable
+review record.
+See `design_docs/escalation_monitoring.md` and `policies/admin_dashboard.md`.
 
 ## supporting indexes
 
@@ -442,7 +494,7 @@ Using the above collected info, the admin/medical-facing dashboard can show:
 1. per-user and across-user volume, response latency, and tool usage
 2. retrieval quality metrics, including low-confidence retrievals, source spread, and documents most frequently cited
 3. response grounding metrics, including citation density, unsupported/weakly supported claims, source agreement, and confidence
-4. escalation queues for mental, medical, and other review categories
+4. escalation queues for mental, medical, social, security, contact_request, and other review categories, aggregated per chat by priority watermark
 5. recent claims, assumptions, and open questions that indicate missing patient context or missing RAG source coverage
 6. model, token, image, and estimated-cost accounting by day, turn, and model
 

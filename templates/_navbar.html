@@ -5,12 +5,6 @@
 	</a>
 	<nav class="caris-nav-actions" aria-label="Primary">
 		{% if user or not auth_enabled %}
-			{% if user and user.role == "admin" %}
-				<md-outlined-button href="{{ url_for('admin_dashboard') }}">
-					<md-icon slot="icon">monitoring</md-icon>
-					Admin dashboard
-				</md-outlined-button>
-			{% endif %}
 			<md-outlined-button href="{{ url_for('account') }}">
 				<md-icon slot="icon">account_circle</md-icon>
 				Account

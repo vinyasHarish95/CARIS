@@ -1,9 +1,9 @@
 """
 **This file is NOT part of core CARIS code.**
 
-It is an ad-hoc helper script for deployment to an Azure VM.
+Ad-hoc helper script for deploying CARIS to an Azure VM.
 
-Written entirely by Codex. Use at your own risk.
+Review commands and environment-specific settings before use.
 """
 
 

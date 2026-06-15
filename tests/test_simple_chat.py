@@ -88,6 +88,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_turn_notes="test_simple_chat_turn_notes",
 	chat_turn_evaluations="test_simple_chat_turn_evaluations",
 	chat_turn_escalations="test_simple_chat_turn_escalations",
+	admin_dashboard_preferences="test_simple_chat_admin_dashboard_preferences",
 )
 
 
@@ -401,7 +402,7 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "source_agreement.applicable" in SYSTEM_PROMPT
 	assert "score confidence in the answer actually given" in SYSTEM_PROMPT
 	assert "use an empty list; do not use `other: 1.00`" in SYSTEM_PROMPT
-	assert "Escalation confidence uses the same 0-100 style" in SYSTEM_PROMPT
+	assert "escalation-priority ladder in the Score calibration section" in SYSTEM_PROMPT
 	assert "fresh, short title" in SYSTEM_PROMPT
 	assert "4-12 plain words" in SYSTEM_PROMPT
 	assert "previous title is outdated" in SYSTEM_PROMPT
@@ -512,8 +513,17 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	] == [
 		"mental",
 		"medical",
+		"social",
+		"security",
+		"contact_request",
 		"other",
 	]
+	# Escalation score is `priority` (renamed from confidence), 0-100.
+	escalation_item_schema = schema["properties"]["escalations"]["items"]
+	assert "confidence" not in escalation_item_schema["properties"]
+	assert escalation_item_schema["properties"]["priority"]["minimum"] == 0
+	assert escalation_item_schema["properties"]["priority"]["maximum"] == 100
+	assert "priority" in escalation_item_schema["required"]
 	recommendation_schema = schema["properties"]["new_chat_recommendation"]
 	assert recommendation_schema["properties"]["recommended"]["type"] == "boolean"
 	assert recommendation_schema["properties"]["confidence"]["minimum"] == 0
@@ -565,6 +575,76 @@ def test_simple_chat_auto_title_persists_and_prior_titles_are_sanitized() -> Non
 	second_call_text = json.dumps(seen_messages[1])
 	assert simple_chat_module.OUTDATED_RESPONSE_TITLE_REPLAY in second_call_text
 	assert "First Pain Question" not in second_call_text
+
+
+def test_replay_redacts_hidden_monitoring_fields_for_old_and_new_shapes() -> None:
+	# Replayed assistant response_to_user payloads must have their hidden
+	# self-assessment fields redacted (value replaced, key kept) so prior scores
+	# cannot anchor the next turn. Whole-field redaction must tolerate both the
+	# legacy escalations[].confidence shape and the new escalations[].priority
+	# shape, and must never crash or echo the prior scores.
+	def _payload(escalation: dict[str, object]) -> dict[str, object]:
+		return {
+			"role": "assistant",
+			"content": json.dumps(
+				{
+					"type": "response_to_user",
+					"content": "Please contact your care team.",
+					"title": "A prior title",
+					"key_claims": [{"claim": "x", "citation_chunk_ids": ["c1"]}],
+					"assumptions": ["assumed something"],
+					"open_questions": ["unanswered"],
+					"source_agreement": {"applicable": True, "score": 77, "reason": "r"},
+					"confidence": {"score": 55, "reason": "r", "uncertainty_reasons": []},
+					"escalations": [escalation],
+					"new_chat_recommendation": {
+						"recommended": False,
+						"confidence": 0,
+						"user_facing_reason": "",
+					},
+					"global_memory_updates": {"a1b2c3d4__new": "zztopmemvalue"},
+				}
+			),
+		}
+
+	user_message = {"role": "user", "content": "How is my incision?"}
+	legacy = _payload({"type": "medical", "confidence": 88, "reason": "zztoplegacy"})
+	current = _payload({"type": "social", "priority": 73, "reason": "zztopfresh"})
+
+	redacted = simple_chat_module._redact_response_payload_for_replay(
+		[user_message, legacy, current]
+	)
+
+	# User messages are untouched.
+	assert redacted[0] == user_message
+	monitoring_fields = (
+		"key_claims",
+		"assumptions",
+		"open_questions",
+		"source_agreement",
+		"confidence",
+		"escalations",
+		"new_chat_recommendation",
+	)
+	for message in redacted[1:]:
+		payload = json.loads(message["content"])
+		# Keys preserved; type/content untouched.
+		assert payload["type"] == "response_to_user"
+		assert payload["content"] == "Please contact your care team."
+		assert payload["title"] == simple_chat_module.OUTDATED_RESPONSE_TITLE_REPLAY
+		for field in monitoring_fields:
+			assert payload[field] == simple_chat_module.REDACTED_MONITORING_FIELD_REPLAY
+		assert (
+			payload["global_memory_updates"]
+			== simple_chat_module.REDACTED_MEMORY_UPDATES_REPLAY
+		)
+
+	# No prior score, reason, or memory value leaks into the replayed text. The
+	# markers are intentionally distinctive so they cannot collide with the
+	# instructional placeholders.
+	redacted_text = json.dumps(redacted)
+	for leaked in ("88", "73", "55", "77", "zztoplegacy", "zztopfresh", "zztopmemvalue", "a1b2c3d4__new"):
+		assert leaked not in redacted_text
 
 
 def test_simple_chat_retries_response_to_user_without_title(monkeypatch) -> None:

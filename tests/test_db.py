@@ -49,6 +49,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_turn_notes="test_chat_turn_notes",
 	chat_turn_evaluations="test_chat_turn_evaluations",
 	chat_turn_escalations="test_chat_turn_escalations",
+	admin_dashboard_preferences="test_admin_dashboard_preferences",
 )
 
 
@@ -447,6 +448,243 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
+
+
+def test_chat_turn_escalations_migration_upgrades_legacy_shape() -> None:
+	# Exercise the dangerous upgrade path on an OLD-shape escalations table:
+	# `confidence` -> `priority` rename and the widened escalation_type CHECK,
+	# without touching the UNIQUE (turn_id, escalation_type) constraint. The
+	# standalone table needs no FKs because the migration only rewrites that
+	# column and those CHECKs.
+	migrate_tables = ObservabilityTableNames(
+		chat_turn_escalations="test_migrate_escalations"
+	)
+	legacy_id = "e" * 64
+
+	def _create_legacy(conn) -> None:
+		conn.execute("DROP TABLE IF EXISTS test_migrate_escalations")
+		conn.execute(
+			"""
+			CREATE TABLE test_migrate_escalations (
+				escalation_id char(64) PRIMARY KEY,
+				turn_id char(64) NOT NULL,
+				escalation_type text NOT NULL CHECK (
+					escalation_type IN ('mental', 'medical', 'other')
+				),
+				confidence smallint NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+				reason_hash char(64) NOT NULL,
+				reason_logging_mode text NOT NULL CHECK (
+					reason_logging_mode IN ('sha3_256', 'plaintext')
+				),
+				reason_text text,
+				review_status text NOT NULL DEFAULT 'new' CHECK (
+					review_status IN ('acknowledged', 'resolved', 'dismissed', 'new', 'read')
+				),
+				reviewed_at timestamptz,
+				reviewer_user_id char(64),
+				review_notes text,
+				created_at timestamptz NOT NULL DEFAULT now(),
+				caris_version text NOT NULL,
+				UNIQUE (turn_id, escalation_type)
+			)
+			"""
+		)
+		conn.execute(
+			"""
+			INSERT INTO test_migrate_escalations (
+				escalation_id, turn_id, escalation_type, confidence,
+				reason_hash, reason_logging_mode, reason_text, review_status,
+				caris_version
+			)
+			VALUES (%s, %s, 'medical', 80, %s, 'plaintext', 'legacy reason',
+				'acknowledged', %s)
+			""",
+			(legacy_id, "t" * 64, "h" * 64, CARIS_VERSION),
+		)
+
+	def _migrate(conn) -> None:
+		for statement in rag_db._migrate_chat_turn_escalations_sql(migrate_tables):
+			conn.execute(statement)
+
+	def _verify(conn) -> None:
+		columns = {
+			row[0]
+			for row in conn.execute(
+				"""
+				SELECT column_name FROM information_schema.columns
+				WHERE table_name = 'test_migrate_escalations'
+				"""
+			).fetchall()
+		}
+		assert "priority" in columns
+		assert "confidence" not in columns
+
+		row = conn.execute(
+			"SELECT priority, review_status FROM test_migrate_escalations "
+			"WHERE escalation_id = %s",
+			(legacy_id,),
+		).fetchone()
+		assert row[0] == 80  # value preserved across the rename
+		assert row[1] == "read"  # legacy 'acknowledged' folded into 'read'
+
+		# The widened CHECK now accepts a new type...
+		conn.execute(
+			"""
+			INSERT INTO test_migrate_escalations (
+				escalation_id, turn_id, escalation_type, priority,
+				reason_hash, reason_logging_mode, reason_text, review_status,
+				caris_version
+			)
+			VALUES (%s, %s, 'social', 50, %s, 'plaintext', 'social reason',
+				'new', %s)
+			""",
+			("f" * 64, "u" * 64, "g" * 64, CARIS_VERSION),
+		)
+		# ...the UNIQUE (turn_id, escalation_type) constraint survived the
+		# type-CHECK migration (it is contype='u', not a CHECK).
+		constraint_types = {
+			row[0]
+			for row in conn.execute(
+				"SELECT contype FROM pg_constraint "
+				"WHERE conrelid = 'test_migrate_escalations'::regclass"
+			).fetchall()
+		}
+		assert "u" in constraint_types
+
+	try:
+		run_rag_transaction(_create_legacy)
+		run_rag_transaction(_migrate)
+		run_rag_transaction(_verify)
+		# Re-running the migration is a safe no-op (idempotent).
+		run_rag_transaction(_migrate)
+	finally:
+		run_rag_transaction(
+			lambda conn: conn.execute("DROP TABLE IF EXISTS test_migrate_escalations")
+		)
+
+
+def test_admin_dashboard_preferences_migration_narrows_legacy_views() -> None:
+	migrate_tables = ObservabilityTableNames(
+		users="test_migrate_admin_pref_users",
+		admin_dashboard_preferences="test_migrate_admin_prefs",
+	)
+	social_admin = "a" * 64
+	technical_admin = "b" * 64
+
+	def _create_legacy(conn) -> None:
+		conn.execute("DROP TABLE IF EXISTS test_migrate_admin_prefs")
+		conn.execute("DROP TABLE IF EXISTS test_migrate_admin_pref_users")
+		conn.execute(
+			"""
+			CREATE TABLE test_migrate_admin_pref_users (
+				user_id char(64) PRIMARY KEY,
+				username text NOT NULL,
+				password_hash text NOT NULL,
+				role text NOT NULL
+			)
+			"""
+		)
+		conn.execute(
+			"""
+			INSERT INTO test_migrate_admin_pref_users (
+				user_id, username, password_hash, role
+			)
+			VALUES (%s, 'social_admin', '$argon2id$fake', 'admin'),
+				(%s, 'technical_admin', '$argon2id$fake', 'admin')
+			""",
+			(social_admin, technical_admin),
+		)
+		conn.execute(
+			"""
+			CREATE TABLE test_migrate_admin_prefs (
+				user_id char(64) PRIMARY KEY
+					REFERENCES test_migrate_admin_pref_users(user_id)
+					ON DELETE CASCADE,
+				dashboard_view text NOT NULL DEFAULT 'superadmin' CHECK (
+					dashboard_view IN ('medical', 'social', 'technical', 'superadmin')
+				),
+				time_window_key text NOT NULL DEFAULT 'all' CHECK (
+					length(btrim(time_window_key)) > 0
+				),
+				escalation_priority_threshold smallint NOT NULL DEFAULT 0 CHECK (
+					escalation_priority_threshold BETWEEN 0 AND 100
+				),
+				details jsonb NOT NULL DEFAULT '{}'::jsonb,
+				created_at timestamptz NOT NULL DEFAULT now(),
+				updated_at timestamptz NOT NULL DEFAULT now(),
+				caris_version text NOT NULL,
+				CHECK (updated_at >= created_at)
+			)
+			"""
+		)
+		conn.execute(
+			"""
+			INSERT INTO test_migrate_admin_prefs (
+				user_id, dashboard_view, time_window_key,
+				escalation_priority_threshold, caris_version
+			)
+			VALUES (%s, 'social', '7d', 25, %s),
+				(%s, 'technical', '24h', 15, %s)
+			""",
+			(social_admin, CARIS_VERSION, technical_admin, CARIS_VERSION),
+		)
+
+	def _migrate(conn) -> None:
+		for statement in rag_db._migrate_admin_dashboard_preferences_sql(
+			migrate_tables
+		):
+			conn.execute(statement)
+
+	def _verify(conn) -> None:
+		rows = conn.execute(
+			"""
+			SELECT user_id, dashboard_view, escalation_priority_threshold
+			FROM test_migrate_admin_prefs
+			ORDER BY user_id
+			"""
+		).fetchall()
+		assert rows == [
+			(social_admin, "medical", 25),
+			(technical_admin, "superadmin", 15),
+		]
+		check_def = conn.execute(
+			"""
+			SELECT pg_get_constraintdef(oid)
+			FROM pg_constraint
+			WHERE conrelid = 'test_migrate_admin_prefs'::regclass
+			AND contype = 'c'
+			AND conname = 'test_migrate_admin_prefs_dashboard_view_check'
+			"""
+		).fetchone()[0]
+		assert "medical" in check_def
+		assert "superadmin" in check_def
+		assert "social" not in check_def
+		defaults = dict(
+			conn.execute(
+				"""
+				SELECT column_name, column_default
+				FROM information_schema.columns
+				WHERE table_name = 'test_migrate_admin_prefs'
+				AND column_name = ANY(%s)
+				""",
+				(["dashboard_view", "escalation_priority_threshold"],),
+			).fetchall()
+		)
+		assert defaults["dashboard_view"] == "'medical'::text"
+		assert defaults["escalation_priority_threshold"] == "40"
+
+	try:
+		run_rag_transaction(_create_legacy)
+		run_rag_transaction(_migrate)
+		run_rag_transaction(_verify)
+		run_rag_transaction(_migrate)
+	finally:
+		run_rag_transaction(
+			lambda conn: (
+				conn.execute("DROP TABLE IF EXISTS test_migrate_admin_prefs"),
+				conn.execute("DROP TABLE IF EXISTS test_migrate_admin_pref_users"),
+			)
+		)
 
 
 def test_observability_schema_preserves_turn_when_user_deleted() -> None:

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import statistics
-from typing import Any, Literal, TypeGuard
+from typing import Any, Literal, TypeGuard, get_args
 
 from psycopg import Connection, sql
 from psycopg.types.json import Jsonb
@@ -30,7 +30,15 @@ from version import CARIS_VERSION
 TextLoggingMode = Literal["sha3_256", "plaintext"]
 ObservationStatus = Literal["started", "finished", "failed", "iteration_cap"]
 ToolObservationStatus = Literal["started", "finished", "failed"]
-EscalationType = Literal["mental", "medical", "other"]
+# Escalation categories surfaced to admin/medical reviewers. social, security,
+# and contact_request were added alongside the original mental/medical/other set
+# (design_docs/escalation_monitoring.md §1). The DB CHECK in backend/rag/db.py
+# must stay in sync with this Literal.
+EscalationType = Literal[
+	"mental", "medical", "social", "security", "contact_request", "other"
+]
+# Canonical validation set, derived from EscalationType so the two cannot drift.
+_ESCALATION_TYPES: frozenset[str] = frozenset(get_args(EscalationType))
 
 _CITATION_RE = re.compile(r"\$cite\{([^}]+)\}")
 _IMAGE_RE = re.compile(r"\$image\{([^}]+)\}")
@@ -196,7 +204,9 @@ class ObservedEscalation:
 	escalation_id: str
 	turn_id: str
 	escalation_type: EscalationType
-	confidence: int
+	# 0-100 escalation priority (severity-dominant; see chat.md calibration). The
+	# field is `priority`, not `confidence`, to match the renamed model contract.
+	priority: int
 	reason: TextStorage
 
 
@@ -641,12 +651,12 @@ class TurnObservationBuilder:
 				continue
 			escalation_type = item.get("type")
 			reason = item.get("reason")
-			confidence = _score_or_none(item.get("confidence"))
+			priority = _score_or_none(item.get("priority"))
 			if (
-				escalation_type not in {"mental", "medical", "other"}
+				escalation_type not in _ESCALATION_TYPES
 				or not isinstance(reason, str)
 				or not reason.strip()
-				or confidence is None
+				or priority is None
 				or escalation_type in seen_types
 			):
 				continue
@@ -656,7 +666,7 @@ class TurnObservationBuilder:
 					escalation_id=new_rag_id(),
 					turn_id=self.turn_id,
 					escalation_type=escalation_type,  # type: ignore[arg-type]
-					confidence=confidence,
+					priority=priority,
 					reason=_text_storage(reason.strip()),
 				)
 			)
@@ -1230,7 +1240,7 @@ def _insert_escalation(
 				escalation_id,
 				turn_id,
 				escalation_type,
-				confidence,
+				priority,
 				reason_hash,
 				reason_logging_mode,
 				reason_text,
@@ -1243,7 +1253,7 @@ def _insert_escalation(
 			escalation.escalation_id,
 			escalation.turn_id,
 			escalation.escalation_type,
-			escalation.confidence,
+			escalation.priority,
 			escalation.reason.text_hash,
 			escalation.reason.logging_mode,
 			escalation.reason.text,

@@ -43,6 +43,11 @@ All generative LLM calls funnel through `backend/llm.py`; see `policies/llm.md`.
 
 User accounts and session behavior are described in `design_docs/users.md`.
 
+The admin/medical review dashboard — escalation monitoring, score calibration,
+view-lens personas, and persisted per-admin preferences — is described in
+`design_docs/escalation_monitoring.md` and governed by
+`policies/admin_dashboard.md`.
+
 CARIS' backend is written in Flask. Flask was chosen because:
 
 - It is a very commonly used framework

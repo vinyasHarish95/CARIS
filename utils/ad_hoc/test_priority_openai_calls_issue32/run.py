@@ -1,8 +1,6 @@
 """
 **This file is NOT part of core CARIS code.**
 
-Written entirely by Codex. Use at your own risk.
-
 Ad-hoc OpenAI Priority vs Default service tier latency benchmark.
 
 This intentionally does *not* drive CARIS SimpleChat. It measures controlled

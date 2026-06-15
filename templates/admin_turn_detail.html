@@ -64,12 +64,8 @@
 			<h1>CARIS Turn Detail</h1>
 			<nav class="nav-actions" aria-label="Primary">
 				<md-outlined-button href="{{ url_for('admin_dashboard') }}">
-					<md-icon slot="icon">monitoring</md-icon>
-					Admin dashboard
-				</md-outlined-button>
-				<md-outlined-button href="{{ new_chat_url }}">
-					<md-icon slot="icon">add_comment</md-icon>
-					New chat
+					<md-icon slot="icon">arrow_back</md-icon>
+					Back to dashboard
 				</md-outlined-button>
 			</nav>
 		</header>
@@ -95,6 +91,48 @@
 				<div class="metric-label">Evidence</div>
 				<div class="metric-value">{{ detail.turn.citation_count }} citations</div>
 			</div>
+		</section>
+
+		<section class="section">
+			<h2>Full chat history <span class="section-subtitle">({{ detail.chat_history|length }} {{ "turn" if detail.chat_history|length == 1 else "turns" }})</span></h2>
+			{% if detail.chat_history %}
+				<div class="chat-history">
+					{% for h in detail.chat_history %}
+						<div class="chat-history-turn{{ ' chat-history-current' if h.turn_id == detail.turn.turn_id else '' }}">
+							<div class="chat-history-meta section-subtitle">
+								Turn {{ h.turn_idx }} &middot; {{ h.started_at.strftime("%Y-%m-%d %H:%M") if h.started_at else "n/a" }} &middot; {{ h.status }}
+								{% if h.turn_id == detail.turn.turn_id %}
+									&middot; <span class="status-new">this turn</span>
+								{% else %}
+									&middot; <a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=h.turn_id) }}">open</a>
+								{% endif %}
+							</div>
+							<div class="chat-bubble chat-bubble-user private-text">
+								<span class="chat-role">Patient</span>
+								{% if h.user_message_text %}
+									<div class="markdown-text" data-markdown>{{ h.user_message_text }}</div>
+								{% elif h.user_message_hash %}
+									<span class="mono">{{ h.user_message_logging_mode }}: {{ h.user_message_hash[:16] }}</span>
+								{% else %}
+									<span class="muted">n/a</span>
+								{% endif %}
+							</div>
+							<div class="chat-bubble chat-bubble-assistant private-text">
+								<span class="chat-role">CARIS</span>
+								{% if h.response_text %}
+									<div class="markdown-text" data-markdown>{{ h.response_text }}</div>
+								{% elif h.response_hash %}
+									<span class="mono">{{ h.response_logging_mode }}: {{ h.response_hash[:16] }}</span>
+								{% else %}
+									<span class="muted">n/a</span>
+								{% endif %}
+							</div>
+						</div>
+					{% endfor %}
+				</div>
+			{% else %}
+				<div class="empty">No sibling turns found for this chat.</div>
+			{% endif %}
 		</section>
 
 		<section class="section">
@@ -212,13 +250,13 @@
 							Escalation {{ loop.index }}
 							<span class="summary-part">type: {{ escalation.escalation_type }}</span>
 							<span class="summary-part">status: {{ escalation.review_status }}</span>
-							<span class="summary-part">confidence: {{ escalation.confidence }}</span>
+							<span class="summary-part">priority: {{ escalation.priority }}</span>
 						</summary>
 						{{ field_grid(escalation, [
 							"escalation_id",
 							"turn_id",
 							"escalation_type",
-							"confidence",
+							"priority",
 							"reason_hash",
 							"reason_logging_mode",
 							"reason_text",

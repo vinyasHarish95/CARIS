@@ -30,11 +30,19 @@ from psycopg.errors import UniqueViolation
 
 from backend.admin_dashboard import (
 	admin_time_window_options,
+	compute_effective_filters,
+	dashboard_view_options,
 	load_admin_dashboard,
+	load_admin_preferences,
 	load_admin_turn_detail,
+	load_escalation_queue,
 	resolve_admin_time_window,
+	resolve_dashboard_persona,
+	save_admin_preferences,
+	update_escalation_group_review,
 	update_escalation_review,
 )
+from backend.calibration import PRIORITY_LADDER
 from backend.rag import (
 	DEFAULT_OBSERVABILITY_TABLES,
 	ObservabilityTableNames,
@@ -609,13 +617,84 @@ def register_auth_routes(
 	@app.get("/admin")
 	@admin_required
 	def admin_dashboard():
-		time_window = resolve_admin_time_window(request.args.get("window"))
+		# Persona/types/threshold come only from persisted prefs; the time window
+		# may be transiently overridden via ?window= (never persisted). The page,
+		# its polling refresh, and grouped ack all use these same effective
+		# filters, so they can never show or act on different rows.
+		prefs = load_admin_preferences(current_user_id(), tables)
+		window_override = request.args.get("window")
+		filters = compute_effective_filters(prefs, window_override)
+		persona = resolve_dashboard_persona(prefs.dashboard_view)
 		return render_template(
 			"admin_dashboard.html",
-			dashboard=load_admin_dashboard(tables, time_window),
+			dashboard=load_admin_dashboard(tables, escalation_filters=filters),
 			time_window_options=admin_time_window_options(),
+			dashboard_view_options=dashboard_view_options(),
+			persona=persona,
+			visible_sections=persona.sections,
+			prefs=prefs,
+			priority_ladder=PRIORITY_LADDER,
+			effective_window=filters.time_window,
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
+		)
+
+	@app.post("/admin/preferences")
+	@admin_required
+	def admin_preferences():
+		# CSRF is enforced for unsafe methods by the before_request hook. The
+		# "Apply" control persists the dashboard knobs per admin so they survive
+		# refresh/browser/device (policies/admin_dashboard.md). ?window= stays a
+		# transient override and is never written here.
+		admin_user_id = current_user_id()
+		if admin_user_id is None:
+			if request.is_json:
+				return jsonify({"error": "Authenticated admin required."}), 400
+			return "Authenticated admin required.", 400
+		current_prefs = load_admin_preferences(admin_user_id, tables)
+		if request.is_json:
+			payload = request.get_json(silent=True) or {}
+			source = payload if isinstance(payload, dict) else {}
+			dashboard_view = source.get("dashboard_view", "")
+			time_window_key = source.get("time_window_key", "")
+			threshold_raw = source.get("escalation_priority_threshold")
+		else:
+			dashboard_view = request.form.get("dashboard_view", "")
+			time_window_key = request.form.get("time_window_key", "")
+			threshold_raw = request.form.get("escalation_priority_threshold")
+		threshold = current_prefs.escalation_priority_threshold
+		if threshold_raw is not None and not isinstance(threshold_raw, bool):
+			if isinstance(threshold_raw, str):
+				threshold_raw = threshold_raw.strip()
+			if threshold_raw != "":
+				try:
+					threshold = int(threshold_raw)
+				except (TypeError, ValueError):
+					pass
+		save_admin_preferences(
+			admin_user_id,
+			dashboard_view,
+			time_window_key,
+			threshold,
+			tables,
+		)
+		if request.is_json:
+			return jsonify({"status": "ok"})
+		return redirect(url_for("admin_dashboard"), code=303)
+
+	@app.get("/admin/escalations-queue")
+	@admin_required
+	def admin_escalation_queue():
+		# Read-only live-polling partial for the escalation queue only. Uses the
+		# SAME effective filters as the rendered page (persona types + threshold
+		# from prefs, time window from the carried ?window= override), so a page
+		# opened with a transient window cannot refresh against a different one.
+		prefs = load_admin_preferences(current_user_id(), tables)
+		filters = compute_effective_filters(prefs, request.args.get("window"))
+		return render_template(
+			"_escalation_queue.html",
+			queue=load_escalation_queue(filters, tables),
+			window_key=filters.time_window.key,
 		)
 
 	@app.get("/admin/turns/<turn_id>")
@@ -636,34 +715,53 @@ def register_auth_routes(
 	@app.post("/admin/escalations/<escalation_id>")
 	@admin_required
 	def admin_escalation_review(escalation_id: str):
+		# `scope=group` ack/un-acks the whole (chat, type) queue group the
+		# representative belongs to, respecting the acking admin's effective
+		# filters; default `scope=row` toggles a single escalation (used by the
+		# turn-detail page). Both paths are idempotent and CSRF-protected.
 		if request.is_json:
 			payload = request.get_json(silent=True) or {}
-			review_status = (
-				payload.get("review_status", "") if isinstance(payload, dict) else ""
-			)
-			review_notes = (
-				payload.get("review_notes") if isinstance(payload, dict) else None
-			)
+			source = payload if isinstance(payload, dict) else {}
+			review_status = source.get("review_status", "")
+			review_notes = source.get("review_notes")
+			scope = source.get("scope", "row")
 		else:
 			review_status = request.form.get("review_status", "")
 			review_notes = request.form.get("review_notes")
+			scope = request.form.get("scope", "row")
+		window_override = request.args.get("window")
 		try:
-			update_escalation_review(
-				escalation_id,
-				cast(Any, review_status),
-				current_user_id(),
-				review_notes,
-				tables,
-			)
+			if scope == "group":
+				prefs = load_admin_preferences(current_user_id(), tables)
+				filters = compute_effective_filters(prefs, window_override)
+				updated = update_escalation_group_review(
+					escalation_id,
+					cast(Any, review_status),
+					current_user_id(),
+					filters,
+					tables,
+				)
+			else:
+				update_escalation_review(
+					escalation_id,
+					cast(Any, review_status),
+					current_user_id(),
+					review_notes,
+					tables,
+				)
+				updated = 1
 		except ValueError:
 			return "Invalid review status.", 400
 		if request.is_json:
-			return jsonify({"status": "ok"})
+			# Row-scope keeps the original {"status": "ok"} contract; grouped ack
+			# also reports how many rows it changed (the queue JS may use it).
+			response: dict[str, Any] = {"status": "ok"}
+			if scope == "group":
+				response["updated"] = updated
+			return jsonify(response)
 		redirect_kwargs = {}
-		if request.args.get("window"):
-			redirect_kwargs["window"] = resolve_admin_time_window(
-				request.args.get("window")
-			).key
+		if window_override:
+			redirect_kwargs["window"] = resolve_admin_time_window(window_override).key
 		return redirect(url_for("admin_dashboard", **redirect_kwargs), code=303)
 
 

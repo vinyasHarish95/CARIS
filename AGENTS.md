@@ -56,6 +56,53 @@ Importantly, be absolutely objective, analytical, and honest. Do not fall for an
 
 ---
 
+## Comments as documentation (code- and paper-facing)
+
+CARIS is a paper-facing artifact: the codebase and any downstream outputs
+derived from it (analyses, metrics, exported data) may inform academic work.
+Design and implement with medical sensibility and academic defensibility in
+mind — but without overengineering or excessive pedantry.
+
+Comments are first-class documentation for both future maintainers and paper
+writing. When making an important or non-trivial decision — a design choice, a
+calibration band/anchor, a tradeoff, a deviation, or anything whose rationale
+isn't obvious from the code — justify it in a comment, explaining *why* over
+*what*. Avoid unexplained "magic numbers"; when a constant is unavoidable,
+comment its source/justification. Keep rationale comments accurate — stale
+rationale is a bug, per the proactive-review rule above.
+
+---
+
+## Final repository content must be canonical, standalone, and commit-ready
+
+**This is a mandatory final-quality standard for every change.** Planning notes,
+scratch files, temporary implementation commentary, and working assumptions may
+exist during active development, but the final repository state must read as a
+finished product artifact: clean, current, self-contained, and suitable for a
+maintainer, reviewer, or academic supervisor to read without needing the history
+of how the change was discussed or produced.
+
+Do not leave final docs, comments, code, tests, commit-ready diffs, or other
+tracked artifacts written as an audit trail, meeting transcript, implementation
+journal, or progress report. Avoid process/provenance language such as who
+agreed to a design, which tool or reviewer suggested it, what phase of a chat
+produced it, whether something is "now implemented", or what will become
+canonical later. State the current design and rationale directly.
+
+Historical context belongs in final repository content only when it materially
+affects correct maintenance, migration, compatibility, or interpretation of
+results. Even then, write it as concise technical rationale, not as a narrative
+of the development process.
+
+Before presenting work as complete, and especially before anything the user may
+commit, perform a careful final self-review of the full diff and relevant
+surrounding files. Confirm that the implementation is correct, tests and docs are
+aligned, stale or temporary wording is removed, comments explain durable
+rationale rather than development history, and the repository reads as a
+coherent finished codebase rather than a record of the work session.
+
+---
+
 ## Work ethic and careful self-review
 
 After every single material code change, you **must** fully read back the diff/changes in full and rigorously, objectively review it for agreed/aligned intent as discussed with the user if applicable, that your changes landed correctly, that the changes themselves are correctly implemented and sane, comprehensive test coverage is added where appropriate, and that no new regressions are introduced.

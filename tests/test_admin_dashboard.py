@@ -1,10 +1,15 @@
 from decimal import Decimal
 
 from backend.admin_dashboard import (
+	ALL_ESCALATION_TYPES,
 	DEFAULT_ADMIN_TIME_WINDOW_KEY,
+	DEFAULT_DASHBOARD_VIEW,
+	DashboardPreferences,
 	_model_label,
 	_model_usage_rows_from_raw,
+	compute_effective_filters,
 	resolve_admin_time_window,
+	resolve_dashboard_persona,
 )
 
 
@@ -21,6 +26,85 @@ def test_resolve_admin_time_window_normalizes_case_and_whitespace() -> None:
 
 	assert window.key == "24h"
 	assert window.interval_sql == "24 hours"
+
+
+def test_escalation_type_vocabulary_is_consistent_across_modules() -> None:
+	# The calibration registry, the observability Literal, and the dashboard
+	# persona vocabulary must not drift apart (they are documented as a single
+	# source of truth derived from calibration).
+	from typing import get_args
+
+	from backend.calibration import ESCALATION_TYPES
+	from backend.observability import EscalationType
+
+	calibration_keys = tuple(info.key for info in ESCALATION_TYPES)
+	assert set(calibration_keys) == set(get_args(EscalationType))
+	assert set(calibration_keys) == set(ALL_ESCALATION_TYPES)
+
+
+def test_calibration_ladders_are_contiguous_and_cover_0_to_100() -> None:
+	from backend.calibration import (
+		CONFIDENCE_LADDER,
+		PRIORITY_LADDER,
+		SOURCE_AGREEMENT_LADDER,
+	)
+
+	for ladder in (PRIORITY_LADDER, CONFIDENCE_LADDER, SOURCE_AGREEMENT_LADDER):
+		assert len(ladder) == 10
+		assert ladder[0].low == 0
+		assert ladder[-1].high == 100
+		for previous, current in zip(ladder, ladder[1:]):
+			assert current.low == previous.high + 1
+
+
+def test_resolve_dashboard_persona_defaults_to_medical_for_unknown() -> None:
+	assert DEFAULT_DASHBOARD_VIEW == "medical"
+	assert resolve_dashboard_persona(None).key == "medical"
+	assert resolve_dashboard_persona("  ").key == "medical"
+	assert resolve_dashboard_persona("not-a-view").key == "medical"
+	# Retired lenses fall back to the default rather than erroring.
+	assert resolve_dashboard_persona("social").key == "medical"
+	assert resolve_dashboard_persona("technical").key == "medical"
+	assert resolve_dashboard_persona("SUPERADMIN").key == "superadmin"
+
+
+def test_dashboard_personas_are_two_lenses_only() -> None:
+	# Only Medical and Everything remain. Medical shows every patient-care
+	# escalation type but hides `security` (pure ops/abuse telemetry); Everything
+	# shows all types. Medical renders only the queue + the sources behind it.
+	from backend.admin_dashboard import dashboard_view_options
+
+	assert {p.key for p in dashboard_view_options()} == {"medical", "superadmin"}
+
+	medical = resolve_dashboard_persona("medical")
+	assert "security" not in medical.escalation_types
+	assert set(medical.escalation_types) == set(ALL_ESCALATION_TYPES) - {"security"}
+	assert medical.sections == frozenset({"escalations", "top_sources"})
+
+	everything = resolve_dashboard_persona("superadmin")
+	assert set(everything.escalation_types) == set(ALL_ESCALATION_TYPES)
+
+
+def test_compute_effective_filters_window_override_is_transient() -> None:
+	prefs = DashboardPreferences(
+		user_id="u" * 64,
+		dashboard_view="medical",
+		time_window_key="7d",
+		escalation_priority_threshold=30,
+	)
+	medical_types = ("medical", "mental", "social", "contact_request", "other")
+	# No override → persisted window; types/threshold always from prefs.
+	persisted = compute_effective_filters(prefs, None)
+	assert persisted.time_window.key == "7d"
+	assert persisted.priority_threshold == 30
+	assert persisted.escalation_types == medical_types
+	# A transient ?window= override changes only the window, not the prefs.
+	overridden = compute_effective_filters(prefs, "1h")
+	assert overridden.time_window.key == "1h"
+	assert overridden.priority_threshold == 30
+	assert overridden.escalation_types == medical_types
+	# An invalid/blank override falls back to the persisted window.
+	assert compute_effective_filters(prefs, "  ").time_window.key == "7d"
 
 
 def test_model_usage_rows_aggregate_equivalent_model_effort_labels() -> None:

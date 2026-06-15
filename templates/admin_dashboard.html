@@ -15,25 +15,7 @@
 </head>
 <body>
 	{% include "_navbar.html" %}
-{% macro user_label(username, user_id) -%}
-	{%- if username -%}
-		{{ username }}
-	{%- elif user_id -%}
-		<span class="mono">{{ user_id[:10] }}</span>
-	{%- else -%}
-		unknown
-	{%- endif -%}
-{%- endmacro %}
-
-{% macro private_text(text, mode, hash_value) -%}
-	{%- if text -%}
-		<div class="markdown-text" data-markdown>{{ text }}</div>
-	{%- elif hash_value -%}
-		<span class="mono">{{ mode }}: {{ hash_value[:16] }}</span>
-	{%- else -%}
-		n/a
-	{%- endif -%}
-{%- endmacro %}
+{% from "_admin_macros.html" import user_label, private_text %}
 
 {% macro seconds(value_ms) -%}
 	{{ "%.1f s"|format(value_ms / 1000) if value_ms is not none else "n/a" }}
@@ -89,67 +71,31 @@
 	</md-dialog>
 {%- endmacro %}
 
-{% macro escalation_table(escalations, time_window) -%}
-	<div class="table-wrap">
-		<table>
-			<thead>
-				<tr>
-					<th>Created</th>
-					<th>User</th>
-					<th>Type</th>
-					<th>Confidence</th>
-					<th>Status</th>
-					<th>Reason</th>
-					<th>Turn</th>
-					<th>Review</th>
-				</tr>
-			</thead>
-			<tbody>
-				{% for escalation in escalations %}
-					<tr>
-						<td>{{ escalation.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
-						<td>{{ user_label(escalation.username, escalation.user_id) }}</td>
-						<td>{{ escalation.escalation_type }}</td>
-						<td class="{{ 'text-danger' if escalation.confidence >= 75 else '' }}">{{ escalation.confidence }}</td>
-						<td class="{{ 'status-new' if escalation.review_status == 'new' else '' }}">{{ escalation.review_status }}</td>
-						<td class="private-text">{{ private_text(escalation.reason_text, escalation.reason_logging_mode, escalation.reason_hash) }}</td>
-						<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=escalation.turn_id) }}">Open</a></td>
-						<td>
-							{% set review_action = url_for('admin_escalation_review', escalation_id=escalation.escalation_id, window=time_window.key) if time_window.key != "all" else url_for('admin_escalation_review', escalation_id=escalation.escalation_id) %}
-							<form class="review-form" method="post" action="{{ review_action }}">
-								<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-								<input type="hidden" name="review_status" value="{{ 'read' if escalation.review_status == 'new' else 'new' }}">
-								<md-filled-button type="submit">
-									<md-icon slot="icon">{{ 'done' if escalation.review_status == 'new' else 'mark_email_unread' }}</md-icon>
-									{{ 'Mark as read' if escalation.review_status == 'new' else 'Mark as unread' }}
-								</md-filled-button>
-							</form>
-						</td>
-					</tr>
-				{% endfor %}
-			</tbody>
-		</table>
-	</div>
-{%- endmacro %}
-
 	<main class="shell shell-wide">
 		<header class="topbar">
 			<h1>CARIS Admin</h1>
-			<nav class="nav-actions" aria-label="Primary">
-				<md-outlined-button href="{{ url_for('admin_dashboard') }}">
-					<md-icon slot="icon">monitoring</md-icon>
-					Admin dashboard
-				</md-outlined-button>
-				<md-outlined-button href="{{ new_chat_url }}">
-					<md-icon slot="icon">add_comment</md-icon>
-					New chat
-				</md-outlined-button>
-			</nav>
 		</header>
 
-		<section class="dashboard-controls" aria-label="Dashboard filters">
-			<form class="filter-form" method="get" action="{{ url_for('admin_dashboard') }}" data-window-filter-form>
-				<md-outlined-select name="window" label="Window" value="{{ dashboard.time_window.key }}" data-window-select>
+		{% set window_overridden = dashboard.time_window.key != prefs.time_window_key %}
+		<section class="dashboard-controls" aria-label="Dashboard view">
+			{# View and time window persist server-side per admin via this CSRF
+			   POST (policies/admin_dashboard.md). The view is a lens, not access
+			   control. The escalation priority threshold lives with the queue
+			   below (it only filters escalations), but is carried here as a
+			   hidden field so saving the view/window does not reset it.
+			   ?window= can still transiently override the window without saving;
+			   clicking Apply saves the currently shown window. #}
+			<form class="filter-form" method="post" action="{{ url_for('admin_preferences') }}" data-prefs-form>
+				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+				<input type="hidden" name="escalation_priority_threshold" value="{{ prefs.escalation_priority_threshold }}">
+				<md-outlined-select name="dashboard_view" label="View" value="{{ persona.key }}">
+					{% for option in dashboard_view_options %}
+						<md-select-option value="{{ option.key }}" {{ "selected" if option.key == persona.key else "" }}>
+							<div slot="headline">{{ option.label }}</div>
+						</md-select-option>
+					{% endfor %}
+				</md-outlined-select>
+				<md-outlined-select name="time_window_key" label="Window" value="{{ dashboard.time_window.key }}">
 					{% for option in time_window_options %}
 						<md-select-option value="{{ option.key }}" {{ "selected" if option.key == dashboard.time_window.key else "" }}>
 							<div slot="headline">{{ option.label }}</div>
@@ -157,13 +103,17 @@
 					{% endfor %}
 				</md-outlined-select>
 				<md-filled-tonal-button type="submit">
-					<md-icon slot="icon">filter_alt</md-icon>
-					Apply
+					<md-icon slot="icon">visibility</md-icon>
+					Apply view
 				</md-filled-tonal-button>
 			</form>
-			<div class="filter-summary">{{ dashboard.time_window.label }}</div>
+			<div class="filter-summary">
+				{{ persona.label }} &middot; {{ dashboard.time_window.label }}
+				{% if window_overridden %}<span class="status-new"> &middot; temporary window (not saved)</span>{% endif %}
+			</div>
 		</section>
 
+		{% if "metrics" in visible_sections %}
 		<section class="metrics" aria-label="Summary metrics">
 			<div class="metric">
 				<div class="metric-label">Turns</div>
@@ -190,10 +140,13 @@
 				<div class="metric-value">{{ "%.1f"|format(dashboard.summary.avg_evidence_density) if dashboard.summary.avg_evidence_density is not none else "n/a" }}</div>
 				<div class="metric-sub">citations / 100 words</div>
 			</div>
-			<div class="metric{% if dashboard.summary.unread_escalation_count > 0 %} metric-alert{% endif %}">
-				<div class="metric-label">Unread Escalations</div>
-				<div class="metric-value">{{ dashboard.summary.unread_escalation_count }}</div>
-				<div class="metric-sub">{{ dashboard.summary.total_escalation_count }} total escalations</div>
+			{# Escalation headline reflects the active effective filters (persona
+			   types + priority threshold + window) so it never contradicts the
+			   queue below; the unfiltered window total is shown for context. #}
+			<div class="metric{% if dashboard.escalation_queue.new_row_count > 0 %} metric-alert{% endif %}">
+				<div class="metric-label">Open Escalations (filtered)</div>
+				<div class="metric-value">{{ dashboard.escalation_queue.new_row_count }}</div>
+				<div class="metric-sub">{{ dashboard.escalation_queue.new_groups|length }} chats &middot; {{ dashboard.summary.total_escalation_count }} total in window</div>
 			</div>
 			<div class="metric">
 				<div class="metric-label">LLM Cost</div>
@@ -246,7 +199,9 @@
 				<div class="metric-sub">{{ dashboard.summary.failed_turn_count }} failed, {{ dashboard.summary.iteration_cap_count }} capped</div>
 			</div>
 		</section>
+		{% endif %}
 
+		{% if "charts" in visible_sections %}
 		<section class="chart-grid" aria-label="Charts">
 			<div class="chart-panel">
 				<h2>Volume</h2>
@@ -273,28 +228,58 @@
 				<div class="chart-wrap chart-wrap-sm"><canvas id="modelChart"></canvas></div>
 			</div>
 		</section>
+		{% endif %}
 
-		<section class="section">
-			<h2>Escalations</h2>
-			{% set unread_escalations = dashboard.escalations|selectattr("review_status", "equalto", "new")|list %}
-			{% set read_escalations = dashboard.escalations|selectattr("review_status", "equalto", "read")|list %}
-			{% if unread_escalations %}
-				{{ escalation_table(unread_escalations, dashboard.time_window) }}
-			{% elif read_escalations %}
-				<div class="empty">No unread escalation rows.</div>
-			{% else %}
-				<div class="empty">No escalation rows.</div>
-			{% endif %}
-			{% if read_escalations %}
-				<details class="escalation-read-block">
-					<summary>Read escalations ({{ read_escalations|length }})</summary>
-					{{ escalation_table(read_escalations, dashboard.time_window) }}
-				</details>
-			{% endif %}
+		{% if "escalations" in visible_sections %}
+		<section class="section escalations-section" data-escalation-section data-poll-url="{{ url_for('admin_escalation_queue', window=dashboard.time_window.key) if dashboard.time_window.key != 'all' else url_for('admin_escalation_queue') }}">
+			<div class="escalations-header">
+				<h2>Escalations</h2>
+				{# Priority threshold is escalation-specific, so it lives here, next
+				   to the queue it filters. It posts to the same prefs endpoint and
+				   carries the current view/window as hidden fields so saving the
+				   threshold does not reset them. #}
+				<form class="escalations-threshold-form" method="post" action="{{ url_for('admin_preferences') }}" data-prefs-form>
+					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+					<input type="hidden" name="dashboard_view" value="{{ persona.key }}">
+					<input type="hidden" name="time_window_key" value="{{ dashboard.time_window.key }}">
+					<md-outlined-text-field
+						type="number"
+						name="escalation_priority_threshold"
+						label="Min priority"
+						min="0"
+						max="100"
+						step="1"
+						value="{{ prefs.escalation_priority_threshold }}"
+					></md-outlined-text-field>
+					<md-filled-tonal-button type="submit">
+						<md-icon slot="icon">filter_alt</md-icon>
+						Apply
+					</md-filled-tonal-button>
+				</form>
+			</div>
+			<details class="calibration-guide">
+				<summary>How is priority decided?</summary>
+				<p class="section-subtitle">Escalations below the Min priority you set are hidden here but still recorded. Priority is severity-dominant: a possibly-serious issue scores high even when CARIS is unsure. The bands below are the scale CARIS uses.</p>
+				<div class="table-wrap">
+					<table class="priority-guide-table">
+						<thead><tr><th>Score</th><th>Band</th><th>Meaning</th></tr></thead>
+						<tbody>
+							{% for band in priority_ladder %}
+								<tr class="priority-guide-row priority-guide-row-{{ band.low }}"><td>{{ band.low }}-{{ band.high }}</td><td>{{ band.label }}</td><td>{{ band.meaning }}</td></tr>
+							{% endfor %}
+						</tbody>
+					</table>
+				</div>
+			</details>
+			<div class="poll-status" data-poll-status role="status" aria-live="polite">Could not refresh the queue; keeping the last view and retrying.</div>
+			{% with queue = dashboard.escalation_queue, window_key = dashboard.time_window.key %}
+				{% include "_escalation_queue.html" %}
+			{% endwith %}
 		</section>
+		{% endif %}
 
 		<section class="section-grid">
-			<section class="section">
+			<section class="section"{{ "" if "model_usage" in visible_sections else " hidden" }}>
 				<h2>Model Usage</h2>
 				{% if dashboard.model_usage %}
 					<div class="table-wrap">
@@ -330,7 +315,7 @@
 				{% endif %}
 			</section>
 
-			<section class="section">
+			<section class="section"{{ "" if "cost" in visible_sections else " hidden" }}>
 				<h2>Highest Cost Turns</h2>
 				{% if dashboard.costly_turns %}
 					<div class="table-wrap">
@@ -370,7 +355,7 @@
 		</section>
 
 		<section class="section-grid">
-			<section class="section">
+			<section class="section"{{ "" if "claims_notes" in visible_sections else " hidden" }}>
 				<h2>Recent Claims, Assumptions, Open Questions</h2>
 				{% if dashboard.recent_text %}
 					<div class="table-wrap">
@@ -404,7 +389,7 @@
 				{% endif %}
 			</section>
 
-			<section class="section">
+			<section class="section"{{ "" if "evaluations" in visible_sections else " hidden" }}>
 				<h2>Recent Evaluations</h2>
 				{% if dashboard.recent_evaluations %}
 					<div class="table-wrap">
@@ -464,7 +449,7 @@
 		</section>
 
 		<section class="section-grid">
-			<section class="section">
+			<section class="section"{{ "" if "retrieval_quality" in visible_sections else " hidden" }}>
 				<h2>Retrieval Quality Signals</h2>
 				{% if dashboard.retrieval_issues %}
 					<div class="table-wrap">
@@ -513,7 +498,7 @@
 		</section>
 
 		<section class="section-grid">
-			<section class="section">
+			<section class="section"{{ "" if "recent_turns" in visible_sections else " hidden" }}>
 				<h2>Recent Turns</h2>
 				{% if dashboard.recent_turns %}
 					<div class="table-wrap">
@@ -557,7 +542,7 @@
 				{% endif %}
 			</section>
 
-			<section class="section">
+			<section class="section"{{ "" if "user_summary" in visible_sections else " hidden" }}>
 				<h2>User Summary <span class="section-subtitle">(top 30 by most recent turns)</span></h2>
 				{% if dashboard.user_summaries %}
 					<div class="table-wrap">
@@ -591,7 +576,7 @@
 		</section>
 
 		<section class="section-grid">
-			<section class="section">
+			<section class="section"{{ "" if "tool_usage" in visible_sections else " hidden" }}>
 				<h2>Tool Usage</h2>
 				{% if dashboard.tool_usage %}
 					<div class="table-wrap">
@@ -624,7 +609,7 @@
 			</section>
 		</section>
 
-		<section class="section">
+		<section class="section"{{ "" if "top_sources" in visible_sections else " hidden" }}>
 			<h2>Top Retrieved Sources</h2>
 			{% if dashboard.top_documents %}
 				<div class="table-wrap">
@@ -657,6 +642,20 @@
 		</section>
 	</main>
 
+	{# Informative failure modal for a user-initiated ack that did not persist.
+	   MD3 md-dialog (already loaded; no new dependency) per design_docs/system.md;
+	   the JS falls back to window.alert only if the dialog cannot open. #}
+	<md-dialog id="ack-error-dialog">
+		<div slot="headline">Couldn't update the escalation</div>
+		<div slot="content" data-ack-error-message>
+			The escalation review could not be saved. Nothing was changed. Please
+			check your connection and try again.
+		</div>
+		<div slot="actions">
+			<md-text-button data-ack-error-close>Close</md-text-button>
+		</div>
+	</md-dialog>
+
 	<script>
 		const activityData = {{ dashboard.charts.activity|tojson }};
 		const qualityData = {{ dashboard.charts.quality|tojson }};
@@ -688,7 +687,7 @@
 			};
 		}
 
-		function renderMarkdownFields() {
+		function hydrateMarkdownWithin(root) {
 			const markedApi = window.marked?.parse
 				? window.marked
 				: (window.marked?.marked ?? window.marked);
@@ -696,9 +695,13 @@
 				return;
 			}
 			markedApi.setOptions({ gfm: true, breaks: false });
-			for (const element of document.querySelectorAll("[data-markdown]")) {
+			for (const element of root.querySelectorAll("[data-markdown]")) {
 				element.innerHTML = DOMPurify.sanitize(markedApi.parse(element.textContent || ""));
 			}
+		}
+
+		function renderMarkdownFields() {
+			hydrateMarkdownWithin(document);
 		}
 
 		function wireConfidenceDialogs() {
@@ -730,25 +733,183 @@
 			}
 		}
 
-		function wireWindowFilter() {
-			const select = document.querySelector("[data-window-select]");
-			const form = document.querySelector("[data-window-filter-form]");
-			if (!select || !form) {
-				return;
-			}
-			select.addEventListener("change", () => {
-				if (typeof form.requestSubmit === "function") {
-					form.requestSubmit();
+		function showAckError(message) {
+			const dialog = document.getElementById("ack-error-dialog");
+			if (dialog) {
+				if (message) {
+					const body = dialog.querySelector("[data-ack-error-message]");
+					if (body) {
+						body.textContent = message;
+					}
+				}
+				if (typeof dialog.show === "function") {
+					dialog.show();
 					return;
 				}
-				form.submit();
+				dialog.setAttribute("open", "");
+				return;
+			}
+			// Fallback only if the MD3 dialog cannot open (design_docs/system.md).
+			window.alert(message || "The escalation review could not be saved.");
+		}
+
+		function wireAckErrorDialog() {
+			const dialog = document.getElementById("ack-error-dialog");
+			if (!dialog) {
+				return;
+			}
+			for (const closeButton of dialog.querySelectorAll("[data-ack-error-close]")) {
+				closeButton.addEventListener("click", () => {
+					if (typeof dialog.close === "function") {
+						dialog.close();
+					} else {
+						dialog.removeAttribute("open");
+					}
+				});
+			}
+		}
+
+		// Live polling of ONLY the escalation queue (queue + count). Other panels
+		// can stay stale until reload; multi-admin/multi-threshold staleness on
+		// the queue is the real problem (double review). Short HTTP polling, not
+		// SSE/WebSockets, per policies/concurrency.md Rule 5.
+		function wireEscalationQueue() {
+			const section = document.querySelector("[data-escalation-section]");
+			if (!section) {
+				return;
+			}
+			const pollUrl = section.dataset.pollUrl;
+			const statusEl = section.querySelector("[data-poll-status]");
+			const POLL_MS = 25000;
+			let inFlight = false;
+			let pendingForcedRefresh = false;
+
+			function csrfFor(form) {
+				const field = form.querySelector("[name=csrf_token]");
+				return field ? field.value : "";
+			}
+
+			async function refresh(force = false) {
+				if (!pollUrl) {
+					return false;
+				}
+				if (inFlight) {
+					if (force) {
+						pendingForcedRefresh = true;
+					}
+					return false;
+				}
+				// Background polls pause while hidden or while the admin is
+				// interacting with the queue (e.g. a focused ack button); a
+				// forced refresh (right after a successful ack) bypasses both so
+				// the acked group clears immediately.
+				if (!force) {
+					if (document.hidden) {
+						return false;
+					}
+					if (
+						section.contains(document.activeElement)
+						&& document.activeElement !== document.body
+						&& document.activeElement.tagName !== "BODY"
+					) {
+						return false;
+					}
+				}
+				inFlight = true;
+				let replaced = false;
+				try {
+					const resp = await fetch(pollUrl, {
+						headers: { "X-Requested-With": "fetch" },
+						credentials: "same-origin",
+					});
+					if (!resp.ok) {
+						throw new Error("poll status " + resp.status);
+					}
+					const html = await resp.text();
+					const tmp = document.createElement("div");
+					tmp.innerHTML = html.trim();
+					const fresh = tmp.querySelector("[data-escalation-queue]");
+					const current = section.querySelector("[data-escalation-queue]");
+					if (fresh && current) {
+						current.replaceWith(fresh);
+						hydrateMarkdownWithin(fresh);
+						wireAckForms(fresh);
+						replaced = true;
+					}
+					if (statusEl) {
+						statusEl.removeAttribute("data-poll-state");
+					}
+				} catch (err) {
+					// Keep last-good data; show a subtle non-modal retry hint and
+					// let the next interval try again (no modal storm).
+					if (statusEl) {
+						statusEl.setAttribute("data-poll-state", "stale");
+					}
+				} finally {
+					inFlight = false;
+					if (pendingForcedRefresh) {
+						pendingForcedRefresh = false;
+						window.setTimeout(() => {
+							refresh(true);
+						}, 0);
+					}
+				}
+				return replaced;
+			}
+
+			function wireAckForms(root) {
+				for (const form of root.querySelectorAll("[data-escalation-ack-form]")) {
+					form.addEventListener("submit", async (event) => {
+						event.preventDefault();
+						const button = form.querySelector("md-filled-button, md-outlined-button, button");
+						if (button) {
+							button.setAttribute("disabled", "");
+						}
+						const statusField = form.querySelector("[name=review_status]");
+						try {
+							const resp = await fetch(form.action, {
+								method: "POST",
+								headers: {
+									"Content-Type": "application/json",
+									"X-CSRF-Token": csrfFor(form),
+								},
+								credentials: "same-origin",
+								body: JSON.stringify({
+									scope: "group",
+									review_status: statusField ? statusField.value : "",
+								}),
+							});
+							if (!resp.ok) {
+								throw new Error("ack status " + resp.status);
+							}
+							const refreshed = await refresh(true);
+							if (!refreshed && button) {
+								button.removeAttribute("disabled");
+							}
+						} catch (err) {
+							if (button) {
+								button.removeAttribute("disabled");
+							}
+							showAckError();
+						}
+					});
+				}
+			}
+
+			wireAckForms(section);
+			document.addEventListener("visibilitychange", () => {
+				if (!document.hidden) {
+					refresh();
+				}
 			});
+			window.setInterval(refresh, POLL_MS);
 		}
 
 		window.addEventListener("load", () => {
 			renderMarkdownFields();
 			wireConfidenceDialogs();
-			wireWindowFilter();
+			wireAckErrorDialog();
+			wireEscalationQueue();
 			if (!window.Chart) {
 				return;
 			}

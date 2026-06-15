@@ -1,0 +1,86 @@
+{# Shared admin macros, imported by templates/admin_dashboard.html and the
+   live-polling partial templates/_escalation_queue.html so the escalation queue
+   has a single HTML-rendering source of truth (no duplicate client-side
+   rendering). #}
+
+{% macro user_label(username, user_id) -%}
+	{%- if username -%}
+		{{ username }}
+	{%- elif user_id -%}
+		<span class="mono">{{ user_id[:10] }}</span>
+	{%- else -%}
+		unknown
+	{%- endif -%}
+{%- endmacro %}
+
+{% macro private_text(text, mode, hash_value) -%}
+	{%- if text -%}
+		<div class="markdown-text" data-markdown>{{ text }}</div>
+	{%- elif hash_value -%}
+		<span class="mono">{{ mode }}: {{ hash_value[:16] }}</span>
+	{%- else -%}
+		n/a
+	{%- endif -%}
+{%- endmacro %}
+
+{# Priority band -> severity class for the badge/card color (chat.md calibration
+   bands: 81-100 critical, 61-80 high, 41-60 moderate, else low). #}
+{% macro priority_band_class(priority) -%}
+	{%- if priority >= 81 -%}critical
+	{%- elif priority >= 61 -%}high
+	{%- elif priority >= 41 -%}moderate
+	{%- else -%}low
+	{%- endif -%}
+{%- endmacro %}
+
+{# Renders aggregated per-chat escalation groups (Model A watermark) as a list of
+   cards. Each card is one (chat, type) group: the priority badge shows the
+   group's watermark (max priority over its contributing rows passing the active
+   filters), and the review button acks/un-acks the whole chat via scope=group,
+   carrying the effective window so the server recomputes identical filters. #}
+{% macro escalation_cards(groups, window_key) -%}
+	<ul class="escalation-cards">
+		{% for group in groups %}
+			{% set band = priority_band_class(group.priority)|trim %}
+			<li class="escalation-card escalation-card-{{ band }}{{ ' escalation-card-read' if group.review_status != 'new' else '' }}">
+				<div class="priority-badge priority-badge-{{ band }}" title="Priority {{ group.priority }} of 100">
+					<span class="priority-badge-value">{{ group.priority }}</span>
+					<span class="priority-badge-caption">priority</span>
+				</div>
+				<div class="escalation-card-body">
+					<div class="escalation-card-chips">
+						<span class="escalation-chip escalation-chip-type">{{ group.escalation_type|replace("_", " ") }}</span>
+						{% if group.review_status == "new" %}
+							<span class="escalation-chip escalation-chip-new">New</span>
+						{% else %}
+							<span class="escalation-chip escalation-chip-read">Reviewed</span>
+						{% endif %}
+						{% if group.contributing_count > 1 %}
+							<span class="escalation-chip">{{ group.contributing_count }} flagged turns</span>
+						{% endif %}
+					</div>
+					<div class="escalation-card-reason private-text">{{ private_text(group.reason_text, group.reason_logging_mode, group.reason_hash) }}</div>
+					<div class="escalation-card-meta">
+						{{ user_label(group.username, group.user_id) }} &middot; {{ group.created_at.strftime("%b %d, %Y %H:%M") }}
+					</div>
+					<div class="escalation-card-actions">
+						<md-outlined-button href="{{ url_for('admin_turn_detail', turn_id=group.representative_turn_id) }}">
+							<md-icon slot="icon">open_in_new</md-icon>
+							Open chat
+						</md-outlined-button>
+						{% set review_action = url_for('admin_escalation_review', escalation_id=group.representative_escalation_id, window=window_key) if window_key != "all" else url_for('admin_escalation_review', escalation_id=group.representative_escalation_id) %}
+						<form class="review-form" method="post" action="{{ review_action }}" data-escalation-ack-form>
+							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+							<input type="hidden" name="scope" value="group">
+							<input type="hidden" name="review_status" value="{{ 'read' if group.review_status == 'new' else 'new' }}">
+							<md-outlined-button type="submit">
+								<md-icon slot="icon">{{ 'done' if group.review_status == 'new' else 'mark_email_unread' }}</md-icon>
+								{{ 'Mark chat read' if group.review_status == 'new' else 'Mark chat unread' }}
+							</md-outlined-button>
+						</form>
+					</div>
+				</div>
+			</li>
+		{% endfor %}
+	</ul>
+{%- endmacro %}

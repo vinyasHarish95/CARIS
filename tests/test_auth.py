@@ -62,6 +62,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_turn_notes="test_auth_chat_turn_notes",
 	chat_turn_evaluations="test_auth_chat_turn_evaluations",
 	chat_turn_escalations="test_auth_chat_turn_escalations",
+	admin_dashboard_preferences="test_auth_admin_dashboard_preferences",
 )
 
 
@@ -337,7 +338,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 						"escalations": [
 							{
 								"type": "medical",
-								"confidence": 95,
+								"priority": 95,
 								"reason": "Needs review.",
 							}
 						],
@@ -387,6 +388,18 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 			chat_job_response = _wait_for_job(
 				client,
 				chat_response.get_json()["poll_url"],
+			)
+			# This test verifies the full operational dashboard renders; the
+			# default Medical lens intentionally shows only the queue + sources,
+			# so switch to the Everything lens (threshold 0, all-time) first.
+			client.post(
+				"/admin/preferences",
+				data={
+					"dashboard_view": "superadmin",
+					"time_window_key": "all",
+					"escalation_priority_threshold": "0",
+				},
+				headers={"X-CSRF-Token": csrf_token},
 			)
 			admin_response = client.get("/admin")
 			rag_status_response = client.get("/rag/status")
@@ -462,10 +475,9 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert admin_response.status_code == 200
 		assert rag_status_response.status_code == 200
 		assert b"CARIS Admin" in admin_response.data
-		assert b"Admin dashboard" in admin_response.data
-		assert b"New chat" in admin_response.data
-		assert b"Dashboard filters" in admin_response.data
-		assert b'md-outlined-select name="window"' in admin_response.data
+		assert b"Dashboard view" in admin_response.data
+		assert b'md-outlined-select name="time_window_key"' in admin_response.data
+		assert b'md-outlined-select name="dashboard_view"' in admin_response.data
 		assert b"Last 1h" in admin_response.data
 		assert b"Last 24h" in admin_response.data
 		assert b"Last 3d" in admin_response.data
@@ -473,7 +485,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"Last 14d" in admin_response.data
 		assert b"Last 30d" in admin_response.data
 		assert b"All time" in admin_response.data
-		assert b"filter_alt" in admin_response.data
+		assert b"Apply" in admin_response.data
 		assert b"160.8K" in admin_response.data
 		assert b"154.7K in, 6.1K out" in admin_response.data
 		assert b"calls captured" in admin_response.data
@@ -484,7 +496,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"gpt-5.4-2026-03-05 (low)" in admin_response.data
 		assert b'const scoreBucketOrder = ["0-24", "25-49"' in admin_response.data
 		assert b"bucketPercents" in admin_response.data
-		assert b"Mark as read" in admin_response.data
+		assert b"Mark chat read" in admin_response.data
 		assert b"Review note" not in admin_response.data
 		assert b">Save<" not in admin_response.data
 		assert b"captured from Responses usage" not in admin_response.data
@@ -514,7 +526,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"/admin/turns/" in admin_response.data
 		assert turn_detail_response.status_code == 200
 		assert b"CARIS Turn Detail" in turn_detail_response.data
-		assert b"Admin dashboard" in turn_detail_response.data
+		assert b"Back to dashboard" in turn_detail_response.data
 		assert b"Turn Row" in turn_detail_response.data
 		assert b"Tool Calls" in turn_detail_response.data
 		assert b'class="review-form"' not in turn_detail_response.data
@@ -526,12 +538,12 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"Admin dashboard" in chat_page_response.data
 		assert mark_read_response.status_code == 303
 		assert mark_read_response.headers["Location"] == "/admin"
-		assert b"Read escalations (1)" in read_admin_response.data
-		assert b"Mark as unread" in read_admin_response.data
+		assert b"Reviewed chats (1)" in read_admin_response.data
+		assert b"Mark chat unread" in read_admin_response.data
 		assert mark_unread_json_response.status_code == 200
 		assert mark_unread_json_response.get_json() == {"status": "ok"}
 		assert review_status_after_json == "new"
-		assert b"Mark as read" in unread_admin_response.data
+		assert b"Mark chat read" in unread_admin_response.data
 		assert window_admin_response.status_code == 200
 		assert b'value="1h"' in window_admin_response.data
 		assert (
@@ -541,6 +553,111 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert mark_read_window_response.status_code == 303
 		assert mark_read_window_response.headers["Location"] == "/admin?window=1h"
 		assert seen_user_ids == [user.user_id]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		create_user(
+			"admin",
+			"correct horse battery staple",
+			"admin",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		app = create_app(
+			auth_enabled=True,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+		with app.test_client() as client:
+			csrf_token = _extract_csrf_token(client.get("/login").data)
+			client.post(
+				"/login",
+				json={
+					"username": "admin",
+					"password": "correct horse battery staple",
+				},
+				headers={"X-CSRF-Token": csrf_token},
+			)
+
+			# Fresh admin defaults to the focused Medical lens.
+			default_admin = client.get("/admin")
+			assert default_admin.status_code == 200
+			assert b'value="medical"' in default_admin.data
+			assert b"Medical" in default_admin.data
+			# Medical hides operational metrics/charts but keeps queue + sources.
+			assert b"Score Distributions" not in default_admin.data
+			assert b"Open Escalations (filtered)" not in default_admin.data
+			assert b"data-escalation-queue" in default_admin.data
+			assert b"Top Retrieved Sources" in default_admin.data
+
+			# The Apply control persists the knobs server-side per admin.
+			save_response = client.post(
+				"/admin/preferences",
+				data={
+					"dashboard_view": "superadmin",
+					"time_window_key": "7d",
+					"escalation_priority_threshold": "42",
+				},
+				headers={"X-CSRF-Token": csrf_token},
+			)
+			assert save_response.status_code == 303
+
+			persisted = client.get("/admin")
+			assert b"Everything" in persisted.data
+			assert b'value="superadmin"' in persisted.data
+			assert b'value="42"' in persisted.data
+			# Everything restores the operational dashboard sections.
+			assert b"Score Distributions" in persisted.data
+			assert b"Open Escalations (filtered)" in persisted.data
+			assert b"data-escalation-queue" in persisted.data
+
+			# Missing or blank threshold input preserves the existing threshold.
+			missing_threshold_response = client.post(
+				"/admin/preferences",
+				data={
+					"dashboard_view": "medical",
+					"time_window_key": "all",
+				},
+				headers={"X-CSRF-Token": csrf_token},
+			)
+			assert missing_threshold_response.status_code == 303
+			missing_threshold = client.get("/admin")
+			assert b'value="medical"' in missing_threshold.data
+			assert b'value="42"' in missing_threshold.data
+
+			blank_threshold_response = client.post(
+				"/admin/preferences",
+				data={
+					"dashboard_view": "superadmin",
+					"time_window_key": "7d",
+					"escalation_priority_threshold": "",
+				},
+				headers={"X-CSRF-Token": csrf_token},
+			)
+			assert blank_threshold_response.status_code == 303
+			blank_threshold = client.get("/admin")
+			assert b'value="superadmin"' in blank_threshold.data
+			assert b'value="42"' in blank_threshold.data
+
+			# ?window= transiently overrides the window without persisting it.
+			override = client.get("/admin?window=1h")
+			assert b"temporary window (not saved)" in override.data
+			# The persisted window is unchanged on a plain reload.
+			assert b"temporary window (not saved)" not in client.get("/admin").data
+
+			# The live-polling partial renders standalone and honors the window.
+			queue_partial = client.get("/admin/escalations-queue")
+			assert queue_partial.status_code == 200
+			assert b"data-escalation-queue" in queue_partial.data
+			windowed_partial = client.get("/admin/escalations-queue?window=1h")
+			assert windowed_partial.status_code == 200
+			assert b"data-escalation-queue" in windowed_partial.data
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

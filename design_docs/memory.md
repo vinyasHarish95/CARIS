@@ -1,10 +1,6 @@
-Memory is important and high-ROI for personalized context and providing relevant responses.
-
-From early demos and feedback, it also seems to be a common expectation, since ChatGPT and similar have memory.
-
-However, memory is non-trivial to implement as there are many ways to design it, and no system has perfect recall.
-
-Below is the design for CARIS' memory system, which is intentionally minimal to focus on correctness and reliability.
+Memory gives CARIS durable user context for personalization and continuity.
+The design is intentionally minimal because memory systems can create stale,
+over-broad, or incorrect context when they try to remember too much.
 
 ---
 
@@ -47,20 +43,19 @@ update/delete operations must refer to an existing ID.
 
 ## Usage
 
-The memory is always injected into the system prompt of chats dynamically, i.e., it is always up-to-date.
-
-To be clear: if in a chat, a user sends a message, and CARIS updates memory, then on the subsequent turn, the latest memory is injected.
-
-Basically: always put the latest memory into system prompt on each turn.
+Memory is injected into the system prompt for each chat turn. When CARIS applies
+a memory update after one turn, the next turn receives the updated memory.
 
 ## Concise
 
-Since this memory surface will be injected into every chat, it should be concise and cut the fluff.
+Because this memory surface is injected into every chat, entries should be
+concise and unambiguous.
 
-Use terse, concise language (but without dropping meaning or creating material ambiguities); user doesn't directly see memory, so this is OK.
+Use terse language without dropping meaning or creating material ambiguities.
+The user does not directly see memory entries, but they must remain accurate and
+understandable to maintainers and future model turns.
 
-No max item count, max item length, or other hard memory limits are specified
-for now.
+No max item count, max item length, or other hard memory limits are specified.
 
 ## Storage
 

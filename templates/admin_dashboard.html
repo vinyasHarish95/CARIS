@@ -76,15 +76,12 @@
 			<h1>CARIS Admin</h1>
 		</header>
 
-		{% set window_overridden = dashboard.time_window.key != prefs.time_window_key %}
 		<section class="dashboard-controls" aria-label="Dashboard view">
 			{# View and time window persist server-side per admin via this CSRF
 			   POST (policies/admin_dashboard.md). The view is a lens, not access
 			   control. The escalation priority threshold lives with the queue
 			   below (it only filters escalations), but is carried here as a
-			   hidden field so saving the view/window does not reset it.
-			   ?window= can still transiently override the window without saving;
-			   clicking Apply saves the currently shown window. #}
+			   hidden field so saving the view/window does not reset it. #}
 			<form class="filter-form" method="post" action="{{ url_for('admin_preferences') }}" data-prefs-form>
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 				<input type="hidden" name="escalation_priority_threshold" value="{{ prefs.escalation_priority_threshold }}">
@@ -109,7 +106,6 @@
 			</form>
 			<div class="filter-summary">
 				{{ persona.label }} &middot; {{ dashboard.time_window.label }}
-				{% if window_overridden %}<span class="status-new"> &middot; temporary window (not saved)</span>{% endif %}
 			</div>
 		</section>
 
@@ -231,7 +227,7 @@
 		{% endif %}
 
 		{% if "escalations" in visible_sections %}
-		<section class="section escalations-section" data-escalation-section data-poll-url="{{ url_for('admin_escalation_queue', window=dashboard.time_window.key) if dashboard.time_window.key != 'all' else url_for('admin_escalation_queue') }}">
+		<section class="section escalations-section" data-escalation-section data-poll-url="{{ url_for('admin_escalation_queue') }}">
 			<div class="escalations-header">
 				<h2>Escalations</h2>
 				{# Priority threshold is escalation-specific, so it lives here, next
@@ -272,7 +268,7 @@
 				</div>
 			</details>
 			<div class="poll-status" data-poll-status role="status" aria-live="polite">Could not refresh the queue; keeping the last view and retrying.</div>
-			{% with queue = dashboard.escalation_queue, window_key = dashboard.time_window.key %}
+			{% with queue = dashboard.escalation_queue %}
 				{% include "_escalation_queue.html" %}
 			{% endwith %}
 		</section>

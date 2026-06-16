@@ -1,7 +1,7 @@
 {# Live-pollable escalation queue partial. Rendered both inside
    admin_dashboard.html and standalone by the polling endpoint, so the queue
    the admin sees and the queue the poll swaps in are byte-identical. Requires
-   `queue` (EscalationQueue) and `window_key` in context. #}
+   `queue` (EscalationQueue) in context. #}
 {% from "_admin_macros.html" import escalation_cards %}
 <div
 	data-escalation-queue
@@ -9,7 +9,7 @@
 	data-new-row-count="{{ queue.new_row_count }}"
 >
 	{% if queue.new_groups %}
-		{{ escalation_cards(queue.new_groups, window_key) }}
+		{{ escalation_cards(queue.new_groups) }}
 	{% elif queue.read_groups %}
 		<div class="empty">No open escalations. You're all caught up.</div>
 	{% else %}
@@ -18,7 +18,7 @@
 	{% if queue.read_groups %}
 		<details class="escalation-read-block">
 			<summary>Reviewed chats ({{ queue.read_groups|length }})</summary>
-			{{ escalation_cards(queue.read_groups, window_key) }}
+			{{ escalation_cards(queue.read_groups) }}
 		</details>
 	{% endif %}
 </div>

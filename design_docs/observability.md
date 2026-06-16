@@ -1,4 +1,7 @@
-The smallest "unit" of an observable statistic is a chat message/turn. Specifically, this is from when the user sends an input, to when the LLM calls `response_to_user`. These units can then be aggregated across chats, then users, then all users, etc. for composite/broad monitoring and observability. But conceptually, we focus on a single chat message/turn to clearly define what we keep track of.
+The smallest observable unit is one chat turn: from the user submitting an
+input until the LLM calls `response_to_user`. Turn-level observations can be
+aggregated across chats, users, and the full deployment for broader monitoring,
+but the schema is defined around the single-turn unit.
 
 ## Tool use statistics
 
@@ -18,7 +21,8 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
 
    - for each such, e.g. "use chlorhexidine soap", how many/which citations were used to generate/support this part of the response?
    - furthermore, what were the used similarity scores, source document attribution, etc.?
-   - these stats will probably be a list of (possibly nested) dicts
+   - these stats are stored as structured dictionaries where the relationship
+     between claims and supporting evidence is not naturally tabular
 
 4. evidence density: number of citations per 100 words
 5. assumptions: a list of assumptions that were used in generating this response, if any
@@ -60,15 +64,12 @@ The smallest "unit" of an observable statistic is a chat message/turn. Specifica
    - `contact_request`: the patient explicitly asks for human contact or to speak to a real person (explicit user intent, not model inference)
    - `other`: a review-worthy issue genuinely outside the named categories
 
-   The escalation score is `priority` (renamed from `confidence`): the model
-   reads this field name when self-scoring, so a precise, unambiguous name
-   avoids subconscious miscuing and de-conflicts the three distinct confidence
-   scores in the system. `priority` is severity-dominant and scored against the
-   shared anchored 0-100 ladder; the ladders for all three live self-scored
-   scales (priority, response confidence, source agreement) are the single
-   source of truth in `backend/calibration.py`, rendered into both the
-   SimpleChat prompt and the admin dashboard's calibration guide. See
-   `design_docs/escalation_monitoring.md` for the full calibration design.
+   The escalation score is `priority`: a severity-dominant 0-100 review
+   urgency score. The three live self-scored scales (priority, response
+   confidence, source agreement) share anchored ladders from
+   `backend/calibration.py`, rendered into both the SimpleChat prompt and the
+   admin dashboard calibration guide. See
+   `design_docs/escalation_monitoring.md` for the calibration design.
 
 # Database tables/schemas
 
@@ -456,12 +457,12 @@ CREATE TABLE admin_dashboard_preferences (
 );
 ```
 
-The escalation queue is aggregated per chat for review: the dashboard groups
-escalations by `(chat_id_hash, escalation_type)` and shows a priority
-**watermark** (the max `priority` over the group's contributing rows that pass
-the reviewing admin's effective filters), with a representative turn and a
-contributing-turn count. Grouped acknowledgement marks only the rows the acking
-admin can currently see (priority ≥ threshold, in-persona type, within the active
+The escalation queue is aggregated per chat for review. The dashboard groups
+visible escalation rows by `chat_id_hash`, shows the highest priority among
+visible non-read rows in that chat, and includes one detail row per escalation
+type using that type's highest-priority visible escalation.
+Grouped acknowledgement marks only the rows the acking
+admin can currently see (priority >= threshold, in-persona type, within the active
 time window); per-row storage in `chat_turn_escalations` stays the durable
 review record.
 See `design_docs/escalation_monitoring.md` and `policies/admin_dashboard.md`.
@@ -494,7 +495,7 @@ Using the above collected info, the admin/medical-facing dashboard can show:
 1. per-user and across-user volume, response latency, and tool usage
 2. retrieval quality metrics, including low-confidence retrievals, source spread, and documents most frequently cited
 3. response grounding metrics, including citation density, unsupported/weakly supported claims, source agreement, and confidence
-4. escalation queues for mental, medical, social, security, contact_request, and other review categories, aggregated per chat by priority watermark
+4. escalation queues for mental, medical, social, security, contact_request, and other review categories, aggregated per chat by highest visible priority
 5. recent claims, assumptions, and open questions that indicate missing patient context or missing RAG source coverage
 6. model, token, image, and estimated-cost accounting by day, turn, and model
 

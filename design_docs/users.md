@@ -74,7 +74,7 @@ requires the current password.
 patient-facing CARIS access for `role = 'user'` accounts. Admin accounts do not
 use this gate. The current agreement covers storing typed input in plaintext for
 downstream debugging and research analysis. Passwords and other credentials are
-still never stored in plaintext, obviously.
+still never stored in plaintext.
 
 ```sql
 CREATE TABLE user_data_consents (

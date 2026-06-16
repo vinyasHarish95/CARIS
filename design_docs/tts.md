@@ -25,7 +25,7 @@ In scope:
 - Reading the clean spoken prose of a response (not its markup, citations, or
   reference list).
 
-Out of scope (for now):
+Out of scope:
 
 - Auto-playing responses (see [Alternatives considered](#alternatives-considered)).
 - Reading user messages aloud.
@@ -114,11 +114,11 @@ sees written.
   discouraged by `policies/concurrency.md` (Rule 5); the background-job +
   polling pattern below means the client fetches the finished bytes, not a
   streamed body.
-- Synthesis is **not** a generative completion call, so — like embeddings
+- Synthesis is **not** a generative completion call. Like embeddings
   (`backend.rag.embeddings.embed_texts`) and transcription
-  (`backend.transcription.transcribe_audio`) — it gets its own canonical entry
-  point (`backend.tts.synthesize_speech`), and `policies/llm.md` is extended to
-  carve TTS out alongside transcription.
+  (`backend.transcription.transcribe_audio`), it has its own canonical entry
+  point (`backend.tts.synthesize_speech`). `policies/llm.md` carves TTS out
+  alongside transcription.
 
 ---
 
@@ -137,9 +137,9 @@ Rule 5: short HTTP requests and polling, no held-open transports).
    URL immediately.
 3. The browser polls the job status until it is finished or failed.
 4. When finished, the client fetches the audio **as binary** from a dedicated
-   audio endpoint (`audio/mpeg`) — audio bytes are never base64-encoded into
-   JSON status payloads — and plays it. The fetched audio is kept in the browser
-   for the session so replays do not re-synthesize.
+   audio endpoint (`audio/mpeg`); audio bytes are never base64-encoded into JSON
+   status payloads. The browser plays the fetched audio and keeps it for the
+   session so replays do not re-synthesize.
 
 The TTS background work is **independent of the per-chat turn queue**. Chat turns
 are serialized per chat to keep transcript order linear; TTS changes no chat
@@ -245,8 +245,8 @@ Consistent with `policies` and `design_docs/observability.md`:
 
 # Future Work
 
-- Persistent audio reuse (keyed by message + voice), if cost/latency warrants —
-  would require an approved `policies/cache.md` exception, like
+- Persistent audio reuse (keyed by message + voice), if cost/latency warrants
+  it. This would require an approved `policies/cache.md` exception, like
   `pdf_visual_assets`.
 - Chunked synthesis to read very long responses in full.
 - Per-user voice and playback-speed preferences (profile/memory backed) and a
@@ -261,6 +261,6 @@ Consistent with `policies` and `design_docs/observability.md`:
   streaming): <https://developers.openai.com/api/docs/guides/text-to-speech>
 - **gpt-4o-mini-tts model reference** (status, snapshots, ~2000-token input
   limit): <https://developers.openai.com/api/docs/models/gpt-4o-mini-tts>
-- **MDN — HTMLAudioElement / `Audio()` playback:**
+- **MDN - HTMLAudioElement / `Audio()` playback:**
   <https://developer.mozilla.org/en-US/docs/Web/API/HTMLAudioElement>
 - **Material Web:** <https://material-web.dev/>

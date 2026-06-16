@@ -42,9 +42,8 @@ ALL_ESCALATION_TYPES: tuple[str, ...] = tuple(
 # instead of the full operational dataset by default. All personas remain
 # role='admin'; the preference is named `dashboard_view` (not `user_type`)
 # precisely so future readers do not mistake it for access control. Enforced
-# authz would be a separate, larger design and is explicitly out of scope
-# (design_docs/escalation_monitoring.md section 3,
-# policies/admin_dashboard.md).
+# authz would be a separate, larger design and is explicitly out of scope. See
+# design_docs/escalation_monitoring.md and policies/admin_dashboard.md.
 #
 # Section keys gate the content sections of templates/admin_dashboard.html.
 DASHBOARD_SECTIONS: tuple[str, ...] = (
@@ -131,12 +130,10 @@ class DashboardPreferences:
 @dataclass(frozen=True)
 class EffectiveEscalationFilters:
 	"""Server-computed filters applied identically to the rendered page, the
-	polling partial, and grouped ack, so all three always see the same rows
-	(design_docs/escalation_monitoring.md section 3).
+	polling partial, and grouped ack, so all three always see the same rows.
 
-	`escalation_types` and `priority_threshold` come only from persisted prefs
-	(never trusted from the client); `time_window` is the transient `?window=`
-	override when present, else the persisted window.
+	All fields come from persisted per-admin preferences. Review actions and
+	polling recompute the filters server-side instead of trusting client state.
 	"""
 
 	escalation_types: tuple[str, ...]
@@ -146,20 +143,12 @@ class EffectiveEscalationFilters:
 
 def compute_effective_filters(
 	prefs: DashboardPreferences,
-	window_override_key: str | None = None,
 ) -> EffectiveEscalationFilters:
 	persona = resolve_dashboard_persona(prefs.dashboard_view)
-	# Only the time window may be overridden transiently via the query string;
-	# the override is still validated. View/types/threshold are recomputed from
-	# prefs and never trusted from the client.
-	if isinstance(window_override_key, str) and window_override_key.strip():
-		time_window = resolve_admin_time_window(window_override_key)
-	else:
-		time_window = resolve_admin_time_window(prefs.time_window_key)
 	return EffectiveEscalationFilters(
 		escalation_types=persona.escalation_types,
 		priority_threshold=prefs.escalation_priority_threshold,
-		time_window=time_window,
+		time_window=resolve_admin_time_window(prefs.time_window_key),
 	)
 
 
@@ -364,44 +353,49 @@ class RecentTurnRow:
 
 
 @dataclass(frozen=True)
-class EscalationGroupRow:
-	"""One presentation-layer escalation group (Model A watermark aggregation).
+class EscalationGroupItem:
+	"""Highest-priority visible escalation for one type inside a chat group."""
 
-	Storage stays per-turn in chat_turn_escalations as the durable review record;
-	repeated flags in one chat are collapsed here at the presentation layer by
-	grouping on (chat_id_hash, escalation_type). See
-	design_docs/escalation_monitoring.md section 4.
-	"""
-
-	chat_id_hash: str
 	escalation_type: str
-	username: str | None
-	user_id: str | None
-	# Watermark: MAX(priority) over this group's rows of `review_status` that pass
-	# the effective filters.
 	priority: int
-	# Number of contributing rows in this group (same status, passing filters).
-	contributing_count: int
-	review_status: str
-	# Representative = the max-priority contributing row, tie-broken to the most
-	# recent turn_idx (deterministic for reproducibility). Its reason and turn are
-	# shown; NOT the latest turn's.
-	representative_escalation_id: str
-	representative_turn_id: str
 	created_at: datetime
+	turn_id: str
 	reason_hash: str
 	reason_logging_mode: str
 	reason_text: str | None
 
 
 @dataclass(frozen=True)
+class EscalationGroupRow:
+	"""One dashboard review card for a chat with visible escalations."""
+
+	chat_id_hash: str
+	username: str | None
+	user_id: str | None
+	# Card priority: highest priority over this chat's visible rows at this status.
+	priority: int
+	# Number of contributing rows in this chat/status group.
+	contributing_count: int
+	review_status: str
+	# Representative = max-priority row, tie-broken to the most recent turn_idx.
+	representative_escalation_id: str
+	representative_turn_id: str
+	created_at: datetime
+	items: tuple[EscalationGroupItem, ...]
+
+	@property
+	def escalation_types(self) -> tuple[str, ...]:
+		return tuple(item.escalation_type for item in self.items)
+
+
+@dataclass(frozen=True)
 class EscalationQueue:
 	"""Aggregated escalation queue plus filtered row counts.
 
-	`new_groups`/`read_groups` are per-(chat, type) groups; a group is "read"
-	only when it has no still-`new` rows passing the active filters, so a group
-	never appears in both lists. Row counts are over rows passing the effective
-	filters and back the headline metric so it cannot contradict the queue.
+	`new_groups`/`read_groups` are per-chat groups. A chat is "read" only when it
+	has no still-`new` rows passing the active filters, so it never appears in both
+	lists. Row counts are over rows passing the effective filters and back the
+	headline metric so it cannot contradict the queue.
 	"""
 
 	new_groups: tuple[EscalationGroupRow, ...]
@@ -760,15 +754,13 @@ def update_escalation_group_review(
 ) -> int:
 	"""Grouped ack/un-ack for the escalation queue.
 
-	Marks every row of the representative's (chat_id_hash, escalation_type) group
-	whose current status is the opposite of the target AND that satisfies ALL the
-	active effective filters (priority >= threshold, in-persona type, within the
-	time window). `review_status` is global per row, but per-admin thresholds and
-	per-page windows mean an admin can only mark-read what they can actually see;
-	sub-threshold or out-of-window rows (and rows of a type outside this admin's
-	persona) stay untouched for an admin with a wider lens. See
-	design_docs/escalation_monitoring.md section 4. Returns the number of rows
-	changed, and is a safe no-op on a re-ack or an already-target row.
+	Marks every visible row in the representative's chat whose current status is
+	the opposite of the target and that satisfies all active effective filters
+	(priority >= threshold, in-persona type, within the saved time window).
+	`review_status` is global per row, but per-admin thresholds mean an admin can
+	only mark-read what they can actually see. Sub-threshold or out-of-persona
+	rows stay untouched for a wider lens. Returns the number of rows changed, and
+	is a safe no-op on a repeated request.
 	"""
 
 	tables.validate()
@@ -780,12 +772,12 @@ def update_escalation_group_review(
 	reviewer = reviewer_user_id if target_status == "read" else None
 
 	def _update(conn) -> int:
-		# Resolve the group identity (chat_id_hash + type) from the representative
-		# escalation. We never trust a client-supplied chat hash/type.
+		# Resolve the chat identity from the representative escalation. The client
+		# sends only the representative ID; chat membership is server-owned.
 		identity = conn.execute(
 			sql.SQL(
 				"""
-				SELECT t.chat_id_hash, es.escalation_type
+				SELECT t.chat_id_hash
 				FROM {escalations} es
 				JOIN {turns} t ON t.turn_id = es.turn_id
 				WHERE es.escalation_id = %s
@@ -798,10 +790,7 @@ def update_escalation_group_review(
 		).fetchone()
 		if identity is None:
 			return 0
-		chat_id_hash, escalation_type = identity[0], identity[1]
-		# You can only act on a group your lens can see.
-		if escalation_type not in filters.escalation_types:
-			return 0
+		chat_id_hash = identity[0]
 		cursor = conn.execute(
 			sql.SQL(
 				"""
@@ -813,8 +802,8 @@ def update_escalation_group_review(
 				FROM {turns} t
 				WHERE es.turn_id = t.turn_id
 					AND t.chat_id_hash = %s
-					AND es.escalation_type = %s
 					AND es.review_status = %s
+					AND es.escalation_type = ANY(%s)
 					AND es.priority >= %s
 					AND {time_window}
 				"""
@@ -828,8 +817,8 @@ def update_escalation_group_review(
 				target_status,
 				reviewer,
 				chat_id_hash,
-				escalation_type,
 				source_status,
+				list(filters.escalation_types),
 				filters.priority_threshold,
 			),
 		)
@@ -1155,7 +1144,7 @@ def load_escalation_queue(
 
 	Avoids recomputing the whole dashboard on every poll; the queue is the only
 	view that suffers from multi-admin staleness (double review), so it is the
-	only thing polled (design_docs/escalation_monitoring.md section 6).
+	only thing polled.
 	"""
 
 	tables.validate()
@@ -1169,15 +1158,13 @@ def _load_escalation_queue(
 	tables: ObservabilityTableNames,
 	filters: EffectiveEscalationFilters,
 ) -> EscalationQueue:
-	"""Load the escalation queue as per-(chat, type) watermark groups.
+	"""Load the escalation queue as per-chat review groups.
 
-	Model A (presentation-only) aggregation, scoped by the effective filters
-	(escalation types from the persona, priority threshold, and time window).
-	For each (chat_id_hash, escalation_type, review_status) partition we take the
-	representative row by `row_number()` ordered by priority desc then most
-	recent turn_idx (deterministic tie-break) and the partition's contributing
-	count. A group is presented as "read" only when it has no still-`new` rows
-	passing the filters, so it never appears in both lists.
+	Storage remains one row per turn/type escalation. The dashboard groups those
+	rows by chat, uses the highest-priority visible row for the card priority,
+	and includes one table item per escalation type using that type's
+	highest-priority visible row. A chat is presented as read only when it has no
+	still-new rows passing the active filters, so it never appears in both lists.
 	"""
 
 	rows = conn.execute(
@@ -1209,13 +1196,18 @@ def _load_escalation_queue(
 				SELECT
 					f.*,
 					count(*) OVER (
-						PARTITION BY chat_id_hash, escalation_type, review_status
+						PARTITION BY chat_id_hash, review_status
 					) AS contributing_count,
 					row_number() OVER (
-						PARTITION BY chat_id_hash, escalation_type, review_status
+						PARTITION BY chat_id_hash, review_status
 						ORDER BY priority DESC, turn_idx DESC, created_at DESC,
 							escalation_id DESC
-					) AS rep_rank
+					) AS rep_rank,
+					row_number() OVER (
+						PARTITION BY chat_id_hash, review_status, escalation_type
+						ORDER BY priority DESC, turn_idx DESC, created_at DESC,
+							escalation_id DESC
+					) AS type_rank
 				FROM filtered f
 			)
 			SELECT
@@ -1231,9 +1223,11 @@ def _load_escalation_queue(
 				reason_logging_mode,
 				reason_text,
 				user_id,
-				username
+				username,
+				rep_rank,
+				type_rank
 			FROM ranked
-			WHERE rep_rank = 1
+			WHERE rep_rank = 1 OR type_rank = 1
 			"""
 		).format(
 			escalations=sql.Identifier(tables.chat_turn_escalations),
@@ -1244,30 +1238,43 @@ def _load_escalation_queue(
 		(list(filters.escalation_types), filters.priority_threshold),
 	).fetchall()
 
-	# One representative row per (chat, type, status). Index by (chat, type) so we
-	# can decide whether a group is still pending (has a `new` representative) or
-	# fully reviewed within the active filters.
+	# Rows include the chat-level representative and one per-type representative
+	# for each (chat, status). A chat with any visible new row is shown as new;
+	# otherwise its visible read rows appear under Reviewed.
 	by_group: dict[tuple[str, str], dict[str, Any]] = {}
 	new_row_count = 0
 	read_row_count = 0
 	for row in rows:
-		chat_id_hash, escalation_type, review_status = row[0], row[1], row[2]
-		contributing_count = int(row[4])
-		if review_status == "new":
-			new_row_count += contributing_count
-		else:
-			read_row_count += contributing_count
-		by_group.setdefault((chat_id_hash, escalation_type), {})[review_status] = row
+		chat_id_hash, review_status = row[0], row[2]
+		key = (chat_id_hash, review_status)
+		group_data = by_group.setdefault(
+			key,
+			{"representative": None, "items": []},
+		)
+		if int(row[13]) == 1:
+			group_data["representative"] = row
+			contributing_count = int(row[4])
+			if review_status == "new":
+				new_row_count += contributing_count
+			else:
+				read_row_count += contributing_count
+		if int(row[14]) == 1:
+			group_data["items"].append(row)
 
 	new_groups: list[EscalationGroupRow] = []
 	read_groups: list[EscalationGroupRow] = []
-	for status_rows in by_group.values():
-		# A group with any pending `new` row is shown as a new group (watermark
-		# over its new rows); otherwise it is a fully-read group.
-		if "new" in status_rows:
-			new_groups.append(_escalation_group_from_row(status_rows["new"]))
-		elif "read" in status_rows:
-			read_groups.append(_escalation_group_from_row(status_rows["read"]))
+	by_chat: dict[str, dict[str, EscalationGroupRow]] = {}
+	for (chat_id_hash, review_status), group_data in by_group.items():
+		representative = group_data["representative"]
+		if representative is None:
+			continue
+		group = _escalation_group_from_rows(representative, group_data["items"])
+		by_chat.setdefault(chat_id_hash, {})[review_status] = group
+	for status_groups in by_chat.values():
+		if "new" in status_groups:
+			new_groups.append(status_groups["new"])
+		elif "read" in status_groups:
+			read_groups.append(status_groups["read"])
 
 	# Highest-priority groups first, most recent within a priority tie. Python's
 	# stable sort lets us layer the two keys: recency first, then priority.
@@ -1283,21 +1290,39 @@ def _load_escalation_queue(
 	)
 
 
-def _escalation_group_from_row(row) -> EscalationGroupRow:
+def _escalation_group_from_rows(
+	representative,
+	item_rows: list[Any],
+) -> EscalationGroupRow:
+	items = tuple(
+		sorted(
+			(_escalation_group_item_from_row(row) for row in item_rows),
+			key=lambda item: (-item.priority, item.escalation_type),
+		)
+	)
 	return EscalationGroupRow(
-		chat_id_hash=row[0],
+		chat_id_hash=representative[0],
+		review_status=representative[2],
+		priority=int(representative[3]),
+		contributing_count=int(representative[4]),
+		representative_escalation_id=representative[5],
+		representative_turn_id=representative[6],
+		created_at=representative[7],
+		user_id=representative[11],
+		username=representative[12],
+		items=items,
+	)
+
+
+def _escalation_group_item_from_row(row) -> EscalationGroupItem:
+	return EscalationGroupItem(
 		escalation_type=row[1],
-		review_status=row[2],
 		priority=int(row[3]),
-		contributing_count=int(row[4]),
-		representative_escalation_id=row[5],
-		representative_turn_id=row[6],
+		turn_id=row[6],
 		created_at=row[7],
 		reason_hash=row[8],
 		reason_logging_mode=row[9],
 		reason_text=row[10],
-		user_id=row[11],
-		username=row[12],
 	)
 
 
@@ -2030,14 +2055,14 @@ def _load_chat_history_rows(
 	chat_turn_observations stores only chat_id_hash = SHA3-256(chat_id), never the
 	real chat_id, so we cannot reverse the hash or join to the live chat store.
 	Instead the conversation is rebuilt from sibling rows sharing the same
-	chat_id_hash, ordered by turn_idx (design_docs/escalation_monitoring.md section 4).
+	chat_id_hash, ordered by turn_idx.
 	This needs no schema change and respects the existing plaintext/hash gate: a
 	turn logged hash-only exposes only its hash here, exactly like other private
 	text. The drill-in shows full detail regardless of the dashboard persona; the
 	lens only filters the landing dashboard.
 	"""
 
-	return _fetch_dicts(
+	rows = _fetch_dicts(
 		conn.execute(
 			sql.SQL(
 				"""
@@ -2051,15 +2076,72 @@ def _load_chat_history_rows(
 					t.user_message_hash,
 					t.response_logging_mode,
 					t.response_text,
-					t.response_hash
+					t.response_hash,
+					coalesce(
+						jsonb_agg(
+							jsonb_build_object(
+								'escalation_id', es.escalation_id,
+								'escalation_type', es.escalation_type,
+								'priority', es.priority,
+								'reason_hash', es.reason_hash,
+								'reason_logging_mode', es.reason_logging_mode,
+								'reason_text', es.reason_text,
+								'review_status', es.review_status,
+								'created_at', es.created_at,
+								'created_at_label', to_char(es.created_at, 'YYYY-MM-DD HH24:MI'),
+								'turn_id', es.turn_id
+							)
+							ORDER BY es.priority DESC, es.created_at DESC,
+								es.escalation_type ASC
+						) FILTER (WHERE es.escalation_id IS NOT NULL),
+						'[]'::jsonb
+					) AS escalations
 				FROM {} t
+				LEFT JOIN {} es ON es.turn_id = t.turn_id
 				WHERE t.chat_id_hash = %s
+				GROUP BY
+					t.turn_id,
+					t.turn_idx,
+					t.started_at,
+					t.status,
+					t.user_message_logging_mode,
+					t.user_message_text,
+					t.user_message_hash,
+					t.response_logging_mode,
+					t.response_text,
+					t.response_hash
 				ORDER BY t.turn_idx ASC
 				"""
-			).format(sql.Identifier(tables.chat_turn_observations)),
+			).format(
+				sql.Identifier(tables.chat_turn_observations),
+				sql.Identifier(tables.chat_turn_escalations),
+			),
 			(chat_id_hash,),
 		)
 	)
+	return tuple(_chat_history_row_with_escalation_summary(row) for row in rows)
+
+
+def _chat_history_row_with_escalation_summary(row: dict[str, Any]) -> dict[str, Any]:
+	escalations = _json_list(row.get("escalations"))
+	priorities = [
+		priority
+		for escalation in escalations
+		if (priority := _int_or_none(escalation.get("priority"))) is not None
+	]
+	row["escalations"] = escalations
+	row["highest_priority"] = max(priorities) if priorities else None
+	row["has_new_escalation"] = any(
+		escalation.get("review_status") == "new" for escalation in escalations
+	)
+	row["escalation_types"] = tuple(
+		dict.fromkeys(
+			escalation.get("escalation_type")
+			for escalation in escalations
+			if isinstance(escalation.get("escalation_type"), str)
+		)
+	)
+	return row
 
 
 def _load_turn_tool_rows(
@@ -2411,9 +2493,10 @@ def _build_charts(
 		escalation_status_counts[group.review_status] = (
 			escalation_status_counts.get(group.review_status, 0) + 1
 		)
-		escalation_type_counts[group.escalation_type] = (
-			escalation_type_counts.get(group.escalation_type, 0) + 1
-		)
+		for item in group.items:
+			escalation_type_counts[item.escalation_type] = (
+				escalation_type_counts.get(item.escalation_type, 0) + 1
+			)
 	return AdminCharts(
 		activity={
 			"labels": activity_labels,
@@ -2479,6 +2562,15 @@ def _float_or_none(value: Any) -> float | None:
 	if isinstance(value, Decimal):
 		return float(value)
 	return float(value)
+
+
+def _int_or_none(value: Any) -> int | None:
+	if value is None:
+		return None
+	try:
+		return int(value)
+	except (TypeError, ValueError):
+		return None
 
 
 def _round_or_none(value: float | None) -> float | None:

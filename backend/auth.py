@@ -36,7 +36,6 @@ from backend.admin_dashboard import (
 	load_admin_preferences,
 	load_admin_turn_detail,
 	load_escalation_queue,
-	resolve_admin_time_window,
 	resolve_dashboard_persona,
 	save_admin_preferences,
 	update_escalation_group_review,
@@ -617,13 +616,11 @@ def register_auth_routes(
 	@app.get("/admin")
 	@admin_required
 	def admin_dashboard():
-		# Persona/types/threshold come only from persisted prefs; the time window
-		# may be transiently overridden via ?window= (never persisted). The page,
-		# its polling refresh, and grouped ack all use these same effective
-		# filters, so they can never show or act on different rows.
+		# Persona, threshold, and time window all come from persisted prefs. The
+		# page, its polling refresh, and grouped ack recompute these same filters
+		# server-side so they cannot show or act on different rows.
 		prefs = load_admin_preferences(current_user_id(), tables)
-		window_override = request.args.get("window")
-		filters = compute_effective_filters(prefs, window_override)
+		filters = compute_effective_filters(prefs)
 		persona = resolve_dashboard_persona(prefs.dashboard_view)
 		return render_template(
 			"admin_dashboard.html",
@@ -634,7 +631,6 @@ def register_auth_routes(
 			visible_sections=persona.sections,
 			prefs=prefs,
 			priority_ladder=PRIORITY_LADDER,
-			effective_window=filters.time_window,
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)
@@ -644,8 +640,7 @@ def register_auth_routes(
 	def admin_preferences():
 		# CSRF is enforced for unsafe methods by the before_request hook. The
 		# "Apply" control persists the dashboard knobs per admin so they survive
-		# refresh/browser/device (policies/admin_dashboard.md). ?window= stays a
-		# transient override and is never written here.
+		# refresh/browser/device (policies/admin_dashboard.md).
 		admin_user_id = current_user_id()
 		if admin_user_id is None:
 			if request.is_json:
@@ -686,15 +681,12 @@ def register_auth_routes(
 	@admin_required
 	def admin_escalation_queue():
 		# Read-only live-polling partial for the escalation queue only. Uses the
-		# SAME effective filters as the rendered page (persona types + threshold
-		# from prefs, time window from the carried ?window= override), so a page
-		# opened with a transient window cannot refresh against a different one.
+		# same persisted effective filters as the rendered page.
 		prefs = load_admin_preferences(current_user_id(), tables)
-		filters = compute_effective_filters(prefs, request.args.get("window"))
+		filters = compute_effective_filters(prefs)
 		return render_template(
 			"_escalation_queue.html",
 			queue=load_escalation_queue(filters, tables),
-			window_key=filters.time_window.key,
 		)
 
 	@app.get("/admin/turns/<turn_id>")
@@ -715,7 +707,7 @@ def register_auth_routes(
 	@app.post("/admin/escalations/<escalation_id>")
 	@admin_required
 	def admin_escalation_review(escalation_id: str):
-		# `scope=group` ack/un-acks the whole (chat, type) queue group the
+		# `scope=group` ack/un-acks the whole chat queue group the
 		# representative belongs to, respecting the acking admin's effective
 		# filters; default `scope=row` toggles a single escalation (used by the
 		# turn-detail page). Both paths are idempotent and CSRF-protected.
@@ -729,11 +721,10 @@ def register_auth_routes(
 			review_status = request.form.get("review_status", "")
 			review_notes = request.form.get("review_notes")
 			scope = request.form.get("scope", "row")
-		window_override = request.args.get("window")
 		try:
 			if scope == "group":
 				prefs = load_admin_preferences(current_user_id(), tables)
-				filters = compute_effective_filters(prefs, window_override)
+				filters = compute_effective_filters(prefs)
 				updated = update_escalation_group_review(
 					escalation_id,
 					cast(Any, review_status),
@@ -759,10 +750,7 @@ def register_auth_routes(
 			if scope == "group":
 				response["updated"] = updated
 			return jsonify(response)
-		redirect_kwargs = {}
-		if window_override:
-			redirect_kwargs["window"] = resolve_admin_time_window(window_override).key
-		return redirect(url_for("admin_dashboard", **redirect_kwargs), code=303)
+		return redirect(url_for("admin_dashboard"), code=303)
 
 
 def _load_session_user() -> User | None:

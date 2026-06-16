@@ -30,8 +30,7 @@ def test_resolve_admin_time_window_normalizes_case_and_whitespace() -> None:
 
 def test_escalation_type_vocabulary_is_consistent_across_modules() -> None:
 	# The calibration registry, the observability Literal, and the dashboard
-	# persona vocabulary must not drift apart (they are documented as a single
-	# source of truth derived from calibration).
+	# persona vocabulary must not drift apart.
 	from typing import get_args
 
 	from backend.calibration import ESCALATION_TYPES
@@ -69,9 +68,8 @@ def test_resolve_dashboard_persona_defaults_to_medical_for_unknown() -> None:
 
 
 def test_dashboard_personas_are_two_lenses_only() -> None:
-	# Only Medical and Everything remain. Medical shows every patient-care
-	# escalation type but hides `security` (pure ops/abuse telemetry); Everything
-	# shows all types. Medical renders only the queue + the sources behind it.
+	# Medical shows every patient-care escalation type but hides `security`, which
+	# is operational telemetry. Everything shows all types and dashboard sections.
 	from backend.admin_dashboard import dashboard_view_options
 
 	assert {p.key for p in dashboard_view_options()} == {"medical", "superadmin"}
@@ -85,7 +83,7 @@ def test_dashboard_personas_are_two_lenses_only() -> None:
 	assert set(everything.escalation_types) == set(ALL_ESCALATION_TYPES)
 
 
-def test_compute_effective_filters_window_override_is_transient() -> None:
+def test_compute_effective_filters_uses_persisted_preferences() -> None:
 	prefs = DashboardPreferences(
 		user_id="u" * 64,
 		dashboard_view="medical",
@@ -93,18 +91,11 @@ def test_compute_effective_filters_window_override_is_transient() -> None:
 		escalation_priority_threshold=30,
 	)
 	medical_types = ("medical", "mental", "social", "contact_request", "other")
-	# No override → persisted window; types/threshold always from prefs.
-	persisted = compute_effective_filters(prefs, None)
-	assert persisted.time_window.key == "7d"
-	assert persisted.priority_threshold == 30
-	assert persisted.escalation_types == medical_types
-	# A transient ?window= override changes only the window, not the prefs.
-	overridden = compute_effective_filters(prefs, "1h")
-	assert overridden.time_window.key == "1h"
-	assert overridden.priority_threshold == 30
-	assert overridden.escalation_types == medical_types
-	# An invalid/blank override falls back to the persisted window.
-	assert compute_effective_filters(prefs, "  ").time_window.key == "7d"
+	filters = compute_effective_filters(prefs)
+
+	assert filters.time_window.key == "7d"
+	assert filters.priority_threshold == 30
+	assert filters.escalation_types == medical_types
 
 
 def test_model_usage_rows_aggregate_equivalent_model_effort_labels() -> None:

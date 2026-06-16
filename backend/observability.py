@@ -30,10 +30,8 @@ from version import CARIS_VERSION
 TextLoggingMode = Literal["sha3_256", "plaintext"]
 ObservationStatus = Literal["started", "finished", "failed", "iteration_cap"]
 ToolObservationStatus = Literal["started", "finished", "failed"]
-# Escalation categories surfaced to admin/medical reviewers. social, security,
-# and contact_request were added alongside the original mental/medical/other set
-# (design_docs/escalation_monitoring.md §1). The DB CHECK in backend/rag/db.py
-# must stay in sync with this Literal.
+# Escalation categories surfaced to admin/medical reviewers. The DB CHECK in
+# backend/rag/db.py must stay in sync with this Literal.
 EscalationType = Literal[
 	"mental", "medical", "social", "security", "contact_request", "other"
 ]
@@ -204,8 +202,7 @@ class ObservedEscalation:
 	escalation_id: str
 	turn_id: str
 	escalation_type: EscalationType
-	# 0-100 escalation priority (severity-dominant; see chat.md calibration). The
-	# field is `priority`, not `confidence`, to match the renamed model contract.
+	# 0-100 severity-dominant review priority; see chat.md calibration.
 	priority: int
 	reason: TextStorage
 

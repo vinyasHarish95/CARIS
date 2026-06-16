@@ -14,6 +14,7 @@
 </head>
 <body>
 	{% include "_navbar.html" %}
+{% from "_admin_macros.html" import private_text, priority_band_class %}
 {% macro render_value(field, value) -%}
 	{%- if value is none -%}
 		<span class="muted">n/a</span>
@@ -36,6 +37,16 @@
 			<dd>{{ render_value(field, row.get(field)) }}</dd>
 		{% endfor %}
 	</dl>
+{%- endmacro %}
+
+{% macro status_label(status) -%}
+	{%- if status == "finished" -%}
+		completed
+	{%- elif status == "iteration_cap" -%}
+		iteration capped
+	{%- else -%}
+		{{ status|replace("_", " ") }}
+	{%- endif -%}
 {%- endmacro %}
 
 {% macro row_list(title, rows, fields, summary_fields) -%}
@@ -81,7 +92,7 @@
 			</div>
 			<div class="metric">
 				<div class="metric-label">Status</div>
-				<div class="metric-value">{{ detail.turn.status }}</div>
+				<div class="metric-value">{{ status_label(detail.turn.status) }}</div>
 			</div>
 			<div class="metric">
 				<div class="metric-label">Latency</div>
@@ -98,36 +109,86 @@
 			{% if detail.chat_history %}
 				<div class="chat-history">
 					{% for h in detail.chat_history %}
-						<div class="chat-history-turn{{ ' chat-history-current' if h.turn_id == detail.turn.turn_id else '' }}">
-							<div class="chat-history-meta section-subtitle">
-								Turn {{ h.turn_idx }} &middot; {{ h.started_at.strftime("%Y-%m-%d %H:%M") if h.started_at else "n/a" }} &middot; {{ h.status }}
-								{% if h.turn_id == detail.turn.turn_id %}
-									&middot; <span class="status-new">this turn</span>
-								{% else %}
-									&middot; <a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=h.turn_id) }}">open</a>
+						{% set is_current = h.turn_id == detail.turn.turn_id %}
+						{% set has_escalations = h.escalations|length > 0 %}
+						{% set band = priority_band_class(h.highest_priority)|trim if h.highest_priority is not none else "none" %}
+						<details
+							class="chat-history-turn chat-history-card{{ ' chat-history-current' if is_current else ' chat-history-not-current' }}{{ ' chat-history-escalated chat-history-escalated-' ~ band if has_escalations else '' }}"
+							{{ "open" if is_current or h.has_new_escalation else "" }}
+						>
+							<summary class="chat-history-summary">
+								{% if h.highest_priority is not none %}
+									<div class="priority-badge priority-badge-{{ band }} priority-badge-compact" title="Highest priority {{ h.highest_priority }} of 100">
+										<span class="priority-badge-value">{{ h.highest_priority }}</span>
+										<span class="priority-badge-caption">priority</span>
+									</div>
 								{% endif %}
-							</div>
-							<div class="chat-bubble chat-bubble-user private-text">
-								<span class="chat-role">Patient</span>
-								{% if h.user_message_text %}
-									<div class="markdown-text" data-markdown>{{ h.user_message_text }}</div>
-								{% elif h.user_message_hash %}
-									<span class="mono">{{ h.user_message_logging_mode }}: {{ h.user_message_hash[:16] }}</span>
-								{% else %}
-									<span class="muted">n/a</span>
+								<div class="chat-history-summary-main">
+									<div class="chat-history-meta">
+										Turn {{ h.turn_idx }} &middot; {{ h.started_at.strftime("%Y-%m-%d %H:%M") if h.started_at else "n/a" }} &middot; {{ status_label(h.status) }}
+									</div>
+									<div class="chat-history-chips">
+										{% for escalation_type in h.escalation_types %}
+											<span class="escalation-chip escalation-chip-type">{{ escalation_type|replace("_", " ") }}</span>
+										{% endfor %}
+										{% if h.has_new_escalation %}
+											<span class="escalation-chip escalation-chip-new">New</span>
+										{% elif has_escalations %}
+											<span class="escalation-chip escalation-chip-read">Reviewed</span>
+										{% endif %}
+										{% if is_current %}
+											<span class="escalation-chip escalation-chip-selected">Selected turn</span>
+										{% else %}
+											<a class="inline-link chat-history-open-link" href="{{ url_for('admin_turn_detail', turn_id=h.turn_id) }}">Open turn</a>
+										{% endif %}
+									</div>
+								</div>
+							</summary>
+							<div class="chat-history-content">
+								{% if has_escalations %}
+									<div class="escalation-detail-table-wrap chat-history-escalation-table">
+										<table class="escalation-detail-table">
+											<thead>
+												<tr>
+													<th>Type</th>
+													<th>Timestamp</th>
+													<th>Description</th>
+												</tr>
+											</thead>
+											<tbody>
+												{% for escalation in h.escalations %}
+													<tr>
+														<td>{{ escalation.escalation_type|replace("_", " ") }}</td>
+														<td>{{ escalation.created_at_label or "n/a" }}</td>
+														<td class="private-text">{{ private_text(escalation.reason_text, escalation.reason_logging_mode, escalation.reason_hash) }}</td>
+													</tr>
+												{% endfor %}
+											</tbody>
+										</table>
+									</div>
 								{% endif %}
+								<div class="chat-bubble chat-bubble-user private-text">
+									<span class="chat-role">Patient</span>
+									{% if h.user_message_text %}
+										<div class="markdown-text" data-markdown>{{ h.user_message_text }}</div>
+									{% elif h.user_message_hash %}
+										<span class="mono">{{ h.user_message_logging_mode }}: {{ h.user_message_hash[:16] }}</span>
+									{% else %}
+										<span class="muted">n/a</span>
+									{% endif %}
+								</div>
+								<div class="chat-bubble chat-bubble-assistant private-text">
+									<span class="chat-role">CARIS</span>
+									{% if h.response_text %}
+										<div class="markdown-text" data-markdown>{{ h.response_text }}</div>
+									{% elif h.response_hash %}
+										<span class="mono">{{ h.response_logging_mode }}: {{ h.response_hash[:16] }}</span>
+									{% else %}
+										<span class="muted">n/a</span>
+									{% endif %}
+								</div>
 							</div>
-							<div class="chat-bubble chat-bubble-assistant private-text">
-								<span class="chat-role">CARIS</span>
-								{% if h.response_text %}
-									<div class="markdown-text" data-markdown>{{ h.response_text }}</div>
-								{% elif h.response_hash %}
-									<span class="mono">{{ h.response_logging_mode }}: {{ h.response_hash[:16] }}</span>
-								{% else %}
-									<span class="muted">n/a</span>
-								{% endif %}
-							</div>
-						</div>
+						</details>
 					{% endfor %}
 				</div>
 			{% else %}

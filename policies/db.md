@@ -8,7 +8,8 @@ Every DB operation must be wrapped in a transaction for safety. This includes re
 
 # Rule 2: SERIALIZABLE
 
-Always connect to Postgres with SERIALIZABLE isolation to prevent any ghost/racy read/writes, etc.
+Always connect to Postgres with SERIALIZABLE isolation to prevent inconsistent
+or race-prone reads and writes.
 
 Every production database operation must use `backend.rag.db.run_rag_transaction`
 or an equivalent wrapper that retries the entire transaction body on
@@ -24,17 +25,22 @@ Production connection pools must validate pooled connections before handing
 them to callers, for example with psycopg's `ConnectionPool.check_connection`,
 so stale/dead idle connections are discarded before use.
 
-# Rule 3: Long-running Work Musn't Be In a DB Transaction
+# Rule 3: Long-running Work Must Not Be In a DB Transaction
 
-Never run a blocking/long call within a DB transaction (e.g. calling an LLM API); call it before, and have the minimal surface necessary within a DB transaction to prevent unnecessary blocking, especially with Rule 2 above.
+Never run a blocking or long-running call within a DB transaction, such as an
+LLM API call. Run the blocking work before the transaction and keep the
+transaction surface as small as possible, especially with Rule 2 above.
 
 # Rule 4: Strong Foreign Keys
 
-Foreign Keys (FKs) must always be present when applicable; never drop because of laziness, or expecting/designing the code to handle this. Be strict and correct whenever possible.
+Foreign keys (FKs) must always be present when applicable. Do not omit them in
+favor of application-only cleanup logic. Be strict and correct whenever possible.
 
 # Rule 5: Ensure Proper CASCADE
 
-Beyond explicitly/contextually approved tables, e.g. for logging, dropping a row from a table should drop all relevant rows from other tables. No table should ever grow unbounded/unaccounted for/forgotten to be cleaned up, unless obviously appropriate otherwise, like for logging.
+Beyond explicitly approved tables, such as append-only logging tables, deleting
+a row should delete dependent rows from related tables. Tables should not grow
+unbounded or require undocumented manual cleanup.
 
 # Rule 6: Schema Changes Need Migrations Or Explicit Drift Failure
 

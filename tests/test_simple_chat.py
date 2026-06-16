@@ -518,7 +518,7 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"contact_request",
 		"other",
 	]
-	# Escalation score is `priority` (renamed from confidence), 0-100.
+	# Escalation score is `priority`, 0-100.
 	escalation_item_schema = schema["properties"]["escalations"]["items"]
 	assert "confidence" not in escalation_item_schema["properties"]
 	assert escalation_item_schema["properties"]["priority"]["minimum"] == 0
@@ -580,9 +580,9 @@ def test_simple_chat_auto_title_persists_and_prior_titles_are_sanitized() -> Non
 def test_replay_redacts_hidden_monitoring_fields_for_old_and_new_shapes() -> None:
 	# Replayed assistant response_to_user payloads must have their hidden
 	# self-assessment fields redacted (value replaced, key kept) so prior scores
-	# cannot anchor the next turn. Whole-field redaction must tolerate both the
-	# legacy escalations[].confidence shape and the new escalations[].priority
-	# shape, and must never crash or echo the prior scores.
+	# cannot anchor the next turn. Whole-field redaction must tolerate historical
+	# and current escalation score shapes, and must never crash or echo the prior
+	# scores.
 	def _payload(escalation: dict[str, object]) -> dict[str, object]:
 		return {
 			"role": "assistant",

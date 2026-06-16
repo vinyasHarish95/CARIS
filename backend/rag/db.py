@@ -1975,12 +1975,9 @@ def _create_chat_turn_escalations_table_sql(
 					'contact_request', 'other'
 				)
 			),
-			-- The escalation score is named `priority` (not `confidence`): the
-			-- model reads this field name when self-scoring, so a precise name
-			-- avoids subconscious miscuing, and it de-conflicts the three
-			-- distinct confidence scores elsewhere (response confidence,
-			-- new-chat-recommendation confidence, evaluation confidence_score).
-			-- See design_docs/escalation_monitoring.md §1.
+			-- The escalation score is named `priority` because it measures
+			-- review urgency, distinct from response confidence and
+			-- new-chat-recommendation confidence.
 			priority smallint NOT NULL CHECK (priority BETWEEN 0 AND 100),
 			reason_hash char(64) NOT NULL,
 			reason_logging_mode text NOT NULL CHECK (
@@ -2058,7 +2055,7 @@ def _migrate_chat_turn_escalations_sql(
 		),
 		# Widen the escalation_type CHECK to the full set. We drop only CHECK
 		# constraints (contype = 'c') whose definition mentions escalation_type,
-		# which targets the original inline 3-value check (or a prior named one)
+		# which targets the legacy inline 3-value check (or a prior named one)
 		# WITHOUT touching the UNIQUE (turn_id, escalation_type) constraint
 		# (contype = 'u'), then re-add the widened named check. Existing rows
 		# only ever hold the legacy subset, so no data backfill is needed.
@@ -2100,12 +2097,10 @@ def _migrate_chat_turn_escalations_sql(
 			sql.Identifier(tables.chat_turn_escalations),
 			sql.Identifier(escalation_type_constraint_name),
 		),
-		# Guarded rename of the escalation score column confidence -> priority.
-		# Renames only when the legacy column exists and the new one does not, so
-		# re-runs and fresh databases (which create `priority` directly) are
-		# no-ops. Postgres rewrites the dependent CHECK expression on rename but
-		# keeps its original name, so we also rename the constraint to keep
-		# migrated databases name-coherent with freshly created ones.
+		# Upgrade the legacy escalation score column only when that shape is
+		# present. Fresh databases create `priority` directly. Postgres rewrites
+		# the dependent CHECK expression but keeps its existing name, so the
+		# constraint name is updated for schema consistency.
 		sql.SQL(
 			"""
 			DO $$
@@ -2161,7 +2156,7 @@ def _create_admin_dashboard_preferences_table_sql(
 	# filter, and threshold choices survive refresh/browser/device, per
 	# policies/admin_dashboard.md.
 	#
-	# Typing choices (design_docs/escalation_monitoring.md §3):
+	# Typing choices (design_docs/escalation_monitoring.md section 3):
 	# - dashboard_view is a hard CHECK enum: it is a small, stable view-lens
 	#   taxonomy (NOT an authz boundary) and mirrors the role/review_status
 	#   enum precedent. The canonical persona registry lives in
@@ -2208,17 +2203,15 @@ def _create_admin_dashboard_preferences_table_sql(
 def _migrate_admin_dashboard_preferences_sql(
 	tables: ObservabilityTableNames,
 ) -> tuple[sql.Composed, ...]:
-	# Narrow the dashboard_view lens taxonomy from the original four
-	# (medical/social/technical/superadmin) to two (medical/superadmin), and
-	# move the defaults to the medical lens + a non-zero priority threshold.
-	# Any pre-existing rows from an intermediate build are remapped: social ->
-	# medical (closest clinical lens), technical -> superadmin (keep broad
-	# visibility). Guarded/idempotent: re-runs and fresh databases are no-ops.
+	# Keep legacy dashboard preference rows compatible with the current two-lens
+	# taxonomy (medical/superadmin). Older social rows map to medical (closest
+	# clinical lens); older technical rows map to superadmin (broad visibility).
+	# Guarded/idempotent: re-runs and fresh databases are no-ops.
 	view_check_name = f"{tables.admin_dashboard_preferences}_dashboard_view_check"
 	return (
-		# Drop any existing dashboard_view CHECK (the original inline 4-value
-		# check or a prior named one) so we can remap rows then re-add the
-		# narrowed check. contype='c' avoids touching other constraints.
+		# Drop any existing dashboard_view CHECK so legacy rows can be remapped
+		# before the current narrowed check is re-added. contype='c' avoids
+		# touching other constraints.
 		sql.SQL(
 			"""
 			DO $$

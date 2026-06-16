@@ -542,14 +542,14 @@ def sanity_check_rag_database(
 	)
 	return result
 
-# this is probably unnecessary but considering it's only a few lines, might as well include
 def _register_pillow_heif() -> None:
 	"""Make PIL able to decode HEIF/HEIC streams embedded in PDFs.
 
 	OpenAI Responses' `input_image` does not accept HEIF directly, so we still
 	re-encode to PNG via PIL in `_display_compatible_image_bytes`. But PIL only
 	recognizes HEIF after `pillow_heif.register_heif_opener()` is called once at
-	process startup. Failure to import is non-fatal — HEIF-in-PDF is rare.
+	process startup. Failure to import is non-fatal because most PDFs do not
+	contain HEIF/HEIC image streams.
 	"""
 	try:
 		import pillow_heif  # type: ignore[import-not-found]

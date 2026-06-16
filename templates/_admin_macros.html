@@ -33,12 +33,10 @@
 	{%- endif -%}
 {%- endmacro %}
 
-{# Renders aggregated per-chat escalation groups (Model A watermark) as a list of
-   cards. Each card is one (chat, type) group: the priority badge shows the
-   group's watermark (max priority over its contributing rows passing the active
-   filters), and the review button acks/un-acks the whole chat via scope=group,
-   carrying the effective window so the server recomputes identical filters. #}
-{% macro escalation_cards(groups, window_key) -%}
+{# Renders one escalation review card per chat. The priority badge shows the
+   highest-priority visible escalation in that chat; the table lists the
+   highest-priority visible row for each escalation type. #}
+{% macro escalation_cards(groups) -%}
 	<ul class="escalation-cards">
 		{% for group in groups %}
 			{% set band = priority_band_class(group.priority)|trim %}
@@ -49,17 +47,35 @@
 				</div>
 				<div class="escalation-card-body">
 					<div class="escalation-card-chips">
-						<span class="escalation-chip escalation-chip-type">{{ group.escalation_type|replace("_", " ") }}</span>
+						{% for item in group.items %}
+							<span class="escalation-chip escalation-chip-type">{{ item.escalation_type|replace("_", " ") }}</span>
+						{% endfor %}
 						{% if group.review_status == "new" %}
-							<span class="escalation-chip escalation-chip-new">New</span>
+							<span class="escalation-chip escalation-chip-new escalation-chip-status">New</span>
 						{% else %}
-							<span class="escalation-chip escalation-chip-read">Reviewed</span>
-						{% endif %}
-						{% if group.contributing_count > 1 %}
-							<span class="escalation-chip">{{ group.contributing_count }} flagged turns</span>
+							<span class="escalation-chip escalation-chip-read escalation-chip-status">Reviewed</span>
 						{% endif %}
 					</div>
-					<div class="escalation-card-reason private-text">{{ private_text(group.reason_text, group.reason_logging_mode, group.reason_hash) }}</div>
+					<div class="escalation-detail-table-wrap">
+						<table class="escalation-detail-table">
+							<thead>
+								<tr>
+									<th>Type</th>
+									<th>Timestamp</th>
+									<th>Description</th>
+								</tr>
+							</thead>
+							<tbody>
+								{% for item in group.items %}
+									<tr>
+										<td>{{ item.escalation_type|replace("_", " ") }}</td>
+										<td>{{ item.created_at.strftime("%b %d, %Y %H:%M") }}</td>
+										<td class="private-text">{{ private_text(item.reason_text, item.reason_logging_mode, item.reason_hash) }}</td>
+									</tr>
+								{% endfor %}
+							</tbody>
+						</table>
+					</div>
 					<div class="escalation-card-meta">
 						{{ user_label(group.username, group.user_id) }} &middot; {{ group.created_at.strftime("%b %d, %Y %H:%M") }}
 					</div>
@@ -68,7 +84,7 @@
 							<md-icon slot="icon">open_in_new</md-icon>
 							Open chat
 						</md-outlined-button>
-						{% set review_action = url_for('admin_escalation_review', escalation_id=group.representative_escalation_id, window=window_key) if window_key != "all" else url_for('admin_escalation_review', escalation_id=group.representative_escalation_id) %}
+						{% set review_action = url_for('admin_escalation_review', escalation_id=group.representative_escalation_id) %}
 						<form class="review-form" method="post" action="{{ review_action }}" data-escalation-ack-form>
 							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 							<input type="hidden" name="scope" value="group">

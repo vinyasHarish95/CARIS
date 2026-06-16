@@ -968,8 +968,8 @@
 				});
 				recordStartedAt = Date.now();
 				setRecordingUi(true);
-				setHint("Recording… tap the microphone again to stop.");
-				setStatus("Recording…");
+				setHint("Recording... tap the microphone again to stop.");
+				setStatus("Recording...");
 				updateTimer();
 				timerInterval = setInterval(updateTimer, 250);
 				maxTimeout = setTimeout(() => {
@@ -1071,8 +1071,8 @@
 				if (recordButton) {
 					recordButton.disabled = true;
 				}
-				setHint("Transcribing your message…");
-				setStatus("Transcribing…");
+				setHint("Transcribing your message...");
+				setStatus("Transcribing...");
 				const submitButton = document.querySelector("md-filled-button[type='submit']");
 				const form = new FormData();
 				form.append("audio", recordedBlob, `recording.${extensionFor(recordedBlob.type)}`);
@@ -1179,7 +1179,7 @@
 				button.disabled = state === "loading";
 				if (state === "loading") {
 					if (icon) icon.textContent = "progress_activity";
-					if (label) label.textContent = "Loading…";
+					if (label) label.textContent = "Loading...";
 					button.setAttribute("aria-label", "Loading audio");
 				} else if (state === "playing") {
 					if (icon) icon.textContent = "stop";

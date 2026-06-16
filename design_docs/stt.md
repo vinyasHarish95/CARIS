@@ -26,7 +26,7 @@ In scope:
 - Prompt changes so CARIS handles likely typos generally, and likely
   transcription errors specifically when STT was used.
 
-Out of scope (for now):
+Out of scope:
 
 - Text-to-speech / reading responses aloud.
 - Live/streaming transcription as the user speaks (see
@@ -45,7 +45,7 @@ right-aligned filled **Send** button. STT adds a second button on the same row,
 to the left of Send:
 
 ```
-[ 🎤  Speak instead of typing                         ] [ Send ➤ ]
+[ Mic  Speak instead of typing                         ] [ Send ]
 ```
 
 - The speak button is an **outlined** (non-filled) button in CARIS blue, matching
@@ -86,7 +86,7 @@ recording semantics (red means "recording / live"):
   **square stop** glyph, and a live elapsed-time readout appears. Label: "Stop
   recording". Tapping it stops recording.
 
-The circle → square shape change reinforces the start → stop affordance.
+The circle-to-square shape change reinforces the start-to-stop affordance.
 
 Recording lifecycle:
 
@@ -103,7 +103,7 @@ Send in the modal submits the message directly; there is no separate
 review/edit step. On Send:
 
 1. The modal enters a transcribing state (mic and buttons disabled, a
-   "Transcribing…" indicator shown).
+   "Transcribing..." indicator shown).
 2. The recorded audio is uploaded to the backend, transcribed, and submitted as
    a chat turn in a single request (the transcript is never round-tripped back
    to the browser to be re-trusted; it goes straight into the conversation).
@@ -243,7 +243,7 @@ Decision: **transcript only, reuse existing consent.**
   (Flask returns HTTP 413 when the body exceeds `MAX_CONTENT_LENGTH`), letting
   the user re-record a shorter message.
 - Note: the body limit is process-global, so raising it widens the accepted
-  payload size for all routes. This is acceptable for the current prototype;
+  payload size for all routes. This is acceptable for the current application;
   per `policies/network_identity.md`, request rate limiting / abuse controls are
   deferred and must not key on IP address when introduced.
 
@@ -313,8 +313,8 @@ Consistent with `policies` and `design_docs/observability.md`:
 - **OpenAI Speech-to-Text guide** (endpoint, supported formats, 25 MB cap,
   streaming, parameters):
   <https://developers.openai.com/api/docs/guides/speech-to-text>
-- **MDN — `MediaRecorder` API:**
+- **MDN - `MediaRecorder` API:**
   <https://developer.mozilla.org/en-US/docs/Web/API/MediaRecorder>
-- **MDN — `MediaDevices.getUserMedia()` and secure-context requirement:**
+- **MDN - `MediaDevices.getUserMedia()` and secure-context requirement:**
   <https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia>
 - **Material Web:** <https://material-web.dev/>

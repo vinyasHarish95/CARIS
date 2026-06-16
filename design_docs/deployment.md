@@ -1,10 +1,9 @@
 # Deployment
 
-CARIS is a typical Flask + Postgres (psycopg3) app.
+CARIS is a Flask + Postgres (psycopg3) app.
 
-You could deploy it on a PaaS, or manually configure a VM.
-
-For the latter, here are some instructions.
+It can be deployed on a PaaS or on a manually configured VM. The instructions
+below describe the VM path.
 
 ---
 
@@ -146,7 +145,8 @@ curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$HOME/.lo
 
 ## pgvector
 
-(specific for Debian 12, you may not the first few lines)
+(specific for Debian 12; some package setup lines may be unnecessary if the
+repository is already configured)
 ```
 sudo apt install -y postgresql-common ca-certificates
 sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh

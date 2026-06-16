@@ -451,11 +451,10 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 
 
 def test_chat_turn_escalations_migration_upgrades_legacy_shape() -> None:
-	# Exercise the dangerous upgrade path on an OLD-shape escalations table:
-	# `confidence` -> `priority` rename and the widened escalation_type CHECK,
-	# without touching the UNIQUE (turn_id, escalation_type) constraint. The
-	# standalone table needs no FKs because the migration only rewrites that
-	# column and those CHECKs.
+	# Exercise the compatibility upgrade on a legacy escalations table: the score
+	# column is upgraded to `priority`, the escalation_type CHECK is widened, and
+	# UNIQUE (turn_id, escalation_type) is preserved. The standalone table needs
+	# no FKs because this migration only rewrites that column and those CHECKs.
 	migrate_tables = ObservabilityTableNames(
 		chat_turn_escalations="test_migrate_escalations"
 	)
@@ -524,7 +523,7 @@ def test_chat_turn_escalations_migration_upgrades_legacy_shape() -> None:
 			"WHERE escalation_id = %s",
 			(legacy_id,),
 		).fetchone()
-		assert row[0] == 80  # value preserved across the rename
+		assert row[0] == 80  # score value preserved
 		assert row[1] == "read"  # legacy 'acknowledged' folded into 'read'
 
 		# The widened CHECK now accepts a new type...

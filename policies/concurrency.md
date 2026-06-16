@@ -1,6 +1,9 @@
 # Rule 1: Use Lock() Wherever More Than 1 Thread Touches Code
 
-This should go without saying, but still saying to be explicit and careful. Always wrap critical sections in a `threading.Lock`. Do NOT rely on the Python GIL to serialize otherwise un-locked behavior, as the GIL is not something to rely on, and may be removed/optional in future releases of Python.
+Always wrap shared-state critical sections in a `threading.Lock`. Do not rely
+on the Python GIL to serialize otherwise unlocked behavior; free-threaded Python
+builds make that assumption unsafe, and explicit locks document the intended
+concurrency boundary.
 
 # Rule 2: Prefer Threads Over Processes Whenever Possible
 

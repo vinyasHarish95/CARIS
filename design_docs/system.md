@@ -14,9 +14,9 @@ for availability and trusted for security in CARIS' current deployment model.
 Subresource Integrity hashes and Content-Security-Policy headers are not
 required for these approved external resources at this stage.
 
-These three providers are explicitly treated as "too big to fail" and are
-**out of CARIS' threat model**: we accept scripts and assets from them without
-Subresource Integrity or a restricting Content-Security-Policy, and we do not
+These three providers are approved runtime dependencies and are **out of CARIS'
+current threat model**: CARIS accepts scripts and assets from them without
+Subresource Integrity or a restricting Content-Security-Policy, and does not
 defend against the scenario where one of these CDNs is itself compromised or
 serves malicious content. This acceptance deliberately extends to
 security-relevant libraries loaded from these CDNs, including the client-side
@@ -29,7 +29,8 @@ compromise, the fix is to self-host these assets (or pin them with SRI) and add
 a `script-src` Content-Security-Policy; this is a documented future option, not
 a current requirement.
 
-If this becomes a limitation, we may consider moving to Next.js or similar in the future.
+If CARIS needs stronger frontend build control later, the documented replacement
+path is to self-host assets or move to a bundled frontend build.
 
 ---
 
@@ -43,8 +44,8 @@ All generative LLM calls funnel through `backend/llm.py`; see `policies/llm.md`.
 
 User accounts and session behavior are described in `design_docs/users.md`.
 
-The admin/medical review dashboard — escalation monitoring, score calibration,
-view-lens personas, and persisted per-admin preferences — is described in
+The admin/medical review dashboard, including escalation monitoring, score
+calibration, view-lens personas, and persisted per-admin preferences, is described in
 `design_docs/escalation_monitoring.md` and governed by
 `policies/admin_dashboard.md`.
 

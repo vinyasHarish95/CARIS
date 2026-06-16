@@ -1926,8 +1926,7 @@ summary {
 }
 
 /* Subtle, non-modal indicator for a failed background poll (the queue keeps its
-   last-good data and silently retries; see design_docs/escalation_monitoring.md
-   section 6). */
+   last-good data and silently retries). */
 .poll-status {
 	display: none;
 	margin-bottom: 8px;
@@ -1942,7 +1941,7 @@ summary {
 	display: inline-block;
 }
 
-/* Reconstructed full-chat-history drill-in on the turn-detail page. */
+/* Full-chat-history drill-in on the turn-detail page. */
 .chat-history {
 	display: flex;
 	flex-direction: column;
@@ -1950,16 +1949,93 @@ summary {
 }
 
 .chat-history-turn {
-	border-left: 3px solid var(--caris-border);
-	padding-left: 12px;
+	border: 1px solid var(--caris-border);
+	border-left-width: 5px;
+	border-radius: var(--md-sys-shape-corner-large);
+	background: var(--caris-surface);
+	box-shadow: var(--caris-elevation-1);
+	overflow: hidden;
 }
 
 .chat-history-current {
 	border-left-color: var(--caris-primary);
 }
 
+.chat-history-not-current {
+	opacity: 0.86;
+}
+
+.chat-history-escalated-critical {
+	border-left-color: #b3261e;
+}
+
+.chat-history-escalated-high {
+	border-left-color: #c5631e;
+}
+
+.chat-history-escalated-moderate {
+	border-left-color: #a36b00;
+}
+
+.chat-history-escalated-low {
+	border-left-color: var(--caris-outline);
+}
+
+.chat-history-summary {
+	align-items: center;
+	cursor: pointer;
+	display: flex;
+	gap: 12px;
+	list-style: none;
+	padding: 12px 14px;
+}
+
+.chat-history-summary::-webkit-details-marker {
+	display: none;
+}
+
+.chat-history-summary::before {
+	color: var(--caris-muted);
+	content: "expand_more";
+	font-family: "Material Symbols Outlined";
+	font-size: 1.25rem;
+	line-height: 1;
+	transform: rotate(-90deg);
+	transition: transform 120ms ease;
+}
+
+.chat-history-turn[open] > .chat-history-summary::before {
+	transform: rotate(0deg);
+}
+
+.chat-history-summary-main {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+
 .chat-history-meta {
-	margin-bottom: 6px;
+	color: var(--caris-muted);
+	font-size: 0.95rem;
+	font-weight: 650;
+}
+
+.chat-history-chips {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.chat-history-open-link {
+	margin-left: 2px;
+}
+
+.chat-history-content {
+	border-top: 1px solid var(--caris-border);
+	padding: 12px 14px 14px;
 }
 
 .chat-bubble {
@@ -1979,6 +2055,19 @@ summary {
 	font-weight: 600;
 	color: var(--caris-muted);
 	margin-bottom: 2px;
+}
+
+.priority-badge-compact {
+	width: 54px;
+	height: 54px;
+}
+
+.priority-badge-compact .priority-badge-value {
+	font-size: 1.25rem;
+}
+
+.priority-badge-compact .priority-badge-caption {
+	font-size: 0.55rem;
 }
 
 /* Escalation queue header: title on the left, the priority-threshold filter on
@@ -2002,7 +2091,7 @@ summary {
 	width: 130px;
 }
 
-/* Escalation queue rendered as a list of cards (one per chat/type group). */
+/* Escalation queue rendered as a list of cards (one per chat). */
 .escalation-cards {
 	list-style: none;
 	margin: 12px 0 0;
@@ -2036,7 +2125,7 @@ summary {
 	gap: 8px;
 }
 
-/* Priority badge: a colored square with the watermark score. */
+/* Priority badge: a colored square with the card's review priority. */
 .priority-badge {
 	flex: 0 0 auto;
 	width: 66px;
@@ -2106,6 +2195,10 @@ summary {
 	align-items: center;
 }
 
+.escalation-chip-status {
+	margin-left: auto;
+}
+
 .escalation-chip {
 	font-size: 0.75rem;
 	padding: 2px 10px;
@@ -2135,6 +2228,43 @@ summary {
 .escalation-card-reason {
 	font-size: 0.95rem;
 	color: var(--caris-text);
+}
+
+.escalation-detail-table-wrap {
+	border: 1px solid var(--caris-border);
+	border-radius: var(--md-sys-shape-corner-medium);
+	overflow-x: auto;
+}
+
+.escalation-detail-table {
+	background: var(--caris-surface);
+	min-width: 640px;
+}
+
+.escalation-detail-table th {
+	background: var(--caris-surface-container);
+}
+
+.escalation-detail-table th,
+.escalation-detail-table td {
+	font-size: 0.82rem;
+	padding: 8px 10px;
+}
+
+.escalation-detail-table th:first-child,
+.escalation-detail-table td:first-child {
+	width: 140px;
+	text-transform: capitalize;
+}
+
+.escalation-detail-table th:nth-child(2),
+.escalation-detail-table td:nth-child(2) {
+	width: 150px;
+	white-space: nowrap;
+}
+
+.chat-history-escalation-table {
+	margin-bottom: 10px;
 }
 
 .escalation-card-meta {

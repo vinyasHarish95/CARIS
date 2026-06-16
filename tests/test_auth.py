@@ -445,15 +445,6 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 						),
 						(escalation_id,),
 					).fetchone()[0]
-			window_admin_response = client.get("/admin?window=1h")
-			mark_read_window_response = client.post(
-				f"/admin/escalations/{escalation_id}?window=1h",
-				data={
-					"csrf_token": _extract_csrf_token(window_admin_response.data),
-					"review_status": "read",
-				},
-			)
-
 		assert unauthenticated.status_code == 303
 		assert unauthenticated.headers["Location"].startswith("/login?next=")
 		assert login_response.status_code == 200
@@ -497,6 +488,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b'const scoreBucketOrder = ["0-24", "25-49"' in admin_response.data
 		assert b"bucketPercents" in admin_response.data
 		assert b"Mark chat read" in admin_response.data
+		assert b"?window=" not in admin_response.data
 		assert b"Review note" not in admin_response.data
 		assert b">Save<" not in admin_response.data
 		assert b"captured from Responses usage" not in admin_response.data
@@ -527,6 +519,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert turn_detail_response.status_code == 200
 		assert b"CARIS Turn Detail" in turn_detail_response.data
 		assert b"Back to dashboard" in turn_detail_response.data
+		assert b"Selected turn" in turn_detail_response.data
 		assert b"Turn Row" in turn_detail_response.data
 		assert b"Tool Calls" in turn_detail_response.data
 		assert b'class="review-form"' not in turn_detail_response.data
@@ -544,14 +537,6 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert mark_unread_json_response.get_json() == {"status": "ok"}
 		assert review_status_after_json == "new"
 		assert b"Mark chat read" in unread_admin_response.data
-		assert window_admin_response.status_code == 200
-		assert b'value="1h"' in window_admin_response.data
-		assert (
-			f'/admin/escalations/{escalation_id}?window=1h'.encode("utf-8")
-			in window_admin_response.data
-		)
-		assert mark_read_window_response.status_code == 303
-		assert mark_read_window_response.headers["Location"] == "/admin?window=1h"
 		assert seen_user_ids == [user.user_id]
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
@@ -645,19 +630,10 @@ def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> Non
 			assert b'value="superadmin"' in blank_threshold.data
 			assert b'value="42"' in blank_threshold.data
 
-			# ?window= transiently overrides the window without persisting it.
-			override = client.get("/admin?window=1h")
-			assert b"temporary window (not saved)" in override.data
-			# The persisted window is unchanged on a plain reload.
-			assert b"temporary window (not saved)" not in client.get("/admin").data
-
-			# The live-polling partial renders standalone and honors the window.
+			# The live-polling partial renders standalone using saved preferences.
 			queue_partial = client.get("/admin/escalations-queue")
 			assert queue_partial.status_code == 200
 			assert b"data-escalation-queue" in queue_partial.data
-			windowed_partial = client.get("/admin/escalations-queue?window=1h")
-			assert windowed_partial.status_code == 200
-			assert b"data-escalation-queue" in windowed_partial.data
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

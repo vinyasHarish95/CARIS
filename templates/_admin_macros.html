@@ -60,16 +60,19 @@
 						<table class="escalation-detail-table">
 							<thead>
 								<tr>
-									<th>Type</th>
-									<th>Timestamp</th>
+									<th class="priority-column">Priority</th>
+									<th class="type-column">Type</th>
+									<th class="timestamp-column">Timestamp</th>
 									<th>Description</th>
 								</tr>
 							</thead>
 							<tbody>
 								{% for item in group.items %}
+									{% set item_band = priority_band_class(item.priority)|trim %}
 									<tr>
-										<td>{{ item.escalation_type|replace("_", " ") }}</td>
-										<td>{{ item.created_at.strftime("%b %d, %Y %H:%M") }}</td>
+										<td class="priority-cell priority-cell-{{ item_band }}">{{ item.priority }}</td>
+										<td class="type-column">{{ item.escalation_type|replace("_", " ") }}</td>
+										<td class="timestamp-column">{{ item.created_at.strftime("%b %d, %Y %H:%M") }}</td>
 										<td class="private-text">{{ private_text(item.reason_text, item.reason_logging_mode, item.reason_hash) }}</td>
 									</tr>
 								{% endfor %}

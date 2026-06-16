@@ -150,16 +150,19 @@
 										<table class="escalation-detail-table">
 											<thead>
 												<tr>
-													<th>Type</th>
-													<th>Timestamp</th>
+													<th class="priority-column">Priority</th>
+													<th class="type-column">Type</th>
+													<th class="timestamp-column">Timestamp</th>
 													<th>Description</th>
 												</tr>
 											</thead>
 											<tbody>
 												{% for escalation in h.escalations %}
+													{% set escalation_band = priority_band_class(escalation.priority)|trim %}
 													<tr>
-														<td>{{ escalation.escalation_type|replace("_", " ") }}</td>
-														<td>{{ escalation.created_at_label or "n/a" }}</td>
+														<td class="priority-cell priority-cell-{{ escalation_band }}">{{ escalation.priority }}</td>
+														<td class="type-column">{{ escalation.escalation_type|replace("_", " ") }}</td>
+														<td class="timestamp-column">{{ escalation.created_at_label or "n/a" }}</td>
 														<td class="private-text">{{ private_text(escalation.reason_text, escalation.reason_logging_mode, escalation.reason_hash) }}</td>
 													</tr>
 												{% endfor %}

@@ -1383,6 +1383,23 @@ th {
 	text-transform: uppercase;
 }
 
+.column-help {
+	align-items: center;
+	display: inline-flex;
+	gap: 4px;
+	white-space: nowrap;
+}
+
+.column-help-icon {
+	color: var(--caris-primary);
+	cursor: help;
+	font-size: 16px;
+	height: 16px;
+	line-height: 16px;
+	text-transform: none;
+	width: 16px;
+}
+
 tr:last-child td {
 	border-bottom: 0;
 }

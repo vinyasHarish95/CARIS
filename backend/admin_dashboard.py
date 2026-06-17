@@ -412,12 +412,12 @@ class EscalationGroupRow:
 
 @dataclass(frozen=True)
 class EscalationQueue:
-	"""Aggregated escalation queue plus filtered row counts.
+	"""Aggregated escalation queue plus filtered row and chat counts.
 
 	`new_groups`/`read_groups` are per-chat groups. A chat is "read" only when it
 	has no still-`new` rows passing the active filters, so it never appears in both
-	lists. Row counts are over rows passing the effective filters and back the
-	headline metric so it cannot contradict the queue.
+	lists. Row counts are retained as secondary context because storage remains
+	per escalation row, while chat counts match the card-based review surface.
 	"""
 
 	new_groups: tuple[EscalationGroupRow, ...]
@@ -425,6 +425,18 @@ class EscalationQueue:
 	new_row_count: int
 	read_row_count: int
 	filters: EffectiveEscalationFilters
+
+	@property
+	def new_chat_count(self) -> int:
+		return len(self.new_groups)
+
+	@property
+	def read_chat_count(self) -> int:
+		return len(self.read_groups)
+
+	@property
+	def total_chat_count(self) -> int:
+		return self.new_chat_count + self.read_chat_count
 
 
 @dataclass(frozen=True)

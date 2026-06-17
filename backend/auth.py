@@ -49,7 +49,13 @@ from backend.rag import (
 	new_rag_id,
 	run_rag_transaction,
 )
-from config import USER_DATA_CONSENT_TEXT, USER_DATA_CONSENT_VERSION
+from config import (
+	ADMIN_LOW_AGREEMENT_THRESHOLD,
+	ADMIN_LOW_CONFIDENCE_THRESHOLD,
+	ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD,
+	USER_DATA_CONSENT_TEXT,
+	USER_DATA_CONSENT_VERSION,
+)
 from version import CARIS_VERSION
 
 
@@ -631,6 +637,11 @@ def register_auth_routes(
 			visible_sections=persona.sections,
 			prefs=prefs,
 			priority_ladder=PRIORITY_LADDER,
+			metric_thresholds={
+				"confidence": ADMIN_LOW_CONFIDENCE_THRESHOLD,
+				"source_agreement": ADMIN_LOW_AGREEMENT_THRESHOLD,
+				"retrieval_score": ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD,
+			},
 			user=current_user(),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 		)

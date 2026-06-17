@@ -35,6 +35,20 @@
 	{%- endif -%}
 {%- endmacro %}
 
+{% macro compact_score_threshold(value) -%}
+	{%- set formatted = "%.2f"|format(value) -%}
+	{{ formatted[1:] if 0 <= value < 1 else formatted }}
+{%- endmacro %}
+
+{% macro help_header(label, description) -%}
+	<th title="{{ description }}">
+		<span class="column-help">
+			<span>{{ label }}</span>
+			<md-icon class="column-help-icon" title="{{ description }}" aria-label="{{ description }}">info</md-icon>
+		</span>
+	</th>
+{%- endmacro %}
+
 {% macro uncertainty_reason_details(dialog_id, evaluation) -%}
 	<md-dialog id="{{ dialog_id }}" class="confidence-dialog">
 		<div slot="headline">Confidence details</div>
@@ -124,25 +138,25 @@
 			<div class="metric" tabindex="0" title="Average CARIS self-rated confidence in the answer it gave, on a 0-100 scale.">
 				<div class="metric-label">Confidence</div>
 				<div class="metric-value">{{ "%.0f"|format(dashboard.summary.avg_confidence_score) if dashboard.summary.avg_confidence_score is not none else "n/a" }}</div>
-				<div class="metric-sub">{{ dashboard.summary.low_confidence_turn_count }} below threshold</div>
+				<div class="metric-sub">{{ dashboard.summary.low_confidence_turn_count }} below threshold ({{ metric_thresholds.confidence }})</div>
 			</div>
 			<div class="metric" tabindex="0" title="Average CARIS rating of how well the cited sources agreed with each other, on a 0-100 scale.">
 				<div class="metric-label">Source Agreement</div>
 				<div class="metric-value">{{ "%.0f"|format(dashboard.summary.avg_source_agreement_score) if dashboard.summary.avg_source_agreement_score is not none else "n/a" }}</div>
-				<div class="metric-sub">{{ dashboard.summary.low_agreement_turn_count }} below threshold</div>
+				<div class="metric-sub">{{ dashboard.summary.low_agreement_turn_count }} below threshold ({{ metric_thresholds.source_agreement }})</div>
 			</div>
 			<div class="metric" tabindex="0" title="Average number of citations per 100 response words; higher values indicate denser source support.">
 				<div class="metric-label">Evidence Density</div>
 				<div class="metric-value">{{ "%.1f"|format(dashboard.summary.avg_evidence_density) if dashboard.summary.avg_evidence_density is not none else "n/a" }}</div>
 				<div class="metric-sub">citations / 100 words</div>
 			</div>
-			{# Escalation headline reflects the active effective filters (persona
-			   types + priority threshold + window) so it never contradicts the
-			   queue below; the unfiltered window total is shown for context. #}
-			<div class="metric{% if dashboard.escalation_queue.new_row_count > 0 %} metric-alert{% endif %}" tabindex="0" title="New escalation records that match the current view, time window, and minimum-priority filters; the queue groups these records into one card per chat.">
-				<div class="metric-label">Open Escalations (filtered)</div>
-				<div class="metric-value">{{ dashboard.escalation_queue.new_row_count }}</div>
-				<div class="metric-sub">{{ dashboard.escalation_queue.new_groups|length }} chats &middot; {{ dashboard.summary.total_escalation_count }} total in window</div>
+			{# Escalation headline uses chat counts to match the one-card-per-chat
+			   queue. Raw row counts remain secondary context because storage is
+			   still one escalation row per turn/type. #}
+			<div class="metric{% if dashboard.escalation_queue.new_chat_count > 0 %} metric-alert{% endif %}" tabindex="0" title="Open escalated chats that match the current view, time window, and minimum-priority filters; a chat may contain multiple escalation records.">
+				<div class="metric-label">Open Escalations</div>
+				<div class="metric-value">{{ dashboard.escalation_queue.new_chat_count }}</div>
+				<div class="metric-sub">{{ dashboard.escalation_queue.total_chat_count }} total chat{{ "" if dashboard.escalation_queue.total_chat_count == 1 else "s" }}</div>
 			</div>
 			<div class="metric" tabindex="0" title="Estimated OpenAI cost for turns in the selected time window, using CARIS' local pricing constants.">
 				<div class="metric-label">LLM Cost</div>
@@ -169,10 +183,10 @@
 				<div class="metric-value">{{ dashboard.summary.total_tool_calls }}</div>
 				<div class="metric-sub">{{ dashboard.summary.retrieval_count }} retrievals</div>
 			</div>
-			<div class="metric" tabindex="0" title="Retrievals that returned no chunks or had a low top similarity score, which may indicate source coverage or query-quality issues.">
+			<div class="metric" tabindex="0" title="Retrievals that returned no chunks or had a clearly low top similarity score, which may indicate source coverage or query-quality issues.">
 				<div class="metric-label">Retrieval Quality Signals</div>
 				<div class="metric-value">{{ dashboard.summary.empty_retrieval_count + dashboard.summary.low_retrieval_score_count }}</div>
-				<div class="metric-sub">{{ dashboard.summary.empty_retrieval_count }} empty, {{ dashboard.summary.low_retrieval_score_count }} low score</div>
+				<div class="metric-sub">{{ dashboard.summary.empty_retrieval_count }} empty, {{ dashboard.summary.low_retrieval_score_count }} low score (&lt;{{ compact_score_threshold(metric_thresholds.retrieval_score) }})</div>
 			</div>
 			<div class="metric" tabindex="0" title="Visible source citations recorded in CARIS responses, with the number of key claims captured for review.">
 				<div class="metric-label">Citations</div>
@@ -498,12 +512,12 @@
 									<th>User</th>
 									<th>Status</th>
 									<th>Latency</th>
-									<th title="Number of internal CARIS tool iterations used during the turn.">Tools</th>
-									<th title="Number of visible source citations in the CARIS response.">Cites</th>
-									<th title="Citations per 100 response words, used as a rough source-density signal.">Density</th>
-									<th title="CARIS self-rated confidence in the answer it gave, on a 0-100 scale.">Conf</th>
-									<th title="CARIS rating of how coherent the cited sources were, on a 0-100 scale; n/a means no source-agreement score applied.">Agree</th>
-									<th title="Number of escalation rows recorded for this turn.">Esc</th>
+									{{ help_header("Tools", "Number of internal CARIS tool iterations used during the turn.") }}
+									{{ help_header("Cites", "Number of visible source citations in the CARIS response.") }}
+									{{ help_header("Density", "Citations per 100 response words, used as a rough source-density signal.") }}
+									{{ help_header("Conf", "CARIS self-rated confidence in the answer it gave, on a 0-100 scale.") }}
+									{{ help_header("Agree", "CARIS rating of how coherent the cited sources were, on a 0-100 scale; n/a means no source-agreement score applied.") }}
+									{{ help_header("Esc", "Number of escalation rows recorded for this turn.") }}
 									<th>Detail</th>
 								</tr>
 							</thead>
@@ -514,12 +528,12 @@
 										<td>{{ user_label(turn.username, turn.user_id) }}</td>
 										<td>{{ turn.status }}</td>
 										<td>{{ seconds(turn.duration_ms) }}</td>
-										<td>{{ turn.tool_iterations }}</td>
-										<td>{{ turn.citation_count }}</td>
-										<td>{{ "%.1f"|format(turn.evidence_density) if turn.evidence_density is not none else "n/a" }}</td>
-										<td>{{ turn.confidence_score if turn.confidence_score is not none else "n/a" }}</td>
-										<td>{{ turn.source_agreement_score if turn.source_agreement_score is not none else "n/a" }}</td>
-										<td>{{ turn.escalation_count }}</td>
+										<td title="Number of internal CARIS tool iterations used during the turn.">{{ turn.tool_iterations }}</td>
+										<td title="Number of visible source citations in the CARIS response.">{{ turn.citation_count }}</td>
+										<td title="Citations per 100 response words, used as a rough source-density signal.">{{ "%.1f"|format(turn.evidence_density) if turn.evidence_density is not none else "n/a" }}</td>
+										<td title="CARIS self-rated confidence in the answer it gave, on a 0-100 scale.">{{ turn.confidence_score if turn.confidence_score is not none else "n/a" }}</td>
+										<td title="CARIS rating of how coherent the cited sources were, on a 0-100 scale; n/a means no source-agreement score applied.">{{ turn.source_agreement_score if turn.source_agreement_score is not none else "n/a" }}</td>
+										<td title="Number of escalation rows recorded for this turn.">{{ turn.escalation_count }}</td>
 										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=turn.turn_id) }}">Open</a></td>
 									</tr>
 								{% endfor %}
@@ -715,6 +729,10 @@
 
 		function renderMarkdownFields() {
 			hydrateMarkdownWithin(document);
+		}
+
+		function displayLabel(value) {
+			return String(value).replaceAll("_", " ");
 		}
 
 		function wireConfidenceDialogs() {
@@ -1032,20 +1050,32 @@
 				{ data: retrievalPercents }
 			]);
 
+			const escalationRawLabels = [...escalationData.status_labels, ...escalationData.type_labels];
+			const escalationDisplayLabels = escalationRawLabels.map(displayLabel);
+			const escalationCounts = [...escalationData.status_counts, ...escalationData.type_counts];
 			chartOrEmpty("escalationChart", {
 				type: "bar",
 				data: {
-					labels: [...escalationData.status_labels, ...escalationData.type_labels],
+					labels: escalationDisplayLabels,
 					datasets: [
 						{
 							label: "Escalations",
-							data: [...escalationData.status_counts, ...escalationData.type_counts],
-							backgroundColor: [...escalationData.status_labels, ...escalationData.type_labels].map((label) => label === "new" ? "#b3261e" : "#0b5cad")
+							data: escalationCounts,
+							backgroundColor: escalationRawLabels.map((label) => label === "new" ? "#b3261e" : "#0b5cad")
 						}
 					]
 				},
-				options: commonOptions({ indexAxis: "y" })
-			}, [...escalationData.status_labels, ...escalationData.type_labels], [{ data: [...escalationData.status_counts, ...escalationData.type_counts] }]);
+				options: commonOptions({
+					indexAxis: "y",
+					scales: {
+						x: { beginAtZero: true },
+						y: {
+							grid: { display: false },
+							ticks: { autoSkip: false }
+						}
+					}
+				})
+			}, escalationDisplayLabels, [{ data: escalationCounts }]);
 
 			chartOrEmpty("modelChart", {
 				type: "line",

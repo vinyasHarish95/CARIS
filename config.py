@@ -42,7 +42,10 @@ OPENAI_MAX_RETRIES_DEFAULT: int = 1
 
 ADMIN_LOW_CONFIDENCE_THRESHOLD: int = 60
 ADMIN_LOW_AGREEMENT_THRESHOLD: int = 60
-ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD: float = 0.70
+# Retrieval similarity scores are embedding-model-local; current RAG results
+# commonly cluster around .60-.70 even when useful, so "low" means a clearly weak
+# top match rather than a merely ordinary score.
+ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD: float = 0.50
 
 WAITRESS_THREADS_ENV: str = "CARIS_WAITRESS_THREADS"
 WAITRESS_THREADS_DEFAULT: int = 64

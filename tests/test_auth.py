@@ -582,7 +582,7 @@ def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> Non
 			assert b"Medical" in default_admin.data
 			# Medical hides operational metrics/charts but keeps queue + sources.
 			assert b"Score Distributions" not in default_admin.data
-			assert b"Open Escalations (filtered)" not in default_admin.data
+			assert b"Open Escalations" not in default_admin.data
 			assert b"data-escalation-queue" in default_admin.data
 			assert b"Top Retrieved Sources" in default_admin.data
 
@@ -604,7 +604,10 @@ def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> Non
 			assert b'value="42"' in persisted.data
 			# Everything restores the operational dashboard sections.
 			assert b"Score Distributions" in persisted.data
-			assert b"Open Escalations (filtered)" in persisted.data
+			assert b"Open Escalations" in persisted.data
+			assert b"Open Escalations (filtered)" not in persisted.data
+			assert b"below threshold (60)" in persisted.data
+			assert b"low score (&lt;.50)" in persisted.data
 			assert b"data-escalation-queue" in persisted.data
 
 			# Missing or blank threshold input preserves the existing threshold.

@@ -481,14 +481,18 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"154.7K in, 6.1K out" in admin_response.data
 		assert b"calls captured" in admin_response.data
 		assert b"see details below" in admin_response.data
-		assert b"Quality &amp; Latency" in admin_response.data
+		assert b"Turn Quality &amp; Latency" in admin_response.data
+		assert b"Avg Confidence (0-100)" in admin_response.data
+		assert b"Avg Agreement (0-100)" in admin_response.data
 		assert b"Avg Latency (s)" in admin_response.data
 		assert b"Images in Responses" in admin_response.data
 		assert b"gpt-5.4-2026-03-05 (low)" in admin_response.data
-		assert b'const scoreBucketOrder = ["0-24", "25-49"' in admin_response.data
+		assert b'const scoreLabels = ["0-19", "20-39"' in admin_response.data
+		assert b'"N/A", "<.50", ".50-.69", ".70-.84", ".85-1.00"' in admin_response.data
 		assert b"bucketPercents" in admin_response.data
 		assert b"Mark chat read" in admin_response.data
 		assert b"?window=" not in admin_response.data
+		assert b"Everything &middot; All time" not in admin_response.data
 		assert b"Review note" not in admin_response.data
 		assert b">Save<" not in admin_response.data
 		assert b"captured from Responses usage" not in admin_response.data
@@ -507,7 +511,8 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"Recent Evaluations" in admin_response.data
 		assert b"Conf Reason" in admin_response.data
 		assert b"Agree Reason" in admin_response.data
-		assert b"confidence-reason-trigger" in admin_response.data
+		assert b"details-link" in admin_response.data
+		assert b"... see details" in admin_response.data
 		assert b"data-confidence-dialog-target" in admin_response.data
 		assert b"Confidence details" in admin_response.data
 		assert b"Simple greeting response." in admin_response.data

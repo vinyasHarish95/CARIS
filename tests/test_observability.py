@@ -418,8 +418,14 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert dashboard.costly_turns[0].total_tokens == 375
 		assert dashboard.costly_turns[0].models == ["gpt-5.4-2026-03-05 (low)"]
 		assert dashboard.charts.model_usage["labels"] == [
-			"gpt-5.4-2026-03-05 (low)"
+			dashboard.activity_days[0].day.isoformat()
 		]
+		assert dashboard.charts.model_usage["datasets"][0]["label"] == (
+			"gpt-5.4-2026-03-05"
+		)
+		assert dashboard.charts.model_usage["datasets"][0]["data"][0] == (
+			pytest.approx(0.003)
+		)
 		assert dashboard.escalation_queue.new_groups[0].items[0].escalation_type == "medical"
 		assert dashboard.escalation_queue.new_groups[0].items[0].reason_text == (
 			"Incision redness may need clinical review."
@@ -554,7 +560,7 @@ def test_admin_activity_counts_turn_once_with_multiple_escalations() -> None:
 		assert dashboard.summary.turn_count == 1
 		assert dashboard.summary.unread_escalation_count == 2
 		assert dashboard.charts.activity["turns"] == [1]
-		assert dashboard.charts.activity["escalations"] == [2]
+		assert dashboard.charts.activity["escalations"] == [1]
 		assert dashboard.charts.quality["estimated_cost_usd"] == [2.5]
 		assert dashboard.charts.quality["total_tokens"] == [15]
 	finally:
@@ -692,7 +698,7 @@ def test_escalation_queue_highest_priority_grouping_and_grouped_ack() -> None:
 			TEST_OBSERVABILITY_TABLES,
 			escalation_filters=high_filters,
 		)
-		assert high_dashboard.charts.activity["escalations"] == [3]
+		assert high_dashboard.charts.activity["escalations"] == [1]
 		security_dashboard = load_admin_dashboard(
 			TEST_OBSERVABILITY_TABLES,
 			escalation_filters=security_filters,

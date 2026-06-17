@@ -104,34 +104,34 @@
 					Apply view
 				</md-filled-tonal-button>
 			</form>
-			<div class="filter-summary">
-				{{ persona.label }} &middot; {{ dashboard.time_window.label }}
-			</div>
 		</section>
 
 		{% if "metrics" in visible_sections %}
+		<section class="dashboard-turn-note" aria-label="Turn definition">
+			A turn is one patient message together with the CARIS response generated for it. The metrics below summarize turns in the selected view and time window.
+		</section>
 		<section class="metrics" aria-label="Summary metrics">
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Number of patient-CARIS exchanges recorded in the selected time window, plus how many completed normally.">
 				<div class="metric-label">Turns</div>
 				<div class="metric-value">{{ dashboard.summary.turn_count }}</div>
 				<div class="metric-sub">{{ dashboard.summary.finished_turn_count }} finished</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Average time from patient message to completed CARIS response, with p95 showing a high-end latency estimate.">
 				<div class="metric-label">Latency</div>
 				<div class="metric-value">{{ seconds(dashboard.summary.avg_duration_ms) }}</div>
 				<div class="metric-sub">p95 {{ seconds(dashboard.summary.p95_duration_ms) }}</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Average CARIS self-rated confidence in the answer it gave, on a 0-100 scale.">
 				<div class="metric-label">Confidence</div>
 				<div class="metric-value">{{ "%.0f"|format(dashboard.summary.avg_confidence_score) if dashboard.summary.avg_confidence_score is not none else "n/a" }}</div>
 				<div class="metric-sub">{{ dashboard.summary.low_confidence_turn_count }} below threshold</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Average CARIS rating of how well the cited sources agreed with each other, on a 0-100 scale.">
 				<div class="metric-label">Source Agreement</div>
 				<div class="metric-value">{{ "%.0f"|format(dashboard.summary.avg_source_agreement_score) if dashboard.summary.avg_source_agreement_score is not none else "n/a" }}</div>
 				<div class="metric-sub">{{ dashboard.summary.low_agreement_turn_count }} below threshold</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Average number of citations per 100 response words; higher values indicate denser source support.">
 				<div class="metric-label">Evidence Density</div>
 				<div class="metric-value">{{ "%.1f"|format(dashboard.summary.avg_evidence_density) if dashboard.summary.avg_evidence_density is not none else "n/a" }}</div>
 				<div class="metric-sub">citations / 100 words</div>
@@ -139,57 +139,57 @@
 			{# Escalation headline reflects the active effective filters (persona
 			   types + priority threshold + window) so it never contradicts the
 			   queue below; the unfiltered window total is shown for context. #}
-			<div class="metric{% if dashboard.escalation_queue.new_row_count > 0 %} metric-alert{% endif %}">
+			<div class="metric{% if dashboard.escalation_queue.new_row_count > 0 %} metric-alert{% endif %}" tabindex="0" title="New escalation records that match the current view, time window, and minimum-priority filters; the queue groups these records into one card per chat.">
 				<div class="metric-label">Open Escalations (filtered)</div>
 				<div class="metric-value">{{ dashboard.escalation_queue.new_row_count }}</div>
 				<div class="metric-sub">{{ dashboard.escalation_queue.new_groups|length }} chats &middot; {{ dashboard.summary.total_escalation_count }} total in window</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Estimated OpenAI cost for turns in the selected time window, using CARIS' local pricing constants.">
 				<div class="metric-label">LLM Cost</div>
 				<div class="metric-value">${{ "%.4f"|format(dashboard.summary.total_estimated_cost_usd) if dashboard.summary.total_estimated_cost_usd is not none else "n/a" }}</div>
 				<div class="metric-sub">${{ "%.4f"|format(dashboard.summary.avg_estimated_cost_usd) if dashboard.summary.avg_estimated_cost_usd is not none else "n/a" }} / turn</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Total model tokens used, split into input and output tokens.">
 				<div class="metric-label">Tokens</div>
 				<div class="metric-value">{{ compact_number(dashboard.summary.total_tokens) }}</div>
 				<div class="metric-sub">{{ compact_number(dashboard.summary.total_input_tokens) }} in, {{ compact_number(dashboard.summary.total_output_tokens) }} out</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Number of generative model calls captured across the selected turns.">
 				<div class="metric-label">LLM Calls</div>
 				<div class="metric-value">{{ dashboard.summary.total_llm_calls }}</div>
 				<div class="metric-sub">calls captured</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Number of patient/admin accounts represented in CARIS, with admin count shown for context.">
 				<div class="metric-label">Accounts</div>
 				<div class="metric-value">{{ dashboard.summary.user_count }}</div>
 				<div class="metric-sub">{{ dashboard.summary.admin_count }} admins total</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Number of CARIS internal retrieval or document-viewing tool calls used while generating answers.">
 				<div class="metric-label">Tool Calls</div>
 				<div class="metric-value">{{ dashboard.summary.total_tool_calls }}</div>
 				<div class="metric-sub">{{ dashboard.summary.retrieval_count }} retrievals</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Retrievals that returned no chunks or had a low top similarity score, which may indicate source coverage or query-quality issues.">
 				<div class="metric-label">Retrieval Quality Signals</div>
 				<div class="metric-value">{{ dashboard.summary.empty_retrieval_count + dashboard.summary.low_retrieval_score_count }}</div>
 				<div class="metric-sub">{{ dashboard.summary.empty_retrieval_count }} empty, {{ dashboard.summary.low_retrieval_score_count }} low score</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Visible source citations recorded in CARIS responses, with the number of key claims captured for review.">
 				<div class="metric-label">Citations</div>
 				<div class="metric-value">{{ dashboard.summary.total_citations }}</div>
 				<div class="metric-sub">{{ dashboard.summary.total_claims }} claims</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Assumptions and open questions CARIS recorded because they materially affected an answer.">
 				<div class="metric-label">Notes</div>
 				<div class="metric-value">{{ dashboard.summary.total_notes }}</div>
 				<div class="metric-sub">see details below</div>
 			</div>
-			<div class="metric">
+			<div class="metric" tabindex="0" title="Number of images CARIS embedded in patient-facing responses.">
 				<div class="metric-label">Images in Responses</div>
 				<div class="metric-value">{{ dashboard.summary.total_response_image_count }}</div>
 				<div class="metric-sub">embedded</div>
 			</div>
-			<div class="metric{% if dashboard.summary.failed_turn_count + dashboard.summary.iteration_cap_count > 0 %} metric-alert{% endif %}">
+			<div class="metric{% if dashboard.summary.failed_turn_count + dashboard.summary.iteration_cap_count > 0 %} metric-alert{% endif %}" tabindex="0" title="Turns that failed or hit CARIS' maximum tool-iteration cap before completing normally.">
 				<div class="metric-label">Turn Issues</div>
 				<div class="metric-value">{{ dashboard.summary.failed_turn_count + dashboard.summary.iteration_cap_count }}</div>
 				<div class="metric-sub">{{ dashboard.summary.failed_turn_count }} failed, {{ dashboard.summary.iteration_cap_count }} capped</div>
@@ -204,7 +204,7 @@
 				<div class="chart-wrap"><canvas id="activityChart"></canvas></div>
 			</div>
 			<div class="chart-panel">
-				<h2>Quality &amp; Latency</h2>
+				<h2>Turn Quality &amp; Latency</h2>
 				<div class="chart-wrap"><canvas id="qualityChart"></canvas></div>
 			</div>
 			<div class="chart-panel">
@@ -254,8 +254,8 @@
 				</form>
 			</div>
 			<details class="calibration-guide">
-				<summary>How is priority decided?</summary>
-				<p class="section-subtitle">Escalations below the Min priority you set are hidden here but still recorded. Priority is severity-dominant: a possibly-serious issue scores high even when CARIS is unsure. The bands below are the scale CARIS uses.</p>
+				<summary>What is priority?</summary>
+				<p class="section-subtitle">Priority is a balanced metric that considers both escalation severity and confidence, focused on providing a unified and useful admin-facing number that is representative across many situations. The band ranges below are the scale calibration used internally for guidance. You may read it as well and pick a minimum threshold you would like to filter the escalations through (any that are lower than your threshold will not appear in the list of escalations below) by setting a value in the <strong>Min priority</strong> input box to the top right and pressing <strong>Apply</strong>.</p>
 				<div class="table-wrap">
 					<table class="priority-guide-table">
 						<thead><tr><th>Score</th><th>Band</th><th>Meaning</th></tr></thead>
@@ -287,7 +287,6 @@
 									<th>Input</th>
 									<th>Cached</th>
 									<th>Output</th>
-									<th>Total</th>
 									<th>Cost</th>
 								</tr>
 							</thead>
@@ -299,7 +298,6 @@
 										<td>{{ row.input_tokens }}</td>
 										<td>{{ row.cached_input_tokens }}</td>
 										<td>{{ row.output_tokens }}</td>
-										<td>{{ row.total_tokens }}</td>
 										<td>${{ "%.4f"|format(row.estimated_cost_usd) if row.estimated_cost_usd is not none else "n/a" }}</td>
 									</tr>
 								{% endfor %}
@@ -320,11 +318,9 @@
 								<tr>
 									<th>Started</th>
 									<th>User</th>
-									<th>Models</th>
-									<th>Tokens</th>
+									<th>Model</th>
 									<th>Cost</th>
 									<th>Latency</th>
-									<th>Images</th>
 									<th>Turn</th>
 								</tr>
 							</thead>
@@ -334,10 +330,8 @@
 										<td>{{ row.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
 										<td>{{ user_label(row.username, row.user_id) }}</td>
 										<td class="mono">{{ row.models|join(", ") if row.models else "unknown" }}</td>
-										<td>{{ row.total_tokens }}</td>
 										<td>${{ "%.4f"|format(row.estimated_cost_usd) if row.estimated_cost_usd is not none else "n/a" }}</td>
 										<td>{{ seconds(row.duration_ms) }}</td>
-										<td>{{ row.image_count }}</td>
 										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=row.turn_id) }}">Open</a></td>
 									</tr>
 								{% endfor %}
@@ -362,7 +356,6 @@
 									<th>User</th>
 									<th>Type</th>
 									<th>Content</th>
-									<th>Cites</th>
 									<th>Turn</th>
 								</tr>
 							</thead>
@@ -373,7 +366,6 @@
 										<td>{{ user_label(item.username, item.user_id) }}</td>
 										<td>{{ item.item_type }}</td>
 										<td class="private-text">{{ private_text(item.content_text, item.logging_mode, item.content_hash) }}</td>
-										<td>{{ item.citation_count if item.citation_count is not none else "n/a" }}</td>
 										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=item.turn_id) }}">Open</a></td>
 									</tr>
 								{% endfor %}
@@ -406,31 +398,30 @@
 									<tr>
 										<td>{{ evaluation.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
 										<td>{{ user_label(evaluation.username, evaluation.user_id) }}</td>
-										<td class="{{ 'text-warning' if evaluation.confidence_score is not none and evaluation.confidence_score < 60 else '' }}">{{ evaluation.confidence_score if evaluation.confidence_score is not none else "n/a" }}</td>
+										<td>{{ evaluation.confidence_score if evaluation.confidence_score is not none else "n/a" }}</td>
 										<td class="private-text">
 											{% if evaluation.confidence_reason_text or evaluation.confidence_reason_hash or evaluation.uncertainty_reasons %}
 												{% set dialog_id = "confidence-details-" ~ loop.index %}
+												{% if evaluation.confidence_reason_text %}
+													<span>{{ evaluation.confidence_reason_text }}</span>
+												{% elif evaluation.confidence_reason_hash %}
+													<span class="mono">{{ evaluation.confidence_reason_logging_mode }}: {{ evaluation.confidence_reason_hash[:16] }}</span>
+												{% else %}
+													<span class="muted">Uncertainty reasons recorded.</span>
+												{% endif %}
 												<button
 													type="button"
-													class="confidence-reason-trigger"
+													class="details-link"
 													data-confidence-dialog-target="{{ dialog_id }}"
 													aria-controls="{{ dialog_id }}"
 													aria-haspopup="dialog"
-												>
-													{% if evaluation.confidence_reason_text %}
-														{{ evaluation.confidence_reason_text }}
-													{% elif evaluation.confidence_reason_hash %}
-														<span class="mono">{{ evaluation.confidence_reason_logging_mode }}: {{ evaluation.confidence_reason_hash[:16] }}</span>
-													{% else %}
-														View uncertainty reasons
-													{% endif %}
-												</button>
+												>... see details</button>
 												{{ uncertainty_reason_details(dialog_id, evaluation) }}
 											{% else %}
 												n/a
 											{% endif %}
 										</td>
-										<td class="{{ 'text-warning' if evaluation.source_agreement_score is not none and evaluation.source_agreement_score < 60 else '' }}">{{ evaluation.source_agreement_score if evaluation.source_agreement_score is not none else "n/a" }}</td>
+										<td>{{ evaluation.source_agreement_score if evaluation.source_agreement_score is not none else "n/a" }}</td>
 										<td class="private-text">{{ private_text(evaluation.source_agreement_reason_text, evaluation.source_agreement_reason_logging_mode, evaluation.source_agreement_reason_hash) }}</td>
 										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=evaluation.turn_id) }}">Open</a></td>
 									</tr>
@@ -458,7 +449,6 @@
 									<th>Returned</th>
 									<th>Top</th>
 									<th>Lowest</th>
-									<th>Range</th>
 									<th>Sources</th>
 									<th>Turn</th>
 								</tr>
@@ -470,15 +460,18 @@
 										<td>{{ user_label(retrieval.username, retrieval.user_id) }}</td>
 										<td class="private-text">{{ private_text(retrieval.query_text, retrieval.query_logging_mode, retrieval.query_hash) }}</td>
 										<td>{{ retrieval.returned_count }}</td>
-										<td class="{{ 'text-warning' if retrieval.score_top is not none and retrieval.score_top < 0.70 else '' }}">{{ "%.2f"|format(retrieval.score_top) if retrieval.score_top is not none else "n/a" }}</td>
+										<td>{{ "%.2f"|format(retrieval.score_top) if retrieval.score_top is not none else "n/a" }}</td>
 										<td>{{ "%.2f"|format(retrieval.score_lowest) if retrieval.score_lowest is not none else "n/a" }}</td>
-										<td>{{ "exhausted" if retrieval.range_exhausted else "ok" }}</td>
 										<td>
-											{% for source in retrieval.top_source_documents[:3] %}
-												<div class="source-list">{{ source.document_name }} ({{ source.chunk_count }})</div>
+											{% if retrieval.top_source_documents %}
+												<ul class="source-list">
+													{% for source in retrieval.top_source_documents[:3] %}
+														<li>{{ source.document_name }}</li>
+													{% endfor %}
+												</ul>
 											{% else %}
 												n/a
-											{% endfor %}
+											{% endif %}
 										</td>
 										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=retrieval.turn_id) }}">Open</a></td>
 									</tr>
@@ -505,12 +498,12 @@
 									<th>User</th>
 									<th>Status</th>
 									<th>Latency</th>
-									<th>Tools</th>
-									<th>Cites</th>
-									<th>Density</th>
-									<th>Conf</th>
-									<th>Agree</th>
-									<th>Esc</th>
+									<th title="Number of internal CARIS tool iterations used during the turn.">Tools</th>
+									<th title="Number of visible source citations in the CARIS response.">Cites</th>
+									<th title="Citations per 100 response words, used as a rough source-density signal.">Density</th>
+									<th title="CARIS self-rated confidence in the answer it gave, on a 0-100 scale.">Conf</th>
+									<th title="CARIS rating of how coherent the cited sources were, on a 0-100 scale; n/a means no source-agreement score applied.">Agree</th>
+									<th title="Number of escalation rows recorded for this turn.">Esc</th>
 									<th>Detail</th>
 								</tr>
 							</thead>
@@ -519,13 +512,13 @@
 									<tr>
 										<td>{{ turn.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
 										<td>{{ user_label(turn.username, turn.user_id) }}</td>
-										<td class="{{ 'text-danger' if turn.status != 'finished' else '' }}">{{ turn.status }}</td>
+										<td>{{ turn.status }}</td>
 										<td>{{ seconds(turn.duration_ms) }}</td>
 										<td>{{ turn.tool_iterations }}</td>
 										<td>{{ turn.citation_count }}</td>
 										<td>{{ "%.1f"|format(turn.evidence_density) if turn.evidence_density is not none else "n/a" }}</td>
-										<td class="{{ 'text-warning' if turn.confidence_score is not none and turn.confidence_score < 60 else '' }}">{{ turn.confidence_score if turn.confidence_score is not none else "n/a" }}</td>
-										<td class="{{ 'text-warning' if turn.source_agreement_score is not none and turn.source_agreement_score < 60 else '' }}">{{ turn.source_agreement_score if turn.source_agreement_score is not none else "n/a" }}</td>
+										<td>{{ turn.confidence_score if turn.confidence_score is not none else "n/a" }}</td>
+										<td>{{ turn.source_agreement_score if turn.source_agreement_score is not none else "n/a" }}</td>
 										<td>{{ turn.escalation_count }}</td>
 										<td><a class="inline-link" href="{{ url_for('admin_turn_detail', turn_id=turn.turn_id) }}">Open</a></td>
 									</tr>
@@ -547,7 +540,6 @@
 								<tr>
 									<th>User</th>
 									<th>Turns</th>
-									<th>Avg Conf</th>
 									<th>Esc</th>
 									<th>Last Turn</th>
 								</tr>
@@ -557,7 +549,6 @@
 									<tr>
 										<td>{{ user_label(row.username, row.user_id) }}</td>
 										<td>{{ row.turn_count }}</td>
-										<td>{{ "%.0f"|format(row.avg_confidence_score) if row.avg_confidence_score is not none else "n/a" }}</td>
 										<td>{{ row.escalation_count }}</td>
 										<td>{{ row.last_turn_at.strftime("%Y-%m-%d %H:%M") if row.last_turn_at else "n/a" }}</td>
 									</tr>
@@ -616,7 +607,6 @@
 								<th>Filename</th>
 								<th>Chunks</th>
 								<th>Avg Score</th>
-								<th>Low Score</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -626,7 +616,6 @@
 									<td>{{ document.filename }}</td>
 									<td>{{ document.chunk_count }}</td>
 									<td>{{ "%.2f"|format(document.avg_score) if document.avg_score is not none else "n/a" }}</td>
-									<td>{{ document.low_score_count }}</td>
 								</tr>
 							{% endfor %}
 						</tbody>
@@ -682,6 +671,34 @@
 				...extra
 			};
 		}
+
+		const scoreDividerPlugin = {
+			id: "scoreDivider",
+			afterDatasetsDraw(chart) {
+				const xScale = chart.scales.x;
+				if (!xScale) {
+					return;
+				}
+				const labels = chart.data.labels || [];
+				const leftIndex = labels.indexOf("N/A");
+				const rightIndex = labels.indexOf("<.50");
+				if (leftIndex < 0 || rightIndex < 0) {
+					return;
+				}
+				const left = xScale.getPixelForTick(leftIndex);
+				const right = xScale.getPixelForTick(rightIndex);
+				const x = (left + right) / 2;
+				const { ctx, chartArea } = chart;
+				ctx.save();
+				ctx.strokeStyle = "#1f1f1f";
+				ctx.lineWidth = 2;
+				ctx.beginPath();
+				ctx.moveTo(x, chartArea.top);
+				ctx.lineTo(x, chartArea.bottom);
+				ctx.stroke();
+				ctx.restore();
+			},
+		};
 
 		function hydrateMarkdownWithin(root) {
 			const markedApi = window.marked?.parse
@@ -917,7 +934,7 @@
 					labels: activityData.labels,
 					datasets: [
 						{ label: "Turns", data: activityData.turns, borderColor: "#0b5cad", backgroundColor: "rgb(11 92 173 / 16%)", tension: 0.25 },
-						{ label: "Escalations", data: activityData.escalations, borderColor: "#b3261e", backgroundColor: "rgb(179 38 30 / 16%)", tension: 0.25 }
+						{ label: "Escalated chats", data: activityData.escalations, borderColor: "#b3261e", backgroundColor: "rgb(179 38 30 / 16%)", tension: 0.25 }
 					]
 				},
 				options: commonOptions()
@@ -928,8 +945,8 @@
 				data: {
 					labels: qualityData.labels,
 					datasets: [
-						{ label: "Avg Confidence", data: qualityData.avg_confidence, borderColor: "#227b66", backgroundColor: "rgb(34 123 102 / 16%)", yAxisID: "score", tension: 0.25 },
-						{ label: "Avg Agreement", data: qualityData.avg_source_agreement, borderColor: "#6c4ab6", backgroundColor: "rgb(108 74 182 / 16%)", yAxisID: "score", tension: 0.25 },
+						{ label: "Avg Confidence (0-100)", data: qualityData.avg_confidence, borderColor: "#227b66", backgroundColor: "rgb(34 123 102 / 16%)", yAxisID: "score", tension: 0.25 },
+						{ label: "Avg Agreement (0-100)", data: qualityData.avg_source_agreement, borderColor: "#6c4ab6", backgroundColor: "rgb(108 74 182 / 16%)", yAxisID: "score", tension: 0.25 },
 						{ label: "Avg Latency (s)", data: qualityData.avg_duration_s, borderColor: "#a36b00", backgroundColor: "rgb(163 107 0 / 16%)", yAxisID: "latency", tension: 0.25 }
 					]
 				},
@@ -958,16 +975,7 @@
 				options: commonOptions({ indexAxis: "y" })
 			}, toolData.labels, [{ data: toolData.calls }, { data: toolData.failures }]);
 
-			const scoreBucketOrder = ["0-24", "25-49", "50-74", "75-100", "<0.50", "0.50-0.69", "0.70-0.84", "0.85-1.00", "missing"];
-			const sourceHasBucket = (source, label) => {
-				const idx = source.labels.indexOf(label);
-				return idx >= 0 && Number(source.counts[idx] || 0) > 0;
-			};
-			const scoreLabels = scoreBucketOrder.filter((label) => (
-				sourceHasBucket(qualityData.confidence_buckets, label)
-				|| sourceHasBucket(qualityData.source_agreement_buckets, label)
-				|| sourceHasBucket(retrievalScoreData, label)
-			));
+			const scoreLabels = ["0-19", "20-39", "40-59", "60-79", "80-100", "N/A", "<.50", ".50-.69", ".70-.84", ".85-1.00"];
 			const bucketCounts = (source) => scoreLabels.map((label) => {
 				const idx = source.labels.indexOf(label);
 				return idx >= 0 ? source.counts[idx] : 0;
@@ -1016,7 +1024,8 @@
 							ticks: { callback: (value) => `${value}%` }
 						}
 					}
-				})
+				}),
+				plugins: [scoreDividerPlugin]
 			}, scoreLabels, [
 				{ data: confidencePercents },
 				{ data: agreementPercents },
@@ -1039,15 +1048,22 @@
 			}, [...escalationData.status_labels, ...escalationData.type_labels], [{ data: [...escalationData.status_counts, ...escalationData.type_counts] }]);
 
 			chartOrEmpty("modelChart", {
-				type: "bar",
+				type: "line",
 				data: {
 					labels: modelData.labels,
-					datasets: [
-						{ label: "Estimated cost USD", data: modelData.estimated_cost_usd, backgroundColor: "#227b66" }
-					]
+					datasets: (modelData.datasets || []).map((dataset, index) => {
+						const colors = ["#227b66", "#0b5cad", "#a36b00", "#6c4ab6", "#b3261e", "#5f6368"];
+						const color = colors[index % colors.length];
+						return {
+							...dataset,
+							borderColor: color,
+							backgroundColor: color + "29",
+							tension: 0.25,
+						};
+					})
 				},
-				options: commonOptions({ indexAxis: "y" })
-			}, modelData.labels, [{ data: modelData.estimated_cost_usd }]);
+				options: commonOptions()
+			}, modelData.labels, modelData.datasets || []);
 		});
 	</script>
 </body>

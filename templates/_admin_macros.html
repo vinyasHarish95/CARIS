@@ -80,10 +80,14 @@
 						</table>
 					</div>
 					<div class="escalation-card-meta">
-						{{ user_label(group.username, group.user_id) }} &middot; {{ group.created_at.strftime("%b %d, %Y %H:%M") }}
+						{{ user_label(group.username, group.user_id) }}
 					</div>
 					<div class="escalation-card-actions">
-						<md-outlined-button href="{{ url_for('admin_turn_detail', turn_id=group.representative_turn_id) }}">
+						<md-outlined-button
+							href="{{ url_for('admin_turn_detail', turn_id=group.representative_turn_id) }}"
+							target="_blank"
+							rel="noopener noreferrer"
+						>
 							<md-icon slot="icon">open_in_new</md-icon>
 							Open chat
 						</md-outlined-button>

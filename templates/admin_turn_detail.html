@@ -54,7 +54,7 @@
 		<h2>{{ title }} ({{ rows|length }})</h2>
 		{% if rows %}
 			{% for row in rows %}
-				<details class="row-detail" {{ "open" if loop.first else "" }}>
+				<details class="row-detail">
 					<summary>
 						{{ title[:-1] if title.endswith("s") else title }} {{ loop.index }}
 						{% for field in summary_fields %}
@@ -309,7 +309,7 @@
 			<h2>Escalations ({{ detail.escalations|length }})</h2>
 			{% if detail.escalations %}
 				{% for escalation in detail.escalations %}
-					<details class="row-detail" {{ "open" if loop.first else "" }}>
+					<details class="row-detail">
 						<summary>
 							Escalation {{ loop.index }}
 							<span class="summary-part">type: {{ escalation.escalation_type }}</span>

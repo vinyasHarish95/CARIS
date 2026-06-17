@@ -32,6 +32,28 @@ _VALID_REVIEW_STATUSES: set[str] = {"new", "read"}
 ALL_ESCALATION_TYPES: tuple[str, ...] = tuple(
 	info.key for info in _CALIBRATION_ESCALATION_TYPES
 )
+ALL_TOOL_TYPES: tuple[str, ...] = (
+	"rag_query",
+	"rag_neighbor",
+	"see_page_containing_chunk",
+	"image_ids_from_page_by_chunk",
+	"view_image_by_id",
+)
+SCORE_BUCKET_LABELS: tuple[str, ...] = (
+	"0-19",
+	"20-39",
+	"40-59",
+	"60-79",
+	"80-100",
+	"N/A",
+)
+RETRIEVAL_SCORE_BUCKET_LABELS: tuple[str, ...] = (
+	"N/A",
+	"<.50",
+	".50-.69",
+	".70-.84",
+	".85-1.00",
+)
 
 
 # --- Dashboard view-lens personas --------------------------------------------
@@ -438,6 +460,13 @@ class ModelUsageRow:
 
 
 @dataclass(frozen=True)
+class ModelCostDayRow:
+	day: date
+	model: str
+	estimated_cost_usd: float | None
+
+
+@dataclass(frozen=True)
 class CostlyTurnRow:
 	turn_id: str
 	started_at: datetime
@@ -468,7 +497,6 @@ class RetrievalQualityRow:
 	returned_count: int
 	score_top: float | None
 	score_lowest: float | None
-	range_exhausted: bool
 	top_source_documents: list[dict[str, Any]]
 
 
@@ -542,6 +570,7 @@ class AdminDashboard:
 	recent_evaluations: tuple[RecentEvaluationRow, ...]
 	user_summaries: tuple[UserSummaryRow, ...]
 	model_usage: tuple[ModelUsageRow, ...]
+	model_cost_days: tuple[ModelCostDayRow, ...]
 	costly_turns: tuple[CostlyTurnRow, ...]
 	charts: AdminCharts
 
@@ -604,6 +633,7 @@ def load_admin_dashboard(
 			_load_recent_evaluations(conn, tables, resolved_time_window),
 			_load_user_summaries(conn, tables, resolved_time_window),
 			_load_model_usage(conn, tables, resolved_time_window),
+			_load_model_cost_days(conn, tables, resolved_time_window),
 			_load_costly_turns(conn, tables, resolved_time_window),
 		)
 
@@ -622,6 +652,7 @@ def load_admin_dashboard(
 		recent_evaluations,
 		user_summaries,
 		model_usage,
+		model_cost_days,
 		costly_turns,
 	) = run_rag_transaction(_load)
 	charts = _build_charts(
@@ -631,7 +662,7 @@ def load_admin_dashboard(
 		confidence_buckets,
 		source_agreement_buckets,
 		retrieval_score_buckets,
-		model_usage,
+		model_cost_days,
 	)
 	return AdminDashboard(
 		time_window=resolved_time_window,
@@ -649,6 +680,7 @@ def load_admin_dashboard(
 		recent_evaluations=recent_evaluations,
 		user_summaries=user_summaries,
 		model_usage=model_usage,
+		model_cost_days=model_cost_days,
 		costly_turns=costly_turns,
 		charts=charts,
 	)
@@ -1405,7 +1437,7 @@ def _load_activity_days(
 			escalation_days AS (
 				SELECT
 					date_trunc('day', t.started_at)::date AS day,
-					count(es.escalation_id) AS escalation_count
+					count(DISTINCT t.chat_id_hash) AS escalation_count
 				FROM {} t
 				JOIN {} es ON es.turn_id = t.turn_id
 				WHERE {}
@@ -1466,11 +1498,12 @@ def _load_score_buckets(
 			WITH scored AS (
 				SELECT
 					CASE
-						WHEN {} IS NULL THEN 'missing'
-						WHEN {} < 25 THEN '0-24'
-						WHEN {} < 50 THEN '25-49'
-						WHEN {} < 75 THEN '50-74'
-						ELSE '75-100'
+						WHEN {} IS NULL THEN 'N/A'
+						WHEN {} < 20 THEN '0-19'
+						WHEN {} < 40 THEN '20-39'
+						WHEN {} < 60 THEN '40-59'
+						WHEN {} < 80 THEN '60-79'
+						ELSE '80-100'
 					END AS bucket
 				FROM {} e
 				JOIN {} t ON t.turn_id = e.turn_id
@@ -1481,14 +1514,16 @@ def _load_score_buckets(
 			GROUP BY bucket
 			ORDER BY
 				CASE bucket
-					WHEN '0-24' THEN 0
-					WHEN '25-49' THEN 1
-					WHEN '50-74' THEN 2
-					WHEN '75-100' THEN 3
-					ELSE 4
+					WHEN '0-19' THEN 0
+					WHEN '20-39' THEN 1
+					WHEN '40-59' THEN 2
+					WHEN '60-79' THEN 3
+					WHEN '80-100' THEN 4
+					ELSE 5
 				END
 			"""
 		).format(
+			score_column,
 			score_column,
 			score_column,
 			score_column,
@@ -1498,7 +1533,7 @@ def _load_score_buckets(
 			_time_window_filter(time_window),
 		)
 	).fetchall()
-	return tuple(ScoreBucketRow(bucket=row[0], count=int(row[1])) for row in rows)
+	return _bucket_rows_with_zeros(rows, SCORE_BUCKET_LABELS)
 
 
 def _load_retrieval_score_buckets(
@@ -1512,11 +1547,11 @@ def _load_retrieval_score_buckets(
 			WITH scored AS (
 				SELECT
 					CASE
-						WHEN rc.score IS NULL THEN 'missing'
-						WHEN rc.score < 0.50 THEN '<0.50'
-						WHEN rc.score < 0.70 THEN '0.50-0.69'
-						WHEN rc.score < 0.85 THEN '0.70-0.84'
-						ELSE '0.85-1.00'
+						WHEN rc.score IS NULL THEN 'N/A'
+						WHEN rc.score < 0.50 THEN '<.50'
+						WHEN rc.score < 0.70 THEN '.50-.69'
+						WHEN rc.score < 0.85 THEN '.70-.84'
+						ELSE '.85-1.00'
 					END AS bucket
 				FROM {} rc
 				JOIN {} r ON r.retrieval_id = rc.retrieval_id
@@ -1529,10 +1564,10 @@ def _load_retrieval_score_buckets(
 			GROUP BY bucket
 			ORDER BY
 				CASE bucket
-					WHEN '<0.50' THEN 0
-					WHEN '0.50-0.69' THEN 1
-					WHEN '0.70-0.84' THEN 2
-					WHEN '0.85-1.00' THEN 3
+					WHEN 'N/A' THEN 0
+					WHEN '<.50' THEN 1
+					WHEN '.50-.69' THEN 2
+					WHEN '.70-.84' THEN 3
 					ELSE 4
 				END
 			"""
@@ -1544,7 +1579,7 @@ def _load_retrieval_score_buckets(
 			_time_window_filter(time_window),
 		)
 	).fetchall()
-	return tuple(ScoreBucketRow(bucket=row[0], count=int(row[1])) for row in rows)
+	return _bucket_rows_with_zeros(rows, RETRIEVAL_SCORE_BUCKET_LABELS)
 
 
 def _load_retrieval_issues(
@@ -1566,7 +1601,6 @@ def _load_retrieval_issues(
 				r.returned_count,
 				r.score_top,
 				r.score_lowest,
-				r.range_exhausted,
 				r.top_source_documents
 			FROM {} r
 			JOIN {} tc ON tc.tool_call_id = r.tool_call_id
@@ -1574,8 +1608,7 @@ def _load_retrieval_issues(
 			LEFT JOIN {} u ON u.user_id = t.user_id
 			WHERE {}
 				AND (r.returned_count = 0
-				OR (r.score_top IS NOT NULL AND r.score_top < {})
-				OR r.range_exhausted = true)
+				OR (r.score_top IS NOT NULL AND r.score_top < {}))
 			ORDER BY t.started_at DESC
 			LIMIT 30
 			"""
@@ -1600,8 +1633,7 @@ def _load_retrieval_issues(
 			returned_count=int(row[7]),
 			score_top=_float_or_none(row[8]),
 			score_lowest=_float_or_none(row[9]),
-			range_exhausted=bool(row[10]),
-			top_source_documents=_json_list(row[11]),
+			top_source_documents=_json_list(row[10]),
 		)
 		for row in rows
 	)
@@ -1867,6 +1899,42 @@ def _load_model_usage(
 		)
 	).fetchall()
 	return _model_usage_rows_from_raw(rows)
+
+
+def _load_model_cost_days(
+	conn,
+	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
+) -> tuple[ModelCostDayRow, ...]:
+	rows = conn.execute(
+		sql.SQL(
+			"""
+			SELECT
+				date_trunc('day', t.started_at)::date AS day,
+				coalesce(call ->> 'model', 'unknown') AS model,
+				sum((NULLIF(call ->> 'estimated_cost_usd', ''))::numeric)
+					AS estimated_cost_usd
+			FROM {} t,
+				LATERAL jsonb_array_elements(
+					coalesce(t.details -> 'llm_usage' -> 'calls', '[]'::jsonb)
+				) AS call
+			WHERE {}
+			GROUP BY day, model
+			ORDER BY day ASC, model ASC
+			"""
+		).format(
+			sql.Identifier(tables.chat_turn_observations),
+			_time_window_filter(time_window),
+		)
+	).fetchall()
+	return tuple(
+		ModelCostDayRow(
+			day=row[0],
+			model=row[1],
+			estimated_cost_usd=_float_or_none(row[2]),
+		)
+		for row in rows
+	)
 
 
 def _model_usage_rows_from_raw(rows) -> tuple[ModelUsageRow, ...]:
@@ -2482,13 +2550,16 @@ def _build_charts(
 	confidence_buckets: tuple[ScoreBucketRow, ...],
 	source_agreement_buckets: tuple[ScoreBucketRow, ...],
 	retrieval_score_buckets: tuple[ScoreBucketRow, ...],
-	model_usage: tuple[ModelUsageRow, ...],
+	model_cost_days: tuple[ModelCostDayRow, ...],
 ) -> AdminCharts:
 	activity_labels = [row.day.isoformat() for row in activity_days]
 	# Chart escalation distribution over the aggregated groups (presentation
 	# units), consistent with the queue the admin sees under the active filters.
-	escalation_status_counts: dict[str, int] = {}
-	escalation_type_counts: dict[str, int] = {}
+	escalation_status_counts: dict[str, int] = {"new": 0, "read": 0}
+	escalation_type_counts: dict[str, int] = {
+		escalation_type: 0
+		for escalation_type in escalation_queue.filters.escalation_types
+	}
 	for group in (*escalation_queue.new_groups, *escalation_queue.read_groups):
 		escalation_status_counts[group.review_status] = (
 			escalation_status_counts.get(group.review_status, 0) + 1
@@ -2497,6 +2568,22 @@ def _build_charts(
 			escalation_type_counts[item.escalation_type] = (
 				escalation_type_counts.get(item.escalation_type, 0) + 1
 			)
+	tool_usage_by_type = {row.tool_type: row for row in tool_usage}
+	model_cost_labels = activity_labels or sorted(
+		{row.day.isoformat() for row in model_cost_days}
+	)
+	model_names = sorted({row.model for row in model_cost_days})
+	model_cost_by_day = {
+		(row.day.isoformat(), row.model): row.estimated_cost_usd
+		for row in model_cost_days
+	}
+
+	def model_cost_for_label(day_label: str, model: str) -> float | None:
+		key = (day_label, model)
+		if key not in model_cost_by_day:
+			return 0.0
+		return model_cost_by_day[key]
+
 	return AdminCharts(
 		activity={
 			"labels": activity_labels,
@@ -2529,12 +2616,25 @@ def _build_charts(
 			"total_tokens": [row.total_tokens for row in activity_days],
 		},
 		tool_usage={
-			"labels": [row.tool_type for row in tool_usage],
-			"calls": [row.call_count for row in tool_usage],
-			"avg_duration_s": [
-				_round_or_none(_seconds(row.avg_duration_ms)) for row in tool_usage
+			"labels": list(ALL_TOOL_TYPES),
+			"calls": [
+				tool_usage_by_type[tool_type].call_count
+				if tool_type in tool_usage_by_type
+				else 0
+				for tool_type in ALL_TOOL_TYPES
 			],
-			"failures": [row.failed_count for row in tool_usage],
+			"avg_duration_s": [
+				_round_or_none(_seconds(tool_usage_by_type[tool_type].avg_duration_ms))
+				if tool_type in tool_usage_by_type
+				else None
+				for tool_type in ALL_TOOL_TYPES
+			],
+			"failures": [
+				tool_usage_by_type[tool_type].failed_count
+				if tool_type in tool_usage_by_type
+				else 0
+				for tool_type in ALL_TOOL_TYPES
+			],
 		},
 		escalations={
 			"status_labels": list(escalation_status_counts),
@@ -2547,12 +2647,29 @@ def _build_charts(
 			"counts": [row.count for row in retrieval_score_buckets],
 		},
 		model_usage={
-			"labels": [row.model for row in model_usage],
-			"estimated_cost_usd": [
-				_round_or_none(row.estimated_cost_usd) for row in model_usage
+			"labels": model_cost_labels,
+			"datasets": [
+				{
+					"label": model,
+					"data": [
+						_round_cost_or_none(model_cost_for_label(label, model))
+						for label in model_cost_labels
+					],
+				}
+				for model in model_names
 			],
-			"total_tokens": [row.total_tokens for row in model_usage],
 		},
+	)
+
+
+def _bucket_rows_with_zeros(
+	rows: list[Any],
+	labels: tuple[str, ...],
+) -> tuple[ScoreBucketRow, ...]:
+	counts = {row[0]: int(row[1]) for row in rows}
+	return tuple(
+		ScoreBucketRow(bucket=label, count=counts.get(label, 0))
+		for label in labels
 	)
 
 
@@ -2575,6 +2692,10 @@ def _int_or_none(value: Any) -> int | None:
 
 def _round_or_none(value: float | None) -> float | None:
 	return round(value, 2) if value is not None else None
+
+
+def _round_cost_or_none(value: float | None) -> float | None:
+	return round(value, 4) if value is not None else None
 
 
 def _seconds(duration_ms: float | None) -> float | None:

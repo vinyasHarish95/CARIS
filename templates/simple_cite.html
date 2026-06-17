@@ -34,7 +34,7 @@
 			document.body.style.overflow = "hidden";
 		}
 
-		function notifyViewerHeight(focusTarget = false) {
+		function notifyViewerHeight(focusTarget = false, ready = false) {
 			if (!inFrame) {
 				return;
 			}
@@ -48,7 +48,8 @@
 							document.documentElement.scrollHeight
 						),
 						targetTop: target?.offsetTop || 0,
-						focusTarget
+						focusTarget,
+						ready
 					},
 					window.location.origin
 				);
@@ -234,7 +235,7 @@
 				page.render({ canvasContext: context, viewport }).promise,
 				renderLinkLayer(pdf, page, pageNumber, viewport, canvasWrap)
 			]);
-			notifyViewerHeight(pageNumber === targetPage);
+			notifyViewerHeight(pageNumber === targetPage, pageNumber === targetPage);
 		}
 
 		try {
@@ -259,7 +260,7 @@
 			status.hidden = false;
 			status.className = "status status-error";
 			status.textContent = `Unable to load PDF: ${error.message}`;
-			notifyViewerHeight();
+			notifyViewerHeight(false, true);
 		}
 	</script>
 </body>

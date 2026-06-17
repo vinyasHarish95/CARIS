@@ -1000,7 +1000,12 @@ md-checkbox {
 .reference-viewer-content {
 	height: calc(100vh - (var(--reference-viewer-inset) * 2) - var(--reference-viewer-actions-height));
 	overflow-y: auto;
+	position: relative;
 	width: 100%;
+}
+
+.reference-viewer-content.is-loading {
+	overflow: hidden;
 }
 
 .reference-viewer-frame {
@@ -1012,15 +1017,60 @@ md-checkbox {
 	width: 100%;
 }
 
+.reference-viewer-content.is-loading .reference-viewer-frame {
+	pointer-events: none;
+}
+
+.reference-viewer-loading {
+	align-items: center;
+	background: rgb(246 247 248 / 0.94);
+	color: var(--caris-muted);
+	display: flex;
+	flex-direction: column;
+	font-size: 0.95rem;
+	gap: 12px;
+	inset: 0;
+	justify-content: center;
+	position: absolute;
+	text-align: center;
+	z-index: 2;
+}
+
+.reference-viewer-loading[hidden] {
+	display: none;
+}
+
+.reference-viewer-loading md-circular-progress {
+	--md-circular-progress-active-indicator-color: var(--caris-muted);
+	height: 42px;
+	width: 42px;
+}
+
 .reference-viewer-actions {
 	align-items: center;
 	background: var(--caris-surface-container);
 	border-top: 1px solid var(--caris-border);
 	box-sizing: border-box;
 	display: flex;
+	gap: 12px;
 	justify-content: flex-end;
 	min-height: var(--reference-viewer-actions-height);
 	padding: 16px 24px;
+}
+
+.reference-viewer-open-pdf {
+	--md-outlined-button-label-text-color: var(--caris-text);
+	--md-outlined-button-hover-label-text-color: var(--caris-text);
+	--md-outlined-button-focus-label-text-color: var(--caris-text);
+	--md-outlined-button-pressed-label-text-color: var(--caris-text);
+	--md-outlined-button-icon-color: var(--caris-text);
+	--md-outlined-button-hover-icon-color: var(--caris-text);
+	--md-outlined-button-focus-icon-color: var(--caris-text);
+	--md-outlined-button-pressed-icon-color: var(--caris-text);
+	--md-outlined-button-outline-color: var(--caris-border);
+	--md-outlined-button-hover-state-layer-color: var(--caris-text);
+	--md-outlined-button-focus-state-layer-color: var(--caris-text);
+	--md-outlined-button-pressed-state-layer-color: var(--caris-text);
 }
 
 .composer {

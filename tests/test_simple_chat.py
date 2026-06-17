@@ -363,6 +363,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	)
 	assert "inspect all relevant recent image IDs" in SYSTEM_PROMPT
 	assert "Be objective, use critical thinking" in SYSTEM_PROMPT
+	assert "balance warmth with safety" in SYSTEM_PROMPT
+	assert "do not treat ordinary loneliness" in SYSTEM_PROMPT
+	assert "Do not include crisis-service reminders merely" in SYSTEM_PROMPT
 	assert "User-facing interaction and style guide" in SYSTEM_PROMPT
 	assert "stored memory" in SYSTEM_PROMPT
 	assert "## Global Memory" in SYSTEM_PROMPT
@@ -406,6 +409,33 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "fresh, short title" in SYSTEM_PROMPT
 	assert "4-12 plain words" in SYSTEM_PROMPT
 	assert "previous title is outdated" in SYSTEM_PROMPT
+	assert "## Current Date And Time" in SYSTEM_PROMPT
+	assert "User browser-local time" in SYSTEM_PROMPT
+	assert "UTC time" in SYSTEM_PROMPT
+
+
+def test_simple_chat_injects_browser_local_and_utc_time_into_llm_instructions() -> None:
+	instructions_seen: list[str | None] = []
+
+	def responder(messages, *, instructions=None):
+		instructions_seen.append(instructions)
+		return _response_to_user_json("Hello.")
+
+	service = SimpleChatService(llm_responder=responder)
+	service.handle_user_message(
+		"time-chat",
+		"Hi",
+		browser_time_context=simple_chat_module.BrowserTimeContext(
+			time_zone="America/Toronto",
+			utc_offset_minutes=-240,
+		),
+	)
+
+	assert instructions_seen
+	assert instructions_seen[0] is not None
+	assert "User browser-local time:" in instructions_seen[0]
+	assert "UTC time:" in instructions_seen[0]
+	assert "browser time zone America/Toronto" in instructions_seen[0]
 
 
 def test_generate_simple_chat_llm_response_requests_strict_json_schema(
@@ -3199,12 +3229,22 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"<dialog id=\"reference-viewer-dialog\"" in response.data
 	assert b'id="reference-viewer-dialog"' in response.data
 	assert b'id="reference-viewer-frame"' in response.data
+	assert b'id="reference-viewer-loading"' in response.data
+	assert b"md-circular-progress indeterminate" in response.data
 	assert b'class="reference-viewer-actions"' in response.data
+	assert b'id="reference-viewer-open-pdf"' in response.data
+	assert b"Open PDF" in response.data
+	assert b"open_in_new" in response.data
+	assert b"Done" in response.data
 	assert b"function openReferenceViewer" in response.data
+	assert b"function referenceViewerPdfUrl" in response.data
+	assert b"function setReferenceViewerLoading" in response.data
+	assert b"function openReferenceViewerPdf" in response.data
 	assert b"function setReferenceViewerPageScrollLocked" in response.data
 	assert b"function cleanupReferenceViewer" in response.data
 	assert b"function resizeReferenceViewerFrame" in response.data
 	assert b"simple_cite_viewer_height" in response.data
+	assert b"event.data.ready === true" in response.data
 	assert b"showModal" in response.data
 	assert b"reference-viewer-page-locked" in response.data
 	assert b'scrolling="no"' in response.data
@@ -3219,7 +3259,16 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"const POLL_INTERVAL_MS = 100;" in response.data
 	assert b"MAX_CONSECUTIVE_POLL_ERRORS" in response.data
 	assert b'form.dataset.busy === "true"' in response.data
-	submit_handler_idx = html.index('document.querySelector(".composer")')
+	assert b"currentBrowserTimeContext" in response.data
+	assert b"browser_time_context" in response.data
+	assert b"browser_time_zone" in response.data
+	assert b'event.key !== "Enter"' in response.data
+	assert b"form.requestSubmit" in response.data
+	assert b"chatTurnInProgress" in response.data
+	assert b"Listen is available after CARIS finishes answering." in response.data
+	submit_handler_idx = html.index(
+		'document.querySelector(".composer")?.addEventListener("submit"'
+	)
 	assert html.index('field.value = "";', submit_handler_idx) < html.index(
 		'setComposerBusy(submitButton, true, "Sending")',
 		submit_handler_idx,
@@ -3272,6 +3321,7 @@ def test_simple_cite_routes_render_viewer_and_pdf(
 	assert b"simple_cite_viewer_height" in viewer_response.data
 	assert b"focusTarget" in viewer_response.data
 	assert b"targetTop" in viewer_response.data
+	assert b"ready" in viewer_response.data
 	assert b"viewportForPage" not in viewer_response.data
 	assert b"pageNumber <= targetPage" in viewer_response.data
 	assert b"PDF loaded." not in viewer_response.data

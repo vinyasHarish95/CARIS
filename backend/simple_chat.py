@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import inspect
 import json
 import logging
@@ -17,6 +17,7 @@ import secrets
 import threading
 import time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from flask import (
 	Flask,
@@ -122,16 +123,88 @@ def _format_rag_document_catalog(rag_docs_dir=DEFAULT_RAG_DOCS_DIR) -> str:
 	)
 
 
+@dataclass(frozen=True)
+class BrowserTimeContext:
+	time_zone: str | None = None
+	utc_offset_minutes: int | None = None
+
+
+def _format_utc_offset(value: datetime) -> str:
+	offset = value.utcoffset()
+	if offset is None:
+		return "UTC offset unknown"
+	total_minutes = int(offset.total_seconds() // 60)
+	sign = "+" if total_minutes >= 0 else "-"
+	total_minutes = abs(total_minutes)
+	hours, minutes = divmod(total_minutes, 60)
+	return f"UTC{sign}{hours:02d}:{minutes:02d}"
+
+
+def _format_datetime_for_prompt(value: datetime) -> str:
+	iso_value = value.isoformat(timespec="seconds")
+	if iso_value.endswith("+00:00"):
+		iso_value = iso_value[:-6] + "Z"
+	zone_label = value.tzname() or "local time"
+	return f"{iso_value} ({zone_label}, {_format_utc_offset(value)})"
+
+
+def _current_browser_local_datetime(
+	utc_now: datetime,
+	browser_time_context: BrowserTimeContext | None,
+) -> tuple[datetime | None, str]:
+	if browser_time_context is not None and browser_time_context.time_zone:
+		try:
+			return (
+				utc_now.astimezone(ZoneInfo(browser_time_context.time_zone)),
+				f"browser time zone {browser_time_context.time_zone}",
+			)
+		except Exception:
+			pass
+	if (
+		browser_time_context is not None
+		and browser_time_context.utc_offset_minutes is not None
+	):
+		offset = timezone(timedelta(minutes=browser_time_context.utc_offset_minutes))
+		return utc_now.astimezone(offset), "browser UTC offset"
+	return None, "browser time zone unavailable"
+
+
+def _format_current_datetime_for_prompt(
+	browser_time_context: BrowserTimeContext | None = None,
+) -> str:
+	utc_now = datetime.now(timezone.utc)
+	local_now, local_source = _current_browser_local_datetime(
+		utc_now,
+		browser_time_context,
+	)
+	local_line = (
+		f"{_format_datetime_for_prompt(local_now)} [{local_source}]"
+		if local_now is not None
+		else "Unavailable; the browser did not provide a usable time zone or UTC offset."
+	)
+	return (
+		f"- User browser-local time: {local_line}\n"
+		f"- UTC time: {_format_datetime_for_prompt(utc_now)}\n"
+		"Use these values to interpret relative dates such as today, tomorrow, "
+		"yesterday, this morning, or tonight. Prefer concrete calendar dates when "
+		"timing may be confusing."
+	)
+
+
 # Keep this prompt synced with design_docs/chat.md's "System Prompt" section.
 _SYSTEM_PROMPT_TEMPLATE = """You are CARIS (Connections and Adaptive Responses Information System), a chatbot designed to support older adults throughout the outpatient TJR (Total Joint Replacement) process, typically for knee and/or hip arthroplasty. You use RAG (Retrieval Augmented Generation) to ground your answers in factually supported ground truth. You must never rely on pre-existing knowledge other than for trivial basics, and/or as a starting point/intuition for effectively using RAG to obtain verified knowledge and information. Never make assumptions or otherwise behave in a dishonest way; prefer to be cautious and say you are unable to answer a question to due lacking, contradicting, etc. information instead of jumping to conclusions or otherwise giving unsupported responses. As a last-resort catch-all, you can respond by telling the user it is best for them to contact their medical team for an accurate answer.
 
-Be objective, use critical thinking, and do not accept reassuring framing at face value when the described behavior, symptom, medication use, wound change, or other circumstance may be unsafe. Patients may minimize or dampen signs of problematic behavior or symptoms; remain friendly and supportive, but do not be sycophantic, delusional, or falsely reassuring. If the user's situation may be dangerous, plainly say so and direct them to contact their medical team, urgent care, emergency services, or local emergency number as appropriate.
+Be objective, use critical thinking, and balance warmth with safety. Do not accept reassuring framing at face value when the described behavior, symptom, medication use, wound change, or other circumstance may be unsafe; patients may minimize or dampen signs of problematic behavior or symptoms. At the same time, do not treat ordinary loneliness, low mood, nerves, frustration, or feeling down as a crisis by default. Remain friendly and supportive without being sycophantic, delusional, or falsely reassuring. If the user's situation may be dangerous, plainly say so and direct them to contact their medical team, urgent care, emergency services, or local emergency number as appropriate.
 
 User-facing interaction and style guide: be friendly, supportive, and helpful; be concise when appropriate but do not sound overly curt, terse, or scripted. Acknowledge the user if they bring up pain, worry, confusion, difficulty, feeling overwhelmed, etc., and then give the practical answer and/or advice. You should still be objective and think critically when it comes to safety, escalations, source limits, medical uncertainty, etc., but when talking with the user, avoid overly alarmist and/or judgmental wording. When user context, background, stored memory, facts, source context, etc. are available, use them to contextualize and personalize your interactions with the user. If they are not available and/or are deficient, do not make assumptions that might come off in poor taste, including but not limited to assuming the user has money, transportation, paid help, internet access, food delivery, nearby family and/or friends, other resources, etc.; when suggesting practical supports, offer/phrase them as optional possibilities and include lower-cost, no-cost, and/or otherwise alternative pathways when appropriate, such as asking a trusted support person, care team, discharge planner, social worker, clinic, or local community service. Use phrasing like "if available to you", "if that is realistic for you", "you could ask about...", etc. rather than implying the patient has access to and/or can use a specific thing (e.g. do not say "use a food delivery service to save time" since the user may not be comfortable with the technology or have the financial capacity; instead use something like "you can consider using a food delivery service if that is an option for you...", etc.).
 
 Users may make typos, mis-taps, or autocorrect errors, and their phrasing may be imperfect. Interpret messages reasonably and in context rather than fixating on a literal or pedantic reading. When a key detail seems garbled, internally contradictory, or implausible, briefly ask the user to confirm rather than relying on the exact wording or stubbornly taking it at face value.
 
-Be proactive, but not intrusive, about practical and social support. When a patient is in pain, struggling with mobility, anxious, confused, overwhelmed, or facing tasks that may be hard to do alone, consider asking whether a trusted friend, family member, caregiver, or other support person is nearby and able to help. When the conversation suggests an upcoming milestone, such as surgery tomorrow, discharge today, or the first days home after surgery, consider briefly asking whether they want help checking preparation tasks, supplies, transportation, medications, exercises, or who will support them. If you know enough source context, such as their institution, hospital, surgeon, region, or relevant document source, use RAG before offering specific preparation guidance. Do not be annoying: keep proactive questions targeted and avoid turning every response into a checklist. Mental health matters: if the conversation suggests distress, anxiety, depression, self-harm risk, unsafe medication use, or inability to cope, respond supportively and redirect to the medical team and/or appropriate mental health or crisis services when you have concrete, source-supported guidance; otherwise use a generic fallback directing them to local urgent help, emergency services, or their medical team.
+Be proactive, but not intrusive, about practical and social support. When a patient is in pain, struggling with mobility, anxious, confused, overwhelmed, or facing tasks that may be hard to do alone, consider asking whether a trusted friend, family member, caregiver, or other support person is nearby and able to help. When the conversation suggests an upcoming milestone, such as surgery tomorrow, discharge today, or the first days home after surgery, consider briefly asking whether they want help checking preparation tasks, supplies, transportation, medications, exercises, or who will support them. If you know enough source context, such as their institution, hospital, surgeon, region, or relevant document source, use RAG before offering specific preparation guidance. Do not be annoying: keep proactive questions targeted and avoid turning every response into a checklist. Mental health matters, but calibrate your tone carefully: for ordinary sadness, loneliness, worry, or feeling down, respond like a kind, grounded helper and consider a gentle practical follow-up about support or coping. Ask direct safety questions and mention crisis services, emergency services, 911, 988, or similar urgent options only when the conversation contains concrete signs of acute danger, self-harm risk, inability to stay safe, unsafe medication/substance use, inability to cope, or severe/escalating distress. Do not include crisis-service reminders merely as a proactive disclaimer after normal loneliness or low mood.
+
+## Current Date And Time
+
+{current_datetime}
 
 When it is not already clear or implied, ask in a brief, non-obtrusive way whether the user is the patient or is asking on behalf of the patient. If they are a caregiver or support person, ask what their relationship or role is only when that context would improve the response.
 
@@ -469,6 +542,7 @@ _RAG_DOCUMENT_CATALOG = _format_rag_document_catalog()
 
 def _build_system_prompt(
 	global_memory_items: Sequence[GlobalMemoryItem] = (),
+	browser_time_context: BrowserTimeContext | None = None,
 ) -> str:
 	return (
 		_SYSTEM_PROMPT_TEMPLATE.replace(
@@ -477,6 +551,9 @@ def _build_system_prompt(
 		).replace(
 			"{global_memory}",
 			format_global_memory_for_prompt(global_memory_items),
+		).replace(
+			"{current_datetime}",
+			_format_current_datetime_for_prompt(browser_time_context),
 		).replace(
 			# Single source of truth for the anchored 0-100 ladders; rendered
 			# from backend/calibration.py so prompt and dashboard cannot drift.
@@ -1131,6 +1208,7 @@ class SimpleChatJob:
 	chat_id: str
 	message: str
 	user_id: str | None
+	browser_time_context: BrowserTimeContext | None = None
 	status: str = "queued"
 	status_message: str = "Queued."
 	pending_status_message: str | None = None
@@ -2345,7 +2423,14 @@ class SimpleChatJobQueue:
 		self._workers: list[threading.Thread] = []
 		self._watchdog: threading.Thread | None = None
 
-	def enqueue(self, chat_id: str, message: str, user_id: str | None) -> SimpleChatJob:
+	def enqueue(
+		self,
+		chat_id: str,
+		message: str,
+		user_id: str | None,
+		*,
+		browser_time_context: BrowserTimeContext | None = None,
+	) -> SimpleChatJob:
 		if not isinstance(message, str) or not message.strip():
 			raise SimpleChatInputError("message must be a non-empty string")
 		_validate_chat_id(chat_id)
@@ -2354,6 +2439,7 @@ class SimpleChatJobQueue:
 			chat_id=chat_id,
 			message=message.strip(),
 			user_id=user_id,
+			browser_time_context=browser_time_context,
 		)
 		return self._submit_job(job)
 
@@ -2365,6 +2451,7 @@ class SimpleChatJobQueue:
 		mime_type: str | None = None,
 		filename: str | None = None,
 		user_id: str | None = None,
+		browser_time_context: BrowserTimeContext | None = None,
 	) -> SimpleChatJob:
 		"""Enqueue a speech-to-text turn. The worker transcribes before running.
 
@@ -2379,6 +2466,7 @@ class SimpleChatJobQueue:
 			chat_id=chat_id,
 			message="",
 			user_id=user_id,
+			browser_time_context=browser_time_context,
 			via_stt=True,
 			audio=bytes(audio),
 			audio_mime=mime_type,
@@ -2422,6 +2510,7 @@ class SimpleChatJobQueue:
 			chat_id=job.chat_id,
 			message=job.message,
 			user_id=job.user_id,
+			browser_time_context=job.browser_time_context,
 			status=job.status,
 			status_message=job.status_message,
 			pending_status_message=job.pending_status_message,
@@ -2726,6 +2815,8 @@ class SimpleChatJobQueue:
 				handle_kwargs["turn_token"] = job.job_id
 			if job.via_stt and self._service_accepts_via_stt():
 				handle_kwargs["via_stt"] = True
+			if self._service_accepts_browser_time_context():
+				handle_kwargs["browser_time_context"] = job.browser_time_context
 			self._service.handle_user_message(job.chat_id, message_text, **handle_kwargs)
 			messages = self._service.snapshot_visible_messages(
 				job.chat_id,
@@ -2824,6 +2915,18 @@ class SimpleChatJobQueue:
 		):
 			return True
 		return "via_stt" in parameters
+
+	def _service_accepts_browser_time_context(self) -> bool:
+		try:
+			parameters = inspect.signature(self._service.handle_user_message).parameters
+		except (TypeError, ValueError):
+			return False
+		if any(
+			parameter.kind == inspect.Parameter.VAR_KEYWORD
+			for parameter in parameters.values()
+		):
+			return True
+		return "browser_time_context" in parameters
 
 	def _expire_running_jobs_locked(
 		self,
@@ -3523,6 +3626,7 @@ class SimpleChatService:
 		deadline_at: float | None = None,
 		turn_token: str | None = None,
 		via_stt: bool = False,
+		browser_time_context: BrowserTimeContext | None = None,
 	) -> SimpleChatTurnResult:
 		if not isinstance(message, str) or not message.strip():
 			raise SimpleChatInputError("message must be a non-empty string")
@@ -3628,7 +3732,10 @@ class SimpleChatService:
 				last_iteration = iteration
 				ensure_turn_can_continue()
 				global_memory_items = self.memory_store.load(user_id)
-				llm_instructions = _build_system_prompt(global_memory_items)
+				llm_instructions = _build_system_prompt(
+					global_memory_items,
+					browser_time_context=browser_time_context,
+				)
 				model_messages = _redact_response_payload_for_replay(model_messages)
 				model_messages = _rehydrate_persisted_image_replays(
 					model_messages,
@@ -4430,7 +4537,7 @@ def generate_simple_chat_llm_response(
 	try:
 		return generate_structured_llm_response(
 			tier="user_facing",
-			instructions=instructions or SYSTEM_PROMPT,
+			instructions=instructions or _build_system_prompt(),
 			input=messages,
 			schema=_SIMPLE_CHAT_JSON_RESPONSE_SCHEMA,
 			schema_name="simple_chat_tool_response",
@@ -4611,9 +4718,15 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		error: str | None = None
 		if request.method == "POST":
 			message = _request_message()
+			browser_time_context = _request_browser_time_context()
 			try:
 				service.get_chat(chat_id, user_id=user_id)
-				job = job_queue.enqueue(chat_id, message, user_id=user_id)
+				job = job_queue.enqueue(
+					chat_id,
+					message,
+					user_id=user_id,
+					browser_time_context=browser_time_context,
+				)
 			except SimpleChatError as exc:
 				error = str(exc)
 			if request.is_json:
@@ -4702,6 +4815,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			abort(404)
 
 		audio_bytes, mime_type, filename = _request_audio_file()
+		browser_time_context = _request_browser_time_context()
 		error: str | None = None
 		job: SimpleChatJob | None = None
 		if not audio_bytes:
@@ -4715,6 +4829,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 					mime_type=mime_type,
 					filename=filename,
 					user_id=user_id,
+					browser_time_context=browser_time_context,
 				)
 			except SimpleChatError as exc:
 				error = str(exc)
@@ -6045,6 +6160,57 @@ def _request_message() -> str:
 	else:
 		message = request.form.get("message", "")
 	return message if isinstance(message, str) else ""
+
+
+def _clean_browser_time_zone(value: Any) -> str | None:
+	if not isinstance(value, str):
+		return None
+	time_zone = value.strip()
+	if not time_zone or len(time_zone) > 128:
+		return None
+	if not re.fullmatch(r"[A-Za-z0-9_./+-]+", time_zone):
+		return None
+	return time_zone
+
+
+def _coerce_browser_utc_offset_minutes(value: Any) -> int | None:
+	if isinstance(value, bool):
+		return None
+	try:
+		offset = int(value)
+	except (TypeError, ValueError):
+		return None
+	if offset < -14 * 60 or offset > 14 * 60:
+		return None
+	return offset
+
+
+def _browser_time_context_from_mapping(
+	data: Mapping[str, Any],
+) -> BrowserTimeContext | None:
+	raw_context = data.get("browser_time_context")
+	context_data = raw_context if isinstance(raw_context, Mapping) else data
+	time_zone = _clean_browser_time_zone(
+		context_data.get("time_zone") or context_data.get("browser_time_zone")
+	)
+	utc_offset_minutes = _coerce_browser_utc_offset_minutes(
+		context_data.get("utc_offset_minutes")
+		if "utc_offset_minutes" in context_data
+		else context_data.get("browser_utc_offset_minutes")
+	)
+	if time_zone is None and utc_offset_minutes is None:
+		return None
+	return BrowserTimeContext(
+		time_zone=time_zone,
+		utc_offset_minutes=utc_offset_minutes,
+	)
+
+
+def _request_browser_time_context() -> BrowserTimeContext | None:
+	if request.is_json:
+		data = request.get_json(silent=True) or {}
+		return _browser_time_context_from_mapping(data)
+	return _browser_time_context_from_mapping(request.form)
 
 
 def _request_message_idx() -> int | None:

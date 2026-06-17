@@ -154,11 +154,19 @@
 				title="Reference document viewer"
 				loading="lazy"
 				scrolling="no"></iframe>
+			<div id="reference-viewer-loading" class="reference-viewer-loading" role="status" aria-live="polite">
+				<md-circular-progress indeterminate></md-circular-progress>
+				<span>Loading reference...</span>
+			</div>
 		</div>
 		<div class="reference-viewer-actions">
+			<md-outlined-button id="reference-viewer-open-pdf" class="reference-viewer-open-pdf" type="button" trailing-icon disabled>
+				<span>Open PDF</span>
+				<md-icon slot="icon">open_in_new</md-icon>
+			</md-outlined-button>
 			<md-filled-button id="reference-viewer-close" type="button">
 				<md-icon slot="icon">close</md-icon>
-				Close
+				Done
 			</md-filled-button>
 		</div>
 	</dialog>
@@ -211,6 +219,33 @@
 
 		function delay(ms) {
 			return new Promise((resolve) => setTimeout(resolve, ms));
+		}
+
+		function currentBrowserTimeContext() {
+			const now = new Date();
+			return {
+				time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+				utc_offset_minutes: -now.getTimezoneOffset()
+			};
+		}
+
+		let chatTurnInProgress = document.querySelector(".composer")?.dataset.busy === "true";
+
+		function syncTtsButtonsForChatTurnState() {
+			for (const button of document.querySelectorAll(".tts-button")) {
+				const loading = button.dataset.ttsState === "loading";
+				button.disabled = chatTurnInProgress || loading;
+				if (chatTurnInProgress) {
+					button.title = "Listen is available after CARIS finishes answering.";
+				} else {
+					button.removeAttribute("title");
+				}
+			}
+		}
+
+		function setChatTurnInProgress(inProgress) {
+			chatTurnInProgress = Boolean(inProgress);
+			syncTtsButtonsForChatTurnState();
 		}
 
 		function escapeHtml(value) {
@@ -285,12 +320,45 @@
 				|| "Reference";
 		}
 
+		let referenceViewerPdfHref = "";
+
+		function referenceViewerPdfUrl(href) {
+			const url = new URL(href, window.location.origin);
+			if (!url.pathname.startsWith("/simple_cite/")) {
+				return href;
+			}
+			url.pathname = url.pathname.replace("/simple_cite/", "/simple_cite/assets/pdfs/");
+			url.search = "";
+			url.hash = "";
+			return url.pathname;
+		}
+
+		function setReferenceViewerLoading(loading) {
+			const content = document.querySelector(".reference-viewer-content");
+			const loadingOverlay = document.getElementById("reference-viewer-loading");
+			const frame = document.getElementById("reference-viewer-frame");
+			const openPdfButton = document.getElementById("reference-viewer-open-pdf");
+			content?.classList.toggle("is-loading", loading);
+			content?.setAttribute("aria-busy", loading ? "true" : "false");
+			if (loadingOverlay) {
+				loadingOverlay.hidden = !loading;
+			}
+			if (frame) {
+				frame.setAttribute("aria-hidden", loading ? "true" : "false");
+			}
+			if (openPdfButton) {
+				openPdfButton.disabled = loading || !referenceViewerPdfHref;
+			}
+		}
+
 		function clearReferenceViewer() {
 			const frame = document.getElementById("reference-viewer-frame");
 			if (frame) {
 				frame.removeAttribute("src");
 				frame.style.height = "";
 			}
+			referenceViewerPdfHref = "";
+			setReferenceViewerLoading(false);
 		}
 
 		let referenceViewerPageScrollState = null;
@@ -345,11 +413,15 @@
 		function scrollReferenceViewerToTarget(offset) {
 			const container = document.querySelector(".reference-viewer-content");
 			if (!container) {
+				setReferenceViewerLoading(false);
 				return;
 			}
 			const targetOffset = Math.max(0, Number(offset) || 0);
 			requestAnimationFrame(() => {
 				container.scrollTop = targetOffset;
+				requestAnimationFrame(() => {
+					setReferenceViewerLoading(false);
+				});
 			});
 		}
 
@@ -360,6 +432,8 @@
 				window.location.href = href;
 				return;
 			}
+			referenceViewerPdfHref = referenceViewerPdfUrl(href);
+			setReferenceViewerLoading(true);
 			frame.removeAttribute("src");
 			frame.style.height = "";
 			document.querySelector(".reference-viewer-content")?.scrollTo({ top: 0 });
@@ -375,6 +449,13 @@
 			requestAnimationFrame(() => {
 				frame.setAttribute("src", href);
 			});
+		}
+
+		function openReferenceViewerPdf() {
+			if (!referenceViewerPdfHref) {
+				return;
+			}
+			window.open(referenceViewerPdfHref, "_blank", "noopener");
 		}
 
 		function closeReferenceViewer() {
@@ -398,6 +479,8 @@
 			button.type = "button";
 			button.className = "tts-button";
 			button.dataset.messageIdx = String(messageIdx);
+			button.dataset.ttsState = "idle";
+			button.disabled = chatTurnInProgress;
 			button.setAttribute("aria-label", "Read aloud");
 			const icon = document.createElement("md-icon");
 			icon.className = "tts-button-icon";
@@ -500,6 +583,7 @@
 			renderedMessages.forEach((message, index) => {
 				appendRenderedMessage(list, message, index);
 			});
+			syncTtsButtonsForChatTurnState();
 		}
 
 		function syncRenderedMessages(renderedMessages) {
@@ -527,6 +611,7 @@
 			if (form) {
 				form.dataset.busy = busy ? "true" : "false";
 			}
+			setChatTurnInProgress(busy);
 			if (submitButton) {
 				submitButton.disabled = busy;
 				const labelNode = submitButton.querySelector("[data-submit-label]");
@@ -604,6 +689,7 @@
 		}
 
 		hydrateServerMessages();
+		syncTtsButtonsForChatTurnState();
 
 		const activeJobId = document.querySelector(".message-list")?.dataset.activeJobId;
 		if (activeJobId) {
@@ -613,6 +699,7 @@
 		}
 
 		document.getElementById("reference-viewer-close")?.addEventListener("click", closeReferenceViewer);
+		document.getElementById("reference-viewer-open-pdf")?.addEventListener("click", openReferenceViewerPdf);
 		document.getElementById("reference-viewer-dialog")?.addEventListener("closed", cleanupReferenceViewer);
 		document.getElementById("reference-viewer-dialog")?.addEventListener("close", cleanupReferenceViewer);
 		document.getElementById("reference-viewer-dialog")?.addEventListener("click", (event) => {
@@ -632,6 +719,8 @@
 				resizeReferenceViewerFrame(frame, event.data.height);
 				if (event.data.focusTarget === true) {
 					scrollReferenceViewerToTarget(event.data.targetTop);
+				} else if (event.data.ready === true) {
+					setReferenceViewerLoading(false);
 				}
 			}
 		});
@@ -647,6 +736,22 @@
 			}
 			event.preventDefault();
 			openReferenceViewer(href, referenceViewerTitle(link));
+		});
+
+		document.querySelector(".composer")?.addEventListener("keydown", (event) => {
+			if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
+				return;
+			}
+			const form = event.currentTarget;
+			const field = form.querySelector("md-outlined-text-field[name='message']");
+			const target = event.target instanceof Element ? event.target : null;
+			if (target !== field && target?.closest?.("md-outlined-text-field[name='message']") !== field) {
+				return;
+			}
+			event.preventDefault();
+			if (typeof form.requestSubmit === "function") {
+				form.requestSubmit();
+			}
 		});
 
 		document.querySelector(".composer")?.addEventListener("submit", async (event) => {
@@ -688,7 +793,10 @@
 						"Content-Type": "application/json",
 						"X-CSRF-Token": form.querySelector("input[name='csrf_token']")?.value ?? ""
 					},
-					body: JSON.stringify({ message })
+					body: JSON.stringify({
+						message,
+						browser_time_context: currentBrowserTimeContext()
+					})
 				});
 				const payload = await response.json();
 				if (!response.ok) {
@@ -1076,6 +1184,9 @@
 				const submitButton = document.querySelector("md-filled-button[type='submit']");
 				const form = new FormData();
 				form.append("audio", recordedBlob, `recording.${extensionFor(recordedBlob.type)}`);
+				const browserTimeContext = currentBrowserTimeContext();
+				form.append("browser_time_zone", browserTimeContext.time_zone);
+				form.append("browser_utc_offset_minutes", String(browserTimeContext.utc_offset_minutes));
 				let pollUrl = null;
 				// Phase 1: upload and transcribe, with errors shown in the modal so
 				// the user can re-record.
@@ -1174,9 +1285,10 @@
 				}
 				const icon = button.querySelector(".tts-button-icon");
 				const label = button.querySelector(".tts-button-label");
+				button.dataset.ttsState = state;
 				button.classList.toggle("is-loading", state === "loading");
 				button.classList.toggle("is-playing", state === "playing");
-				button.disabled = state === "loading";
+				button.disabled = chatTurnInProgress || state === "loading";
 				if (state === "loading") {
 					if (icon) icon.textContent = "progress_activity";
 					if (label) label.textContent = "Loading...";
@@ -1301,6 +1413,9 @@
 				}
 				if (activeButton === button && activeAudio) {
 					stopActive();
+					return;
+				}
+				if (chatTurnInProgress) {
 					return;
 				}
 				const cached = audioCache.get(messageIdx);

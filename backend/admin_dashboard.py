@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+import re
 from typing import Any, Literal
 
 from psycopg import sql
@@ -54,6 +55,11 @@ RETRIEVAL_SCORE_BUCKET_LABELS: tuple[str, ...] = (
 	".70-.84",
 	".85-1.00",
 )
+
+# SimpleChat currently exposes only these two inline response markers. Admin
+# review pages show citation/image evidence in structured rows, so response
+# prose drops the raw markers instead of rendering distracting "$cite{...}" text.
+_ADMIN_RESPONSE_MARKER_RE = re.compile(r"\$(?:cite|image)\{[^}]*\}")
 
 
 # --- Dashboard view-lens personas --------------------------------------------
@@ -2122,7 +2128,9 @@ def _load_turn_detail_row(
 			(turn_id,),
 		)
 	)
-	return rows[0] if rows else None
+	if not rows:
+		return None
+	return _with_admin_response_display_text(rows[0])
 
 
 def _load_chat_history_rows(
@@ -2199,7 +2207,30 @@ def _load_chat_history_rows(
 			(chat_id_hash,),
 		)
 	)
-	return tuple(_chat_history_row_with_escalation_summary(row) for row in rows)
+	return tuple(
+		_chat_history_row_with_escalation_summary(
+			_with_admin_response_display_text(row)
+		)
+		for row in rows
+	)
+
+
+def _with_admin_response_display_text(row: dict[str, Any]) -> dict[str, Any]:
+	response_text = row.get("response_text")
+	row["response_display_text"] = (
+		_strip_admin_response_markers(response_text)
+		if isinstance(response_text, str)
+		else None
+	)
+	return row
+
+
+def _strip_admin_response_markers(text: str) -> str:
+	cleaned = _ADMIN_RESPONSE_MARKER_RE.sub("", text)
+	cleaned = re.sub(r"[ \t]+([.,!?;:])", r"\1", cleaned)
+	cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+	cleaned = "\n".join(line.rstrip() for line in cleaned.splitlines())
+	return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
 def _chat_history_row_with_escalation_summary(row: dict[str, Any]) -> dict[str, Any]:

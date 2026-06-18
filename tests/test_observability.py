@@ -869,6 +869,41 @@ def test_claim_details_persist_hidden_support_chunk_ids() -> None:
 		drop_rag_schema(TEST_TABLES)
 
 
+def test_admin_turn_detail_response_display_text_strips_inline_markers() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		response_text = (
+			"Use your walker when needed $cite{c1}.\n"
+			"$cite{c2} $image{img1}\n\n"
+			"Send a photo if your care team asks for one $image{img2}."
+		)
+		turn_id = _write_basic_observation(
+			"admin-display-marker-chat",
+			response_text,
+			total_tokens=30,
+			estimated_cost_usd=0.01,
+		)
+
+		turn_detail = load_admin_turn_detail(turn_id, TEST_OBSERVABILITY_TABLES)
+
+		assert turn_detail is not None
+		assert turn_detail.turn["response_text"] == response_text
+		assert turn_detail.turn["citation_count"] == 2
+		assert turn_detail.turn["details"]["image_count"] == 2
+		assert turn_detail.turn["response_display_text"] == (
+			"Use your walker when needed.\n\n"
+			"Send a photo if your care team asks for one."
+		)
+		assert turn_detail.chat_history[0]["response_display_text"] == (
+			turn_detail.turn["response_display_text"]
+		)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def _write_basic_observation(
 	chat_id: str,
 	response_text: str,

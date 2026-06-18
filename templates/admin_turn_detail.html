@@ -15,13 +15,15 @@
 <body>
 	{% include "_navbar.html" %}
 {% from "_admin_macros.html" import private_text, priority_band_class %}
-{% macro render_value(field, value) -%}
+{% macro render_value(field, value, display_value=none) -%}
 	{%- if value is none -%}
 		<span class="muted">n/a</span>
 	{%- elif field == "duration_ms" or field.endswith("_duration_ms") -%}
 		{{ "%.1f s"|format(value / 1000) }}
 	{%- elif value is mapping or (value is sequence and value is not string) -%}
 		<pre class="json-block">{{ value|tojson(indent=2) }}</pre>
+	{%- elif field == "response_text" and display_value is string -%}
+		<div class="markdown-text" data-markdown>{{ display_value }}</div>
 	{%- elif value is string and (field.endswith("_text") or field in ["response_text", "chunk_content", "matched_text", "review_notes", "error_message"]) -%}
 		<div class="markdown-text" data-markdown>{{ value }}</div>
 	{%- else -%}
@@ -34,7 +36,7 @@
 		{% for field in fields %}
 			{% set label = field|replace("duration_ms", "duration_s") %}
 			<dt title="{{ label }}">{{ label }}</dt>
-			<dd>{{ render_value(field, row.get(field)) }}</dd>
+			<dd>{{ render_value(field, row.get(field), row.get("response_display_text") if field == "response_text" else none) }}</dd>
 		{% endfor %}
 	</dl>
 {%- endmacro %}
@@ -183,7 +185,7 @@
 								<div class="chat-bubble chat-bubble-assistant private-text">
 									<span class="chat-role">CARIS</span>
 									{% if h.response_text %}
-										<div class="markdown-text" data-markdown>{{ h.response_text }}</div>
+										<div class="markdown-text" data-markdown>{{ h.response_display_text }}</div>
 									{% elif h.response_hash %}
 										<span class="mono">{{ h.response_logging_mode }}: {{ h.response_hash[:16] }}</span>
 									{% else %}

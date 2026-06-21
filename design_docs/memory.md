@@ -83,6 +83,11 @@ use `{}` when no low-stakes personal-context update is useful.
 Appropriate entries include small conversational details such as hobbies, light
 preferences, familiar names the user mentions, pleasant routines, and recurring
 likes or dislikes. They are for tone, rapport, and gentle personalization only.
+Clear low-stakes details should still be captured when they appear incidentally
+inside a medical or safety-relevant turn; the medical issue governs the answer
+and escalation, but a separate volunteered hobby, routine, favorite food, plant,
+pet, show, familiar name, or similar rapport cue can belong in personal context
+memory.
 
 Do not store medical instructions, RAG/source facts, active escalation state,
 security or prompt-injection attempts, internal tool behavior, or unsupported
@@ -107,3 +112,10 @@ return hidden monitoring fields, memory updates, reasoning items, or tool
 internals. Recalled transcripts are compacted out of replay after the active
 turn and replaced with a placeholder, so a one-off recall does not permanently
 inflate future prompt context.
+
+Explicit continuity questions should lower the recall threshold. If the user
+asks whether CARIS remembers something, whether they previously mentioned
+something, or says the topic came up in a past chat, CARIS should recall any
+plausibly related past chat before saying the detail is unknown. This keeps the
+summary index concise while still allowing full transcript lookup for subtle
+details that summaries may omit.

@@ -431,9 +431,15 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "active review flag belongs in" in SYSTEM_PROMPT
 	assert "## Personal Context Memory" in SYSTEM_PROMPT
 	assert "lower-stakes companion to global memory" in SYSTEM_PROMPT
+	assert "appear incidentally" in SYSTEM_PROMPT
+	assert "should not crowd out" in SYSTEM_PROMPT
 	assert "`personal_memory_updates` object" in SYSTEM_PROMPT
 	assert "## Past Chats" in SYSTEM_PROMPT
 	assert "excluding the current chat" in SYSTEM_PROMPT
+	assert "Be more generous with recall" in SYSTEM_PROMPT
+	assert "plausibly related" in SYSTEM_PROMPT
+	assert "Use a batch to recall multiple" in SYSTEM_PROMPT
+	assert "plausible chats when needed" in SYSTEM_PROMPT
 	assert "call `recall_past_chat`" in SYSTEM_PROMPT
 	assert "## 6. Recall a Past Chat Transcript" in SYSTEM_PROMPT
 	assert "Do not recall the current chat" in SYSTEM_PROMPT
@@ -1434,15 +1440,15 @@ def test_response_to_user_with_nul_gets_actionable_retry_feedback() -> None:
 		[
 			json.dumps(
 				_response_to_user_payload(
-					"36\x00b0C would become 42\x00b0C.",
-					"Temperature calculation",
-					"User asked about a 6\x00b0C temperature increase.",
+					"A generated symbol\x00placeholder needs correction.",
+					"NUL character retry check",
+					"User received text with a malformed\x00symbol placeholder.",
 				)
 			),
 			_response_to_user_json(
-				"36 degrees C would become 42 degrees C.",
-				"Temperature calculation",
-				"User asked about a 6 degrees C temperature increase.",
+				"The generated symbol placeholder was corrected.",
+				"NUL character retry check",
+				"User received corrected text after a NUL character retry.",
 			),
 		]
 	)
@@ -1456,10 +1462,10 @@ def test_response_to_user_with_nul_gets_actionable_retry_feedback() -> None:
 
 	result = service.handle_user_message(
 		"nul-retry-chat",
-		"What is 36 C plus 6 C?",
+		"Please answer with a symbol.",
 	)
 
-	assert result.response == "36 degrees C would become 42 degrees C."
+	assert result.response == "The generated symbol placeholder was corrected."
 	assert len(seen_messages) == 2
 	retry_payload = json.loads(seen_messages[1][-1]["content"])
 	assert retry_payload["type"] == "tool_error"
@@ -1467,8 +1473,9 @@ def test_response_to_user_with_nul_gets_actionable_retry_feedback() -> None:
 	assert "NUL (U+0000)" in retry_payload["message"]
 	assert "$.content" in retry_payload["message"]
 	assert "$.chat_summary" in retry_payload["message"]
-	assert "\\u0000b0C" in retry_payload["message"]
-	assert "\\u00b0C" in retry_payload["message"]
+	assert "unintended JSON Unicode escape" in retry_payload["message"]
+	assert "\\u0000" in retry_payload["message"]
+	assert "valid non-NUL Unicode escape" in retry_payload["message"]
 	assert "retry response_to_user" in retry_payload["message"]
 
 	chat = service.get_chat("nul-retry-chat")
@@ -1478,7 +1485,7 @@ def test_response_to_user_with_nul_gets_actionable_retry_feedback() -> None:
 		replay_text = json.dumps(chat.messages)
 	assert "\x00" not in visible_text
 	assert "\x00" not in replay_text
-	assert "36 degrees C would become 42 degrees C." in visible_text
+	assert "The generated symbol placeholder was corrected." in visible_text
 
 
 def test_persistable_chat_payloads_replace_nul_chars() -> None:

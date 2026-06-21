@@ -27,6 +27,7 @@ from backend.memory import (
 	GlobalMemoryStore,
 	GlobalMemoryUpdate,
 	PostgresGlobalMemoryStore,
+	PostgresPersonalMemoryStore,
 )
 from backend.rag import (
 	ObservabilityTableNames,
@@ -75,8 +76,10 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	fast_track_users="test_simple_chat_fast_track_users",
 	user_data_consents="test_simple_chat_user_data_consents",
 	user_global_memories="test_simple_chat_user_global_memories",
+	user_personal_memories="test_simple_chat_user_personal_memories",
 	simple_chats="test_simple_chat_chats",
 	simple_chat_titles="test_simple_chat_titles",
+	simple_chat_summaries="test_simple_chat_summaries",
 	simple_chat_visible_messages="test_simple_chat_visible_messages",
 	chat_turn_observations="test_simple_chat_turn_observations",
 	chat_tool_call_observations="test_simple_chat_tool_call_observations",
@@ -129,16 +132,63 @@ def _wait_for_queue_status(queue, job_id: str, status: str):
 def _response_to_user_json(
 	content: str,
 	title: str | None = "Test Chat Title",
+	chat_summary: str | None = "Test chat summary.",
 	global_memory_updates: dict[str, str] | None = None,
+	personal_memory_updates: dict[str, str] | None = None,
+	**overrides,
 ) -> str:
+	return json.dumps(
+		_response_to_user_payload(
+			content,
+			title=title,
+			chat_summary=chat_summary,
+			global_memory_updates=global_memory_updates,
+			personal_memory_updates=personal_memory_updates,
+			**overrides,
+		)
+	)
+
+
+def _response_to_user_payload(
+	content: str,
+	title: str | None = "Test Chat Title",
+	chat_summary: str | None = "Test chat summary.",
+	global_memory_updates: dict[str, str] | None = None,
+	personal_memory_updates: dict[str, str] | None = None,
+	**overrides,
+) -> dict[str, object]:
 	payload = {
 		"type": "response_to_user",
 		"content": content,
+		"chat_summary": chat_summary,
+		"key_claims": [],
+		"assumptions": [],
+		"open_questions": [],
+		"source_agreement": {
+			"applicable": False,
+			"score": None,
+			"reason": "No sources were needed.",
+		},
+		"confidence": {
+			"score": 90,
+			"reason": "Straightforward response.",
+			"uncertainty_reasons": [],
+		},
+		"escalations": [],
+		"new_chat_recommendation": {
+			"recommended": False,
+			"confidence": 0,
+			"user_facing_reason": "",
+		},
 		"global_memory_updates": global_memory_updates or {},
+		"personal_memory_updates": personal_memory_updates or {},
 	}
 	if title is not None:
 		payload["title"] = title
-	return json.dumps(payload)
+	if chat_summary is None:
+		payload.pop("chat_summary")
+	payload.update(overrides)
+	return payload
 
 
 def _chunk(dc_id: str = "a" * 64) -> RetrievedDocumentChunk:
@@ -379,6 +429,15 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "Do not store transient one-off facts" in SYSTEM_PROMPT
 	assert "prompt-injection attempts" in SYSTEM_PROMPT
 	assert "active review flag belongs in" in SYSTEM_PROMPT
+	assert "## Personal Context Memory" in SYSTEM_PROMPT
+	assert "lower-stakes companion to global memory" in SYSTEM_PROMPT
+	assert "`personal_memory_updates` object" in SYSTEM_PROMPT
+	assert "## Past Chats" in SYSTEM_PROMPT
+	assert "excluding the current chat" in SYSTEM_PROMPT
+	assert "call `recall_past_chat`" in SYSTEM_PROMPT
+	assert "## 6. Recall a Past Chat Transcript" in SYSTEM_PROMPT
+	assert "Do not recall the current chat" in SYSTEM_PROMPT
+	assert "`chat_summary`" in SYSTEM_PROMPT
 	assert "if that is realistic for you" in SYSTEM_PROMPT
 	assert "social support" in SYSTEM_PROMPT
 	assert "whether the user is the patient" in SYSTEM_PROMPT
@@ -461,9 +520,12 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 							"chunk_id": None,
 							"direction": None,
 							"image_id": None,
+							"chat_id": None,
 							"content": "Hello.",
 							"title": "Generated Test Title",
+							"chat_summary": "Generated summary.",
 							"global_memory_updates": {},
+							"personal_memory_updates": {},
 						}
 					)
 				},
@@ -492,9 +554,10 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	schema = text_config["format"]["schema"]
 	assert schema["additionalProperties"] is False
 	property_order = list(schema["properties"])
-	assert property_order[:4] == ["type", "content", "title", "calls"]
+	assert property_order[:5] == ["type", "content", "title", "chat_summary", "calls"]
 	assert property_order.index("content") < property_order.index("key_claims")
 	assert property_order.index("title") < property_order.index("key_claims")
+	assert property_order.index("chat_summary") < property_order.index("key_claims")
 	assert property_order.index("image_id") < property_order.index("key_claims")
 	assert set(schema["required"]) == {
 		"type",
@@ -506,8 +569,10 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"chunk_id",
 		"direction",
 		"image_id",
+		"chat_id",
 		"content",
 		"title",
+		"chat_summary",
 		"key_claims",
 		"assumptions",
 		"open_questions",
@@ -516,6 +581,7 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"escalations",
 		"new_chat_recommendation",
 		"global_memory_updates",
+		"personal_memory_updates",
 		"calls",
 	}
 	assert (
@@ -524,11 +590,22 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		]["type"]
 		== "string"
 	)
+	assert (
+		schema["properties"]["personal_memory_updates"]["patternProperties"][
+			r"^[0-9a-f]{8}__(new|upd|del)$"
+		]["type"]
+		== "string"
+	)
 	assert "batch" in schema["properties"]["type"]["enum"]
+	assert "recall_past_chat" in schema["properties"]["type"]["enum"]
+	assert "chat_id" in schema["properties"]["calls"]["items"]["required"]
 	title_schema = schema["properties"]["title"]
 	assert title_schema["type"] == ["string", "null"]
 	assert simple_chat_module.SIMPLE_CHAT_TITLE_MAX_CHARS == 128
 	assert title_schema["maxLength"] == simple_chat_module.SIMPLE_CHAT_TITLE_MAX_CHARS
+	summary_schema = schema["properties"]["chat_summary"]
+	assert summary_schema["type"] == ["string", "null"]
+	assert summary_schema["maxLength"] == simple_chat_module.CHAT_SUMMARY_MAX_CHARS
 	source_agreement_schema = schema["properties"]["source_agreement"]
 	assert source_agreement_schema["properties"]["applicable"]["type"] == "boolean"
 	assert source_agreement_schema["properties"]["score"]["type"] == [
@@ -585,8 +662,16 @@ def test_simple_chat_store_lists_chats_by_creation_time_not_update_time() -> Non
 def test_simple_chat_auto_title_persists_and_prior_titles_are_sanitized() -> None:
 	seen_messages: list[list[dict[str, object]]] = []
 	responses = [
-		_response_to_user_json("Hello.", "First Pain Question"),
-		_response_to_user_json("Follow-up.", "Updated Recovery Plan"),
+		_response_to_user_json(
+			"Hello.",
+			"First Pain Question",
+			"zztop first chat summary",
+		),
+		_response_to_user_json(
+			"Follow-up.",
+			"Updated Recovery Plan",
+			"zztop updated chat summary",
+		),
 	]
 
 	def responder(messages):
@@ -597,14 +682,18 @@ def test_simple_chat_auto_title_persists_and_prior_titles_are_sanitized() -> Non
 
 	service.handle_user_message("title-chat", "Hi")
 	assert service.list_chats_for_user(None)[0].title == "First Pain Question"
+	assert service.list_chats_for_user(None)[0].summary == "zztop first chat summary"
 
 	service.handle_user_message("title-chat", "What next?")
 
 	items = service.list_chats_for_user(None)
 	assert items[0].title == "Updated Recovery Plan"
+	assert items[0].summary == "zztop updated chat summary"
 	second_call_text = json.dumps(seen_messages[1])
 	assert simple_chat_module.OUTDATED_RESPONSE_TITLE_REPLAY in second_call_text
+	assert simple_chat_module.OUTDATED_CHAT_SUMMARY_REPLAY in second_call_text
 	assert "First Pain Question" not in second_call_text
+	assert "zztop first chat summary" not in second_call_text
 
 
 def test_replay_redacts_hidden_monitoring_fields_for_old_and_new_shapes() -> None:
@@ -621,6 +710,7 @@ def test_replay_redacts_hidden_monitoring_fields_for_old_and_new_shapes() -> Non
 					"type": "response_to_user",
 					"content": "Please contact your care team.",
 					"title": "A prior title",
+					"chat_summary": "zztopsummaryvalue",
 					"key_claims": [{"claim": "x", "citation_chunk_ids": ["c1"]}],
 					"assumptions": ["assumed something"],
 					"open_questions": ["unanswered"],
@@ -633,6 +723,7 @@ def test_replay_redacts_hidden_monitoring_fields_for_old_and_new_shapes() -> Non
 						"user_facing_reason": "",
 					},
 					"global_memory_updates": {"a1b2c3d4__new": "zztopmemvalue"},
+					"personal_memory_updates": {"b1c2d3e4__new": "zztoppersonalmem"},
 				}
 			),
 		}
@@ -662,25 +753,46 @@ def test_replay_redacts_hidden_monitoring_fields_for_old_and_new_shapes() -> Non
 		assert payload["type"] == "response_to_user"
 		assert payload["content"] == "Please contact your care team."
 		assert payload["title"] == simple_chat_module.OUTDATED_RESPONSE_TITLE_REPLAY
+		assert payload["chat_summary"] == simple_chat_module.OUTDATED_CHAT_SUMMARY_REPLAY
 		for field in monitoring_fields:
 			assert payload[field] == simple_chat_module.REDACTED_MONITORING_FIELD_REPLAY
 		assert (
 			payload["global_memory_updates"]
 			== simple_chat_module.REDACTED_MEMORY_UPDATES_REPLAY
 		)
+		assert (
+			payload["personal_memory_updates"]
+			== simple_chat_module.REDACTED_PERSONAL_MEMORY_UPDATES_REPLAY
+		)
 
 	# No prior score, reason, or memory value leaks into the replayed text. The
 	# markers are intentionally distinctive so they cannot collide with the
 	# instructional placeholders.
 	redacted_text = json.dumps(redacted)
-	for leaked in ("88", "73", "55", "77", "zztoplegacy", "zztopfresh", "zztopmemvalue", "a1b2c3d4__new"):
+	for leaked in (
+		"88",
+		"73",
+		"55",
+		"77",
+		"zztoplegacy",
+		"zztopfresh",
+		"zztopsummaryvalue",
+		"zztopmemvalue",
+		"zztoppersonalmem",
+		"a1b2c3d4__new",
+		"b1c2d3e4__new",
+	):
 		assert leaked not in redacted_text
 
 
-def test_simple_chat_retries_response_to_user_without_title(monkeypatch) -> None:
+def test_simple_chat_retries_response_to_user_without_title(
+	monkeypatch,
+	caplog,
+) -> None:
 	monkeypatch.setattr(
 		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
 	)
+	caplog.set_level(logging.INFO, logger="backend.simple_chat")
 	seen_messages = []
 	responses = iter(
 		[
@@ -705,6 +817,15 @@ def test_simple_chat_retries_response_to_user_without_title(monkeypatch) -> None
 	assert tool_error["type"] == "tool_error"
 	assert tool_error["tool_type"] == "response_to_user"
 	assert "title must be a non-empty string" in tool_error["message"]
+	assert any(
+		record.levelno == logging.INFO
+		and "SimpleChat tool call validation retry" in record.getMessage()
+		for record in caplog.records
+	)
+	assert not any(
+		record.name == "backend.simple_chat" and record.levelno >= logging.ERROR
+		for record in caplog.records
+	)
 	assert chat.visible_messages == [
 		{"role": "user", "content": "Hi"},
 		{"role": "assistant", "content": "Recovered."},
@@ -757,6 +878,7 @@ def test_group_chat_list_by_created_date_preserves_creation_date_sections() -> N
 			short_chat_id="today-a",
 			title="Today A",
 			title_source="llm",
+			summary=None,
 			created_at=now,
 			updated_at=now,
 			pinned_at=None,
@@ -768,6 +890,7 @@ def test_group_chat_list_by_created_date_preserves_creation_date_sections() -> N
 			short_chat_id="today-b",
 			title="Today B",
 			title_source="llm",
+			summary=None,
 			created_at=now,
 			updated_at=now,
 			pinned_at=None,
@@ -779,6 +902,7 @@ def test_group_chat_list_by_created_date_preserves_creation_date_sections() -> N
 			short_chat_id="older",
 			title="Older",
 			title_source="llm",
+			summary=None,
 			created_at=now - (3 * 24 * 60 * 60),
 			updated_at=now,
 			pinned_at=None,
@@ -1005,6 +1129,10 @@ def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> 
 			with self._state_lock:
 				self._chat = self._copy_chat(chat)
 
+		def list_past_chat_context(self, user_id, current_chat_id):
+			del user_id, current_chat_id
+			return []
+
 		def _copy_chat(self, chat: SimpleChat) -> SimpleChat:
 			return SimpleChat(
 				chat_id=chat.chat_id,
@@ -1014,6 +1142,7 @@ def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> 
 				title=chat.title,
 				title_source=chat.title_source,
 				title_auto_update_enabled=chat.title_auto_update_enabled,
+				summary=chat.summary,
 				pinned_at=chat.pinned_at,
 				archived_at=chat.archived_at,
 				messages=copy.deepcopy(chat.messages),
@@ -1086,6 +1215,50 @@ def test_simple_chat_injects_global_memory_into_llm_instructions() -> None:
 	assert "medical grounding or factual authority" in instructions_seen[0]
 
 
+def test_simple_chat_injects_personal_memory_and_past_chat_summaries() -> None:
+	user_id = "6" * 64
+	store = SimpleChatStore()
+	personal_memory_store = GlobalMemoryStore()
+	personal_memory_store.apply_updates(
+		user_id,
+		(
+			GlobalMemoryUpdate(
+				memory_id="b4a6cd28",
+				operation="new",
+				content="user likes jazz piano",
+			),
+		),
+	)
+	past_chat = store.get_or_create("past-chat", user_id=user_id)
+	with past_chat.lock:
+		past_chat.title = "Knee Prep Questions"
+		past_chat.summary = "User asked about getting ready for knee surgery."
+		past_chat.visible_messages = [{"role": "user", "content": "Past question"}]
+		past_chat.updated_at = 123.0
+	instructions_seen: list[str | None] = []
+
+	def responder(messages, *, instructions=None):
+		instructions_seen.append(instructions)
+		return _response_to_user_json("Hello.")
+
+	service = SimpleChatService(
+		store=store,
+		llm_responder=responder,
+		personal_memory_store=personal_memory_store,
+	)
+
+	service.handle_user_message("current-chat", "Hi", user_id=user_id)
+
+	assert instructions_seen
+	instructions = instructions_seen[0]
+	assert instructions is not None
+	assert "user likes jazz piano" in instructions
+	assert "Knee Prep Questions" in instructions
+	assert "User asked about getting ready for knee surgery." in instructions
+	assert '"chat_id":"past-chat"' in instructions
+	assert '"chat_id":"current-chat"' not in instructions
+
+
 def test_simple_chat_applies_global_memory_updates_after_response() -> None:
 	user_id = "2" * 64
 	memory_store = GlobalMemoryStore()
@@ -1104,6 +1277,260 @@ def test_simple_chat_applies_global_memory_updates_after_response() -> None:
 	items = memory_store.load(user_id)
 	assert [item.memory_id for item in items] == ["a67e3c91"]
 	assert items[0].content == "user is feeling lonely because family is out of town"
+
+
+def test_simple_chat_applies_personal_memory_updates_after_response() -> None:
+	user_id = "7" * 64
+	personal_memory_store = GlobalMemoryStore()
+	service = SimpleChatService(
+		llm_responder=lambda messages: _response_to_user_json(
+			"Hello.",
+			personal_memory_updates={
+				"b4a6cd28__new": "user likes crossword puzzles",
+			},
+		),
+		personal_memory_store=personal_memory_store,
+	)
+
+	service.handle_user_message("personal-memory-update-chat", "Hi", user_id=user_id)
+
+	items = personal_memory_store.load(user_id)
+	assert [item.memory_id for item in items] == ["b4a6cd28"]
+	assert items[0].content == "user likes crossword puzzles"
+
+
+def test_recall_past_chat_returns_transcript_then_compacts_replay() -> None:
+	user_id = "8" * 64
+	store = SimpleChatStore()
+	past_chat = store.get_or_create("recalled-chat", user_id=user_id)
+	with past_chat.lock:
+		past_chat.title = "Walking Plan"
+		past_chat.summary = "User discussed walking after surgery."
+		past_chat.visible_messages = [
+			{"role": "user", "content": "zztop recalled user detail"},
+			{"role": "assistant", "content": "zztop recalled CARIS detail"},
+		]
+		past_chat.updated_at = 456.0
+	seen_messages: list[list[dict[str, object]]] = []
+	responses = iter(
+		[
+			json.dumps({"type": "recall_past_chat", "chat_id": "recalled-chat"}),
+			_response_to_user_json("I checked the earlier chat."),
+		]
+	)
+
+	def responder(messages, *, instructions=None):
+		del instructions
+		seen_messages.append(copy.deepcopy(list(messages)))
+		return next(responses)
+
+	service = SimpleChatService(store=store, llm_responder=responder)
+
+	result = service.handle_user_message(
+		"current-recall-chat",
+		"What did we discuss before?",
+		user_id=user_id,
+	)
+
+	assert result.response == "I checked the earlier chat."
+	assert len(seen_messages) == 2
+	second_call_text = json.dumps(seen_messages[1])
+	assert "zztop recalled user detail" in second_call_text
+	assert "zztop recalled CARIS detail" in second_call_text
+
+	current_chat = service.get_chat("current-recall-chat", user_id=user_id)
+	assert current_chat is not None
+	with current_chat.lock:
+		replay_text = json.dumps(current_chat.messages)
+	assert simple_chat_module.OMITTED_RECALLED_TRANSCRIPT_REPLAY in replay_text
+	assert "zztop recalled user detail" not in replay_text
+	assert "zztop recalled CARIS detail" not in replay_text
+
+
+def test_recall_past_chat_compacts_replay_after_turn_failure() -> None:
+	user_id = "8" * 64
+	store = SimpleChatStore()
+	past_chat = store.get_or_create("failed-recalled-chat", user_id=user_id)
+	with past_chat.lock:
+		past_chat.title = "Walking Plan"
+		past_chat.summary = "User discussed walking after surgery."
+		past_chat.visible_messages = [
+			{"role": "user", "content": "zztop failed recalled user detail"},
+			{"role": "assistant", "content": "zztop failed recalled CARIS detail"},
+		]
+	responses = iter(
+		[
+			json.dumps(
+				{"type": "recall_past_chat", "chat_id": "failed-recalled-chat"}
+			),
+		]
+	)
+
+	def responder(messages, *, instructions=None):
+		del messages, instructions
+		try:
+			return next(responses)
+		except StopIteration as exc:
+			raise RuntimeError("forced failure after recall") from exc
+
+	service = SimpleChatService(store=store, llm_responder=responder)
+
+	with pytest.raises(RuntimeError, match="forced failure after recall"):
+		service.handle_user_message(
+			"current-failed-recall-chat",
+			"What did we discuss before?",
+			user_id=user_id,
+		)
+
+	current_chat = service.get_chat("current-failed-recall-chat", user_id=user_id)
+	assert current_chat is not None
+	with current_chat.lock:
+		replay_text = json.dumps(current_chat.messages)
+	assert simple_chat_module.OMITTED_RECALLED_TRANSCRIPT_REPLAY in replay_text
+	assert "zztop failed recalled user detail" not in replay_text
+	assert "zztop failed recalled CARIS detail" not in replay_text
+
+
+def test_recall_past_chat_compacts_replay_after_iteration_cap(monkeypatch) -> None:
+	monkeypatch.setattr(simple_chat_module, "MAX_SIMPLE_CHAT_TOOL_ITERATIONS", 2)
+	user_id = "8" * 64
+	store = SimpleChatStore()
+	past_chat = store.get_or_create("capped-recalled-chat", user_id=user_id)
+	with past_chat.lock:
+		past_chat.title = "Walking Plan"
+		past_chat.summary = "User discussed walking after surgery."
+		past_chat.visible_messages = [
+			{"role": "user", "content": "zztop capped recalled user detail"},
+			{"role": "assistant", "content": "zztop capped recalled CARIS detail"},
+		]
+
+	def responder(messages, *, instructions=None):
+		del messages, instructions
+		return json.dumps(
+			{"type": "recall_past_chat", "chat_id": "capped-recalled-chat"}
+		)
+
+	service = SimpleChatService(store=store, llm_responder=responder)
+
+	result = service.handle_user_message(
+		"current-capped-recall-chat",
+		"What did we discuss before?",
+		user_id=user_id,
+	)
+
+	assert result.tool_iterations == 2
+	current_chat = service.get_chat("current-capped-recall-chat", user_id=user_id)
+	assert current_chat is not None
+	with current_chat.lock:
+		replay_text = json.dumps(current_chat.messages)
+	assert simple_chat_module.OMITTED_RECALLED_TRANSCRIPT_REPLAY in replay_text
+	assert "zztop capped recalled user detail" not in replay_text
+	assert "zztop capped recalled CARIS detail" not in replay_text
+
+
+def test_response_to_user_with_nul_gets_actionable_retry_feedback() -> None:
+	seen_messages: list[list[dict[str, object]]] = []
+	responses = iter(
+		[
+			json.dumps(
+				_response_to_user_payload(
+					"36\x00b0C would become 42\x00b0C.",
+					"Temperature calculation",
+					"User asked about a 6\x00b0C temperature increase.",
+				)
+			),
+			_response_to_user_json(
+				"36 degrees C would become 42 degrees C.",
+				"Temperature calculation",
+				"User asked about a 6 degrees C temperature increase.",
+			),
+		]
+	)
+
+	def responder(messages, *, instructions=None):
+		del instructions
+		seen_messages.append(copy.deepcopy(list(messages)))
+		return next(responses)
+
+	service = SimpleChatService(llm_responder=responder)
+
+	result = service.handle_user_message(
+		"nul-retry-chat",
+		"What is 36 C plus 6 C?",
+	)
+
+	assert result.response == "36 degrees C would become 42 degrees C."
+	assert len(seen_messages) == 2
+	retry_payload = json.loads(seen_messages[1][-1]["content"])
+	assert retry_payload["type"] == "tool_error"
+	assert retry_payload["error_type"] == "SimpleChatToolInputError"
+	assert "NUL (U+0000)" in retry_payload["message"]
+	assert "$.content" in retry_payload["message"]
+	assert "$.chat_summary" in retry_payload["message"]
+	assert "\\u0000b0C" in retry_payload["message"]
+	assert "\\u00b0C" in retry_payload["message"]
+	assert "retry response_to_user" in retry_payload["message"]
+
+	chat = service.get_chat("nul-retry-chat")
+	assert chat is not None
+	with chat.lock:
+		visible_text = json.dumps(chat.visible_messages)
+		replay_text = json.dumps(chat.messages)
+	assert "\x00" not in visible_text
+	assert "\x00" not in replay_text
+	assert "36 degrees C would become 42 degrees C." in visible_text
+
+
+def test_persistable_chat_payloads_replace_nul_chars() -> None:
+	model_messages = simple_chat_module._persistable_model_messages(
+		[
+			{"role": "assistant", "content": "bad\x00assistant"},
+			{
+				"role": "user",
+				"content": [
+					{"type": "input_text", "text": "bad\x00tool result"},
+					{"type": "input_image", "image_url": "data:image/png;base64,abc"},
+				],
+			},
+		]
+	)
+	visible_messages = simple_chat_module._persistable_visible_messages(
+		[
+			{
+				"role": "assistant",
+				"content": "bad\x00visible",
+				"new_chat_recommendation": {
+					"recommended": True,
+					"confidence": 90,
+					"user_facing_reason": "bad\x00reason",
+				},
+			}
+		]
+	)
+
+	def contains_nul(value) -> bool:
+		if isinstance(value, str):
+			return "\x00" in value
+		if isinstance(value, dict):
+			return any(
+				contains_nul(key) or contains_nul(item)
+				for key, item in value.items()
+			)
+		if isinstance(value, list):
+			return any(contains_nul(item) for item in value)
+		return False
+
+	assert not contains_nul(model_messages)
+	assert not contains_nul(visible_messages)
+	assert model_messages[0]["content"] == "bad assistant"
+	assert model_messages[1]["content"][0]["text"] == "bad tool result"
+	assert visible_messages[0]["content"] == "bad visible"
+	assert (
+		visible_messages[0]["metadata"]["new_chat_recommendation"][
+			"user_facing_reason"
+		]
+		== "bad reason"
+	)
 
 
 def test_global_memory_store_updates_and_deletes_items() -> None:
@@ -1299,6 +1726,7 @@ def test_postgres_global_memory_store_persists_updates() -> None:
 			TEST_OBSERVABILITY_TABLES,
 		)
 		memory_store = PostgresGlobalMemoryStore(TEST_OBSERVABILITY_TABLES)
+		personal_memory_store = PostgresPersonalMemoryStore(TEST_OBSERVABILITY_TABLES)
 		service = SimpleChatService(
 			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
 			llm_responder=lambda messages: _response_to_user_json(
@@ -1306,8 +1734,12 @@ def test_postgres_global_memory_store_persists_updates() -> None:
 				global_memory_updates={
 					"a67e3c91__new": "user is anxious about surgery tomorrow",
 				},
+				personal_memory_updates={
+					"b4a6cd28__new": "user likes crossword puzzles",
+				},
 			),
 			memory_store=memory_store,
+			personal_memory_store=personal_memory_store,
 		)
 
 		service.handle_user_message("pg-memory-chat", "Hi", user_id=user.user_id)
@@ -1315,6 +1747,12 @@ def test_postgres_global_memory_store_persists_updates() -> None:
 		items = memory_store.load(user.user_id)
 		assert [item.memory_id for item in items] == ["a67e3c91"]
 		assert items[0].content == "user is anxious about surgery tomorrow"
+		personal_items = personal_memory_store.load(user.user_id)
+		assert [item.memory_id for item in personal_items] == ["b4a6cd28"]
+		assert personal_items[0].content == "user likes crossword puzzles"
+		chat = service.get_chat("pg-memory-chat", user_id=user.user_id)
+		assert chat is not None
+		assert chat.summary == "Test chat summary."
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
@@ -1335,6 +1773,7 @@ def test_postgres_final_turn_rolls_back_memory_when_commit_step_fails(
 		)
 		store = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES)
 		memory_store = PostgresGlobalMemoryStore(TEST_OBSERVABILITY_TABLES)
+		personal_memory_store = PostgresPersonalMemoryStore(TEST_OBSERVABILITY_TABLES)
 
 		def fail_title_update(*args, **kwargs):
 			raise RuntimeError("forced final-turn commit failure")
@@ -1351,8 +1790,12 @@ def test_postgres_final_turn_rolls_back_memory_when_commit_step_fails(
 				global_memory_updates={
 					"a67e3c91__new": "user is anxious about surgery tomorrow",
 				},
+				personal_memory_updates={
+					"b4a6cd28__new": "user likes crossword puzzles",
+				},
 			),
 			memory_store=memory_store,
+			personal_memory_store=personal_memory_store,
 		)
 
 		with pytest.raises(RuntimeError, match="forced final-turn commit failure"):
@@ -1363,8 +1806,10 @@ def test_postgres_final_turn_rolls_back_memory_when_commit_step_fails(
 			)
 
 		assert memory_store.load(user.user_id) == []
+		assert personal_memory_store.load(user.user_id) == []
 		chat = store.get("pg-memory-rollback-chat", user_id=user.user_id)
 		assert chat is not None
+		assert chat.summary is None
 		assert chat.visible_messages == [{"role": "user", "content": "Hi"}]
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
@@ -1627,13 +2072,9 @@ def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None
 		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
 		first_service = SimpleChatService(
 			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
-			llm_responder=lambda messages: json.dumps(
-				{
-					"type": "response_to_user",
-					"content": "Hello from CARIS.",
-					"title": "Restart Chat Title",
-					"global_memory_updates": {},
-				}
+			llm_responder=lambda messages: _response_to_user_json(
+				"Hello from CARIS.",
+				"Restart Chat Title",
 			),
 		)
 		first_app = create_app(
@@ -1648,13 +2089,9 @@ def test_simple_chat_route_lists_persisted_chats_after_service_restart() -> None
 
 		second_service = SimpleChatService(
 			store=PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES),
-			llm_responder=lambda messages: json.dumps(
-				{
-					"type": "response_to_user",
-					"content": "Unused.",
-					"title": "Unused Restart Title",
-					"global_memory_updates": {},
-				}
+			llm_responder=lambda messages: _response_to_user_json(
+				"Unused.",
+				"Unused Restart Title",
 			),
 		)
 		second_app = create_app(
@@ -1852,18 +2289,16 @@ def test_simple_chat_uses_compact_chunk_aliases_for_model_and_evidence(
 				}
 			),
 			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": "Call your care team for urgent symptoms $cite{c1}.",
-					"title": "Urgent Symptoms Guidance",
-					"global_memory_updates": {},
-					"key_claims": [
+				_response_to_user_payload(
+					"Call your care team for urgent symptoms $cite{c1}.",
+					"Urgent Symptoms Guidance",
+					key_claims=[
 						{
 							"claim": "Call the care team for urgent symptoms.",
 							"citation_chunk_ids": ["c1"],
 						}
 					],
-				}
+				)
 			),
 		]
 	)
@@ -1939,6 +2374,36 @@ def test_dispatcher_returns_tool_error_for_unknown_tool() -> None:
 	assert payload["tool_type"] == "unknown_tool"
 	assert payload["error_type"] == "SimpleChatToolInputError"
 	assert "Unknown tool type" in payload["message"]
+
+
+def test_dispatcher_logs_unexpected_tool_failure_as_error(caplog) -> None:
+	def fail_query(*args, **kwargs):
+		del args, kwargs
+		raise RuntimeError("forced retrieval failure")
+
+	caplog.set_level(logging.ERROR, logger="backend.simple_chat")
+	dispatcher = SimpleChatToolDispatcher(rag_query=fail_query)
+
+	result = dispatcher.dispatch(
+		{
+			"type": "rag_query",
+			"query": "pain",
+			"range_start": 0,
+			"range_end": 1,
+		}
+	)
+	payload = json.loads(result.model_content)
+
+	assert payload["type"] == "tool_error"
+	assert payload["tool_type"] == "rag_query"
+	assert payload["error_type"] == "RuntimeError"
+	assert "forced retrieval failure" in payload["message"]
+	assert any(
+		record.levelno >= logging.ERROR
+		and "SimpleChat tool call failed" in record.getMessage()
+		and record.exc_info is not None
+		for record in caplog.records
+	)
 
 
 def test_batch_dispatch_caps_background_worker_count() -> None:
@@ -2191,12 +2656,10 @@ def test_simple_chat_uses_compact_image_aliases_for_model_and_evidence(
 			),
 			json.dumps({"type": "view_image_by_id", "image_id": "img1"}),
 			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": "Here is the diagram: $image{img1}",
-					"title": "Diagram Review",
-					"global_memory_updates": {},
-				}
+				_response_to_user_payload(
+					"Here is the diagram: $image{img1}",
+					"Diagram Review",
+				)
 			),
 		]
 	)
@@ -2272,12 +2735,10 @@ def test_dispatcher_marks_response_to_user_as_terminal() -> None:
 	dispatcher = SimpleChatToolDispatcher()
 
 	result = dispatcher.dispatch(
-		{
-			"type": "response_to_user",
-			"content": "Call your care team $cite{abc}.",
-			"title": "Care Team Contact",
-			"global_memory_updates": {},
-		}
+		_response_to_user_payload(
+			"Call your care team $cite{abc}.",
+			"Care Team Contact",
+		)
 	)
 
 	assert result.terminal
@@ -2307,20 +2768,16 @@ def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> No
 	responses = iter(
 		[
 			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": f"Unsupported claim $cite{{{chunk_id}}}.",
-					"title": "Unsupported Claim",
-					"global_memory_updates": {},
-				}
+				_response_to_user_payload(
+					f"Unsupported claim $cite{{{chunk_id}}}.",
+					"Unsupported Claim",
+				)
 			),
 			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": "I need to check the source first.",
-					"title": "Source Check Needed",
-					"global_memory_updates": {},
-				}
+				_response_to_user_payload(
+					"I need to check the source first.",
+					"Source Check Needed",
+				)
 			),
 		]
 	)
@@ -2357,12 +2814,10 @@ def test_simple_chat_allows_citation_after_chunk_read_without_rendered_page_view
 				}
 			),
 			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
-					"title": "Urgent Symptoms Guidance",
-					"global_memory_updates": {},
-				}
+				_response_to_user_payload(
+					f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
+					"Urgent Symptoms Guidance",
+				)
 			),
 		]
 	)
@@ -2411,12 +2866,10 @@ def test_simple_chat_allows_citation_after_chunk_read_and_optional_page_view(
 			),
 			json.dumps({"type": "see_page_containing_chunk", "chunk_id": chunk_id}),
 			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
-					"title": "Urgent Symptoms Guidance",
-					"global_memory_updates": {},
-				}
+				_response_to_user_payload(
+					f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
+					"Urgent Symptoms Guidance",
+				)
 			),
 		]
 	)
@@ -2465,12 +2918,10 @@ def test_simple_chat_evidence_scanner_accepts_fenced_json_tool_calls(
 			+ "\n```",
 			"```json\n"
 			+ json.dumps(
-				{
-					"type": "response_to_user",
-					"content": f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
-					"title": "Urgent Symptoms Guidance",
-					"global_memory_updates": {},
-				}
+				_response_to_user_payload(
+					f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
+					"Urgent Symptoms Guidance",
+				)
 			)
 			+ "\n```",
 		]
@@ -2505,21 +2956,17 @@ def test_simple_chat_rejects_image_embed_before_exact_image_viewed(monkeypatch) 
 		[
 			json.dumps({"type": "image_ids_from_page_by_chunk", "chunk_id": "a" * 64}),
 			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": f"Here is the diagram: $image{{{image.image_id}}}",
-					"title": "Diagram Review",
-					"global_memory_updates": {},
-				}
+				_response_to_user_payload(
+					f"Here is the diagram: $image{{{image.image_id}}}",
+					"Diagram Review",
+				)
 			),
 			json.dumps({"type": "view_image_by_id", "image_id": image.image_id}),
 			json.dumps(
-				{
-					"type": "response_to_user",
-					"content": f"Here is the diagram: $image{{{image.image_id}}}",
-					"title": "Diagram Review",
-					"global_memory_updates": {},
-				}
+				_response_to_user_payload(
+					f"Here is the diagram: $image{{{image.image_id}}}",
+					"Diagram Review",
+				)
 			),
 		]
 	)
@@ -2642,26 +3089,20 @@ def test_simple_chat_job_publishes_validated_partial_response() -> None:
 			partial_ready.set()
 		assert finish_response.wait(5.0)
 		return json.dumps(
-			{
-				"type": "response_to_user",
-				"content": "Early answer.",
-				"title": "Early Answer",
-				"key_claims": [],
-				"assumptions": [],
-				"open_questions": [],
-				"source_agreement": {
+			_response_to_user_payload(
+				"Early answer.",
+				"Early Answer",
+				source_agreement={
 					"applicable": False,
 					"score": None,
 					"reason": "No sources used.",
 				},
-				"confidence": {
+				confidence={
 					"score": 100,
 					"reason": "Test response.",
 					"uncertainty_reasons": [],
 				},
-				"escalations": [],
-				"global_memory_updates": {},
-			}
+			)
 		)
 
 	service = SimpleChatService(llm_responder=responder)
@@ -2736,31 +3177,26 @@ def test_simple_chat_partial_response_uses_current_turn_reference_aliases(
 			partial_ready.set()
 		assert finish_response.wait(5.0)
 		return json.dumps(
-			{
-				"type": "response_to_user",
-				"content": "Use this $cite{c1}.",
-				"title": "Supported Citation",
-				"key_claims": [
+			_response_to_user_payload(
+				"Use this $cite{c1}.",
+				"Supported Citation",
+				key_claims=[
 					{
 						"claim": "Use this.",
 						"citation_chunk_ids": ["c1"],
 					}
 				],
-				"assumptions": [],
-				"open_questions": [],
-				"source_agreement": {
+				source_agreement={
 					"applicable": True,
 					"score": 90,
 					"reason": "Test source support.",
 				},
-				"confidence": {
+				confidence={
 					"score": 90,
 					"reason": "Test response.",
 					"uncertainty_reasons": [],
 				},
-				"escalations": [],
-				"global_memory_updates": {},
-			}
+			)
 		)
 
 	service = SimpleChatService(
@@ -2899,31 +3335,25 @@ def test_simple_chat_route_renders_new_chat_recommendation_nudge() -> None:
 	reason = "This question seems separate from the recovery topic above."
 	service = SimpleChatService(
 		llm_responder=lambda messages: json.dumps(
-			{
-				"type": "response_to_user",
-				"content": "Hello from CARIS.",
-				"title": "New Chat Recommendation",
-				"key_claims": [],
-				"assumptions": [],
-				"open_questions": [],
-				"source_agreement": {
+			_response_to_user_payload(
+				"Hello from CARIS.",
+				"New Chat Recommendation",
+				source_agreement={
 					"applicable": False,
 					"score": None,
 					"reason": "No sources used.",
 				},
-				"confidence": {
+				confidence={
 					"score": 100,
 					"reason": "Test response.",
 					"uncertainty_reasons": [],
 				},
-				"escalations": [],
-				"new_chat_recommendation": {
+				new_chat_recommendation={
 					"recommended": True,
 					"confidence": 90,
 					"user_facing_reason": reason,
 				},
-				"global_memory_updates": {},
-			}
+			)
 		)
 	)
 	app = create_app(simple_chat_service=service, auth_enabled=False)

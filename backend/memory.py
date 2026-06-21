@@ -19,6 +19,7 @@ from backend.rag import (
 	ObservabilityTableNames,
 	run_rag_transaction,
 )
+from backend.text_safety import replace_nul_chars, sanitize_nul_chars
 from version import CARIS_VERSION
 
 
@@ -87,7 +88,7 @@ class GlobalMemoryStore:
 						memory_id = _new_global_memory_id()
 					user_items[memory_id] = GlobalMemoryItem(
 						memory_id=memory_id,
-						content=update.content,
+						content=replace_nul_chars(update.content),
 						updated_at=now,
 					)
 				elif update.operation == "upd":
@@ -97,7 +98,7 @@ class GlobalMemoryStore:
 						)
 					user_items[update.memory_id] = GlobalMemoryItem(
 						memory_id=update.memory_id,
-						content=update.content,
+						content=replace_nul_chars(update.content),
 						updated_at=now,
 					)
 				elif update.operation == "del":
@@ -120,9 +121,16 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 	def __init__(
 		self,
 		tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+		memory_table: str | None = None,
 	) -> None:
 		self.tables = tables
 		self.tables.validate()
+		self.memory_table = memory_table or self.tables.user_global_memories
+		if not isinstance(self.memory_table, str) or not re.fullmatch(
+			r"[a-z_][a-z0-9_]*",
+			self.memory_table,
+		):
+			raise GlobalMemoryError(f"invalid memory table name: {self.memory_table!r}")
 
 	def load(self, user_id: str | None) -> list[GlobalMemoryItem]:
 		clean_user_id = _clean_user_id(user_id)
@@ -173,7 +181,7 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 				WHERE user_id = %s
 				ORDER BY updated_at, memory_id
 				"""
-			).format(sql.Identifier(self.tables.user_global_memories)),
+			).format(sql.Identifier(self.memory_table)),
 			(user_id,),
 		).fetchall()
 
@@ -199,8 +207,13 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 						AND memory_id = %s
 						RETURNING memory_id
 						"""
-					).format(sql.Identifier(self.tables.user_global_memories)),
-					(update.content, CARIS_VERSION, user_id, update.memory_id),
+					).format(sql.Identifier(self.memory_table)),
+					(
+						replace_nul_chars(update.content),
+						CARIS_VERSION,
+						user_id,
+						update.memory_id,
+					),
 				).fetchone()
 				if row is None:
 					raise GlobalMemoryError(
@@ -216,7 +229,7 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 						AND memory_id = %s
 						RETURNING memory_id
 						"""
-					).format(sql.Identifier(self.tables.user_global_memories)),
+					).format(sql.Identifier(self.memory_table)),
 					(user_id, update.memory_id),
 				).fetchone()
 				if row is None:
@@ -250,39 +263,74 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 					ON CONFLICT (user_id, memory_id) DO NOTHING
 					RETURNING memory_id
 					"""
-				).format(sql.Identifier(self.tables.user_global_memories)),
-				(user_id, memory_id, update.content, CARIS_VERSION),
+				).format(sql.Identifier(self.memory_table)),
+				(user_id, memory_id, replace_nul_chars(update.content), CARIS_VERSION),
 			).fetchone()
 			if row is not None:
 				return
 			memory_id = _new_global_memory_id()
 
 
+class PersonalMemoryStore(GlobalMemoryStore):
+	"""Thread-safe in-memory low-stakes personal-context store."""
+
+
+class PostgresPersonalMemoryStore(PostgresGlobalMemoryStore):
+	"""Postgres-backed low-stakes personal-context memory store."""
+
+	def __init__(
+		self,
+		tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+	) -> None:
+		super().__init__(tables, memory_table=tables.user_personal_memories)
+
+
 def parse_global_memory_updates(value: Any) -> tuple[GlobalMemoryUpdate, ...]:
+	return _parse_memory_updates(
+		value,
+		field_name="global_memory_updates",
+		memory_label="global memory",
+	)
+
+
+def parse_personal_memory_updates(value: Any) -> tuple[GlobalMemoryUpdate, ...]:
+	return _parse_memory_updates(
+		value,
+		field_name="personal_memory_updates",
+		memory_label="personal memory",
+	)
+
+
+def _parse_memory_updates(
+	value: Any,
+	*,
+	field_name: str,
+	memory_label: str,
+) -> tuple[GlobalMemoryUpdate, ...]:
 	if value is None:
-		raise GlobalMemoryError("global_memory_updates must be an object")
+		raise GlobalMemoryError(f"{field_name} must be an object")
 	if not isinstance(value, Mapping):
-		raise GlobalMemoryError("global_memory_updates must be an object")
+		raise GlobalMemoryError(f"{field_name} must be an object")
 	updates: list[GlobalMemoryUpdate] = []
 	seen_ids: set[str] = set()
 	for raw_key, raw_content in value.items():
 		if not isinstance(raw_key, str):
-			raise GlobalMemoryError("global_memory_updates keys must be strings")
+			raise GlobalMemoryError(f"{field_name} keys must be strings")
 		match = GLOBAL_MEMORY_UPDATE_KEY_RE.fullmatch(raw_key)
 		if match is None:
 			raise GlobalMemoryError(
-				"global_memory_updates keys must look like 8hex__(new|upd|del)"
+				f"{field_name} keys must look like 8hex__(new|upd|del)"
 			)
 		memory_id, operation = match.groups()
 		if memory_id in seen_ids:
 			raise GlobalMemoryError(
-				f"global_memory_updates contains multiple operations for {memory_id}"
+				f"{field_name} contains multiple operations for {memory_id}"
 			)
 		seen_ids.add(memory_id)
 		content = "" if operation == "del" else _clean_memory_content(raw_content)
 		if operation != "del" and content is None:
 			raise GlobalMemoryError(
-				f"global memory {operation} content must be a non-empty string"
+				f"{memory_label} {operation} content must be a non-empty string"
 			)
 		updates.append(
 			GlobalMemoryUpdate(
@@ -298,15 +346,39 @@ def validate_global_memory_updates_against_items(
 	updates: Sequence[GlobalMemoryUpdate],
 	items: Sequence[GlobalMemoryItem],
 ) -> None:
+	validate_memory_updates_against_items(
+		updates,
+		items,
+		memory_label="global memory",
+	)
+
+
+def validate_personal_memory_updates_against_items(
+	updates: Sequence[GlobalMemoryUpdate],
+	items: Sequence[GlobalMemoryItem],
+) -> None:
+	validate_memory_updates_against_items(
+		updates,
+		items,
+		memory_label="personal memory",
+	)
+
+
+def validate_memory_updates_against_items(
+	updates: Sequence[GlobalMemoryUpdate],
+	items: Sequence[GlobalMemoryItem],
+	*,
+	memory_label: str,
+) -> None:
 	existing_ids = {item.memory_id for item in items}
 	for update in updates:
 		if update.operation == "new" and update.memory_id in existing_ids:
 			raise GlobalMemoryError(
-				f"global memory new operation reuses existing ID: {update.memory_id}"
+				f"{memory_label} new operation reuses existing ID: {update.memory_id}"
 			)
 		if update.operation in {"upd", "del"} and update.memory_id not in existing_ids:
 			raise GlobalMemoryError(
-				f"global memory {update.operation} operation references missing ID: {update.memory_id}"
+				f"{memory_label} {update.operation} operation references missing ID: {update.memory_id}"
 			)
 
 
@@ -322,7 +394,7 @@ def _new_global_memory_id() -> str:
 def _clean_memory_content(value: Any) -> str | None:
 	if not isinstance(value, str):
 		return None
-	content = " ".join(value.split()).strip()
+	content = " ".join(replace_nul_chars(value).split()).strip()
 	return content or None
 
 
@@ -333,4 +405,8 @@ def _clean_user_id(user_id: str | None) -> str | None:
 
 
 def _json_text(data: Any) -> str:
-	return json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+	return json.dumps(
+		sanitize_nul_chars(data),
+		ensure_ascii=True,
+		separators=(",", ":"),
+	)

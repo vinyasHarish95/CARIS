@@ -194,7 +194,7 @@ Before replaying historical assistant `response_to_user` payloads into a later
 LLM turn, CARIS redacts hidden monitoring fields while keeping the user-visible
 response content. Redacted fields include confidence, source agreement,
 escalations, key claims, assumptions, open questions, new-chat recommendation,
-and global memory updates.
+global memory updates, personal memory updates, and prior chat summaries.
 
 This prevents earlier self-assessments and already-applied memory operations
 from anchoring or biasing later self-assessments. Stored observability rows are

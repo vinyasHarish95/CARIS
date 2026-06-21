@@ -24,6 +24,7 @@ from backend.rag import (
 	run_rag_transaction,
 	should_log_plaintext_user_inputs,
 )
+from backend.text_safety import replace_nul_chars, sanitize_nul_chars
 from version import CARIS_VERSION
 
 
@@ -48,6 +49,7 @@ _TOOL_TYPES = {
 	"see_page_containing_chunk",
 	"image_ids_from_page_by_chunk",
 	"view_image_by_id",
+	"recall_past_chat",
 }
 
 
@@ -821,12 +823,12 @@ def _insert_turn(
 			observation.user_message.text_hash,
 			observation.user_message.chars,
 			observation.user_message.logging_mode,
-			observation.user_message.text,
+			_db_optional_text(observation.user_message.text),
 			response.text_hash if response is not None else None,
 			response.chars if response is not None else None,
 			observation.response_word_count,
 			response.logging_mode if response is not None else None,
-			response.text if response is not None else None,
+			_db_optional_text(response.text if response is not None else None),
 			observation.citation_count,
 			observation.evidence_density_per_100_words,
 			CARIS_VERSION,
@@ -877,7 +879,7 @@ def _insert_tool_call(
 			Jsonb(_json_safe(tool_call.request_details)),
 			Jsonb(_json_safe(tool_call.result_details)),
 			tool_call.error_type,
-			tool_call.error_message,
+			_db_optional_text(tool_call.error_message),
 			CARIS_VERSION,
 		),
 	)
@@ -932,11 +934,11 @@ def _insert_retrieval(
 			retrieval.query.text_hash,
 			retrieval.query.chars,
 			retrieval.query.logging_mode,
-			retrieval.query.text,
+			_db_optional_text(retrieval.query.text),
 			retrieval.range_start,
 			retrieval.range_end,
-			retrieval.document_name,
-			retrieval.document_filename,
+			_db_optional_text(retrieval.document_name),
+			_db_optional_text(retrieval.document_filename),
 			retrieval.returned_count,
 			retrieval.range_exhausted,
 			retrieval.candidate_embedding_count,
@@ -999,16 +1001,16 @@ def _insert_retrieval_chunk(
 			chunk.rank,
 			dc_id,
 			doc_id,
-			chunk.document_name,
-			chunk.filename,
+			replace_nul_chars(chunk.document_name),
+			replace_nul_chars(chunk.filename),
 			chunk.page_start,
 			chunk.page_end,
 			chunk.chunk_idx,
 			chunk.chunk_chars,
-			chunk.chunk_content,
+			replace_nul_chars(chunk.chunk_content),
 			chunk.score,
-			chunk.matched_embedding_type,
-			chunk.matched_text,
+			_db_optional_text(chunk.matched_embedding_type),
+			_db_optional_text(chunk.matched_text),
 			CARIS_VERSION,
 		),
 	)
@@ -1053,8 +1055,8 @@ def _insert_citation(
 			clean_doc_id,
 			citation.retrieval_id,
 			citation.score,
-			citation.document_name,
-			citation.filename,
+			replace_nul_chars(citation.document_name),
+			replace_nul_chars(citation.filename),
 			citation.page_start,
 			citation.page_end,
 			CARIS_VERSION,
@@ -1089,7 +1091,7 @@ def _insert_claim(
 			claim.claim_idx,
 			claim.claim.text_hash,
 			claim.claim.logging_mode,
-			claim.claim.text,
+			_db_optional_text(claim.claim.text),
 			Jsonb(_json_safe(claim.details)),
 			CARIS_VERSION,
 		),
@@ -1182,7 +1184,7 @@ def _insert_note(
 			note.note_idx,
 			note.content.text_hash,
 			note.content.logging_mode,
-			note.content.text,
+			_db_optional_text(note.content.text),
 			CARIS_VERSION,
 		),
 	)
@@ -1216,7 +1218,7 @@ def _insert_evaluation(
 			evaluation.source_agreement_score,
 			reason.text_hash if reason is not None else None,
 			reason.logging_mode if reason is not None else None,
-			reason.text if reason is not None else None,
+			_db_optional_text(reason.text if reason is not None else None),
 			evaluation.confidence_score,
 			Jsonb(_json_safe(evaluation.uncertainty_reasons)),
 			Jsonb(_json_safe(evaluation.details)),
@@ -1253,7 +1255,7 @@ def _insert_escalation(
 			escalation.priority,
 			escalation.reason.text_hash,
 			escalation.reason.logging_mode,
-			escalation.reason.text,
+			_db_optional_text(escalation.reason.text),
 			CARIS_VERSION,
 		),
 	)
@@ -1342,7 +1344,7 @@ def _observation_doc_ids(observation: ChatTurnObservation) -> list[str | None]:
 
 
 def _text_storage(text: str, *, direct_user_input: bool = False) -> TextStorage:
-	value = text if isinstance(text, str) else str(text)
+	value = replace_nul_chars(text if isinstance(text, str) else str(text))
 	plaintext = True
 	if direct_user_input:
 		plaintext = should_log_plaintext_user_inputs()
@@ -1392,6 +1394,12 @@ def _tool_request_details(request_data: Mapping[str, Any]) -> dict[str, Any]:
 			"document_name": request_data.get("document_name"),
 			"document_filename": request_data.get("document_filename"),
 		}
+	if tool_type == "recall_past_chat":
+		chat_id = request_data.get("chat_id")
+		return {
+			"type": "recall_past_chat",
+			"chat_id_hash": hash_text(chat_id) if isinstance(chat_id, str) else None,
+		}
 	return _json_safe(
 		{
 			key: value
@@ -1417,7 +1425,54 @@ def _tool_result_details(
 			if isinstance(payload.get("results"), list)
 			else 0,
 		}
+	if tool_type == "recall_past_chat":
+		return _recall_tool_result_details(payload)
 	return _json_safe(payload)
+
+
+def _recall_tool_result_details(payload: Mapping[str, Any]) -> dict[str, Any]:
+	transcript = payload.get("transcript")
+	transcript_items = transcript if isinstance(transcript, list) else []
+	chat_id = payload.get("chat_id")
+	chat_id_hash = payload.get("chat_id_hash")
+	title = payload.get("title")
+	summary = payload.get("summary")
+	return {
+		"type": payload.get("type"),
+		"chat_id_hash": chat_id_hash
+		if isinstance(chat_id_hash, str)
+		else hash_text(chat_id)
+		if isinstance(chat_id, str)
+		else None,
+		"title_chars": payload.get("title_chars")
+		if isinstance(payload.get("title_chars"), int)
+		else len(title)
+		if isinstance(title, str)
+		else None,
+		"summary_chars": payload.get("summary_chars")
+		if isinstance(payload.get("summary_chars"), int)
+		else len(summary)
+		if isinstance(summary, str)
+		else None,
+		"message_count": payload.get("message_count")
+		if isinstance(payload.get("message_count"), int)
+		else len(transcript_items),
+		"transcript_chars": payload.get("transcript_chars")
+		if isinstance(payload.get("transcript_chars"), int)
+		else _transcript_char_count(transcript_items),
+		"transcript_omitted": True,
+	}
+
+
+def _transcript_char_count(transcript: Sequence[Any]) -> int:
+	total = 0
+	for item in transcript:
+		if not isinstance(item, Mapping):
+			continue
+		content = item.get("content")
+		if isinstance(content, str):
+			total += len(content)
+	return total
 
 
 def _retrieval_chunk_from_payload(
@@ -1531,10 +1586,19 @@ def _turn_details(
 ) -> dict[str, Any]:
 	details = {
 		"image_count": len(_IMAGE_RE.findall(response_text)),
+		"chat_summary_chars": len(response_tool_request.get("chat_summary"))
+		if isinstance(response_tool_request.get("chat_summary"), str)
+		else None,
 		"key_claim_count": _list_count(response_tool_request.get("key_claims")),
 		"assumption_count": _list_count(response_tool_request.get("assumptions")),
 		"open_question_count": _list_count(response_tool_request.get("open_questions")),
 		"escalation_count": _list_count(response_tool_request.get("escalations")),
+		"global_memory_update_count": _mapping_count(
+			response_tool_request.get("global_memory_updates")
+		),
+		"personal_memory_update_count": _mapping_count(
+			response_tool_request.get("personal_memory_updates")
+		),
 		**_llm_usage_details(llm_usage_records),
 	}
 	new_chat_recommendation = _new_chat_recommendation_details(
@@ -1646,14 +1710,16 @@ def _score_stddev(scores: Sequence[float]) -> float | None:
 
 
 def _optional_str(value: Any) -> str | None:
-	if isinstance(value, str) and value.strip():
-		return value.strip()
+	if isinstance(value, str):
+		clean = replace_nul_chars(value).strip()
+		return clean or None
 	return None
 
 
 def _optional_text(value: Any) -> str | None:
-	if isinstance(value, str) and value.strip():
-		return value
+	if isinstance(value, str):
+		clean = replace_nul_chars(value)
+		return clean if clean.strip() else None
 	return None
 
 
@@ -1692,9 +1758,17 @@ def _list_count(value: Any) -> int | None:
 	return len(value) if isinstance(value, list) else None
 
 
+def _mapping_count(value: Any) -> int | None:
+	return len(value) if isinstance(value, Mapping) else None
+
+
 def _is_hex_id(value: Any) -> TypeGuard[str]:
 	return isinstance(value, str) and _HEX_ID_RE.fullmatch(value) is not None
 
 
 def _json_safe(value: Any) -> Any:
-	return json.loads(json.dumps(value, default=str))
+	return sanitize_nul_chars(json.loads(json.dumps(value, default=str)))
+
+
+def _db_optional_text(value: str | None) -> str | None:
+	return replace_nul_chars(value) if isinstance(value, str) else None

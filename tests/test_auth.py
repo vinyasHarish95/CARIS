@@ -49,8 +49,10 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	fast_track_users="test_auth_fast_track_users",
 	user_data_consents="test_auth_user_data_consents",
 	user_global_memories="test_auth_user_global_memories",
+	user_personal_memories="test_auth_user_personal_memories",
 	simple_chats="test_auth_simple_chats",
 	simple_chat_titles="test_auth_simple_chat_titles",
+	simple_chat_summaries="test_auth_simple_chat_summaries",
 	simple_chat_visible_messages="test_auth_simple_chat_visible_messages",
 	chat_turn_observations="test_auth_chat_turn_observations",
 	chat_tool_call_observations="test_auth_chat_tool_call_observations",
@@ -322,6 +324,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 						"type": "response_to_user",
 						"content": "Hello from CARIS.",
 						"title": "Greeting Response",
+						"chat_summary": "User received a greeting response.",
 						"key_claims": [],
 						"assumptions": [],
 						"open_questions": [],
@@ -343,6 +346,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 							}
 						],
 						"global_memory_updates": {},
+						"personal_memory_updates": {},
 					}
 				),
 				usage=LLMUsage(

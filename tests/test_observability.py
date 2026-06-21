@@ -47,8 +47,10 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	fast_track_users="test_obs_fast_track_users",
 	user_data_consents="test_obs_user_data_consents",
 	user_global_memories="test_obs_user_global_memories",
+	user_personal_memories="test_obs_user_personal_memories",
 	simple_chats="test_obs_simple_chats",
 	simple_chat_titles="test_obs_simple_chat_titles",
+	simple_chat_summaries="test_obs_simple_chat_summaries",
 	simple_chat_visible_messages="test_obs_simple_chat_visible_messages",
 	chat_turn_observations="test_obs_chat_turn_observations",
 	chat_tool_call_observations="test_obs_chat_tool_call_observations",
@@ -225,6 +227,202 @@ def test_turn_observation_builder_resolves_compact_reference_aliases() -> None:
 	assert observation.claims[0].citation_chunk_ids == [CHUNK_ID]
 
 
+def test_recall_tool_observation_hashes_id_and_omits_transcript() -> None:
+	builder = TurnObservationBuilder(
+		user_id=None,
+		chat_id="recall-observation-chat",
+		turn_idx=0,
+		user_message="What did we discuss before?",
+	)
+
+	builder.record_tool_call(
+		iteration=1,
+		request_data={"type": "recall_past_chat", "chat_id": "past-chat"},
+		model_content=json.dumps(
+			{
+				"type": "recall_past_chat_result",
+				"chat_id": "past-chat",
+				"title": "zztop private title",
+				"summary": "zztop private summary",
+				"message_count": 2,
+				"transcript": [
+					{"role": "user", "content": "zztop private user text"},
+					{"role": "assistant", "content": "zztop private CARIS text"},
+				],
+			}
+		),
+		duration_ms=1.0,
+	)
+
+	tool_call = builder.finish(
+		response_tool_request={
+			"type": "response_to_user",
+			"content": "I checked the earlier chat.",
+		},
+		response_text="I checked the earlier chat.",
+		tool_iterations=1,
+		duration_ms=2.0,
+	).tool_calls[0]
+
+	assert tool_call.tool_type == "recall_past_chat"
+	assert tool_call.request_details == {
+		"type": "recall_past_chat",
+		"chat_id_hash": hash_text("past-chat"),
+	}
+	assert tool_call.result_details["chat_id_hash"] == hash_text("past-chat")
+	assert tool_call.result_details["message_count"] == 2
+	assert tool_call.result_details["transcript_chars"] == (
+		len("zztop private user text") + len("zztop private CARIS text")
+	)
+	assert tool_call.result_details["transcript_omitted"] is True
+	assert "zztop" not in json.dumps(tool_call.request_details)
+	assert "zztop" not in json.dumps(tool_call.result_details)
+
+
+def test_observation_writer_replaces_nul_chars_before_postgres_insert() -> None:
+	def contains_nul(value) -> bool:
+		if isinstance(value, str):
+			return "\x00" in value
+		if isinstance(value, dict):
+			return any(
+				contains_nul(key) or contains_nul(item)
+				for key, item in value.items()
+			)
+		if isinstance(value, list):
+			return any(contains_nul(item) for item in value)
+		if isinstance(value, tuple):
+			return any(contains_nul(item) for item in value)
+		return False
+
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		builder = TurnObservationBuilder(
+			user_id=None,
+			chat_id="nul-observation-chat",
+			turn_idx=0,
+			user_message="Temperature increased by 6\x00b0C.",
+		)
+		response_tool_request = {
+			"type": "response_to_user",
+			"content": "36\x00b0C would become 42\x00b0C.",
+			"chat_summary": "User asked about a 6\x00b0C increase.",
+			"key_claims": [
+				{
+					"claim": "36\x00b0C plus 6\x00b0C is 42\x00b0C.",
+					"citation_chunk_ids": [],
+				}
+			],
+			"assumptions": ["The starting temperature was 36\x00b0C."],
+			"open_questions": ["Was the baseline actually 36\x00b0C?"],
+			"source_agreement": {
+				"applicable": False,
+				"score": None,
+				"reason": "No sources were used for this arithmetic\x00response.",
+			},
+			"confidence": {
+				"score": 90,
+				"reason": "The arithmetic is straightforward\x00.",
+				"uncertainty_reasons": [
+					{
+						"reason": "insufficient_user_context",
+						"weight": 1.0,
+						"explanation": "The starting temperature was inferred\x00.",
+					}
+				],
+			},
+			"escalations": [
+				{
+					"type": "medical",
+					"priority": 50,
+					"reason": "A 6\x00b0C temperature increase could be clinically important.",
+				}
+			],
+			"new_chat_recommendation": {
+				"recommended": True,
+				"confidence": 70,
+				"user_facing_reason": "This is a separate temperature\x00question.",
+			},
+		}
+		observation = builder.finish(
+			response_tool_request=response_tool_request,
+			response_text=response_tool_request["content"],
+			tool_iterations=0,
+			duration_ms=10.0,
+		)
+
+		write_chat_turn_observation(
+			observation,
+			tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				turn = conn.execute(
+					sql.SQL(
+						"""
+						SELECT user_message_text, response_text, details
+						FROM {}
+						"""
+					).format(
+						sql.Identifier(
+							TEST_OBSERVABILITY_TABLES.chat_turn_observations
+						)
+					)
+				).fetchone()
+				claim = conn.execute(
+					sql.SQL("SELECT claim_text FROM {}").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_response_claims)
+					)
+				).fetchone()
+				notes = conn.execute(
+					sql.SQL(
+						"""
+						SELECT content_text
+						FROM {}
+						ORDER BY note_type, note_idx
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_notes)
+					)
+				).fetchall()
+				evaluation = conn.execute(
+					sql.SQL(
+						"""
+						SELECT source_agreement_reason_text, uncertainty_reasons, details
+						FROM {}
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_evaluations)
+					)
+				).fetchone()
+				escalation = conn.execute(
+					sql.SQL("SELECT reason_text FROM {}").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_escalations)
+					)
+				).fetchone()
+
+		stored_values = {
+			"turn": turn,
+			"claim": claim,
+			"notes": notes,
+			"evaluation": evaluation,
+			"escalation": escalation,
+		}
+		assert not contains_nul(stored_values)
+		assert turn[0] == "Temperature increased by 6 b0C."
+		assert turn[1] == "36 b0C would become 42 b0C."
+		assert claim[0] == "36 b0C plus 6 b0C is 42 b0C."
+		assert escalation[0] == (
+			"A 6 b0C temperature increase could be clinically important."
+		)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 	monkeypatch.setenv(RAG_LOG_USER_INPUTS_PLAINTEXT_ENV, "true")
 	monkeypatch.setattr(
@@ -261,6 +459,7 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 						"type": "response_to_user",
 						"content": f"Call your care team about a red incision $cite{{{CHUNK_ID}}}.",
 						"title": "Red Incision Guidance",
+						"chat_summary": "User asked about a red incision after joint replacement.",
 						"key_claims": [
 							{
 								"claim": "A red incision should be discussed with the care team.",
@@ -300,6 +499,7 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 							),
 						},
 						"global_memory_updates": {},
+						"personal_memory_updates": {},
 					}
 				),
 			]

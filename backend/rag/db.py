@@ -95,8 +95,10 @@ class ObservabilityTableNames:
 	fast_track_users: str = "fast_track_users"
 	user_data_consents: str = "user_data_consents"
 	user_global_memories: str = "user_global_memories"
+	user_personal_memories: str = "user_personal_memories"
 	simple_chats: str = "simple_chats"
 	simple_chat_titles: str = "simple_chat_titles"
+	simple_chat_summaries: str = "simple_chat_summaries"
 	simple_chat_visible_messages: str = "simple_chat_visible_messages"
 	chat_turn_observations: str = "chat_turn_observations"
 	chat_tool_call_observations: str = "chat_tool_call_observations"
@@ -117,8 +119,10 @@ class ObservabilityTableNames:
 			self.fast_track_users,
 			self.user_data_consents,
 			self.user_global_memories,
+			self.user_personal_memories,
 			self.simple_chats,
 			self.simple_chat_titles,
+			self.simple_chat_summaries,
 			self.simple_chat_visible_messages,
 			self.chat_turn_observations,
 			self.chat_tool_call_observations,
@@ -421,6 +425,7 @@ def initialize_observability_schema(
 			conn.execute(migration_sql)
 		conn.execute(_create_user_data_consents_table_sql(tables))
 		conn.execute(_create_user_global_memories_table_sql(tables))
+		conn.execute(_create_user_personal_memories_table_sql(tables))
 		conn.execute(_create_user_profiles_table_sql(tables))
 		conn.execute(_create_fast_track_users_table_sql(tables))
 		conn.execute(_create_simple_chats_table_sql(tables))
@@ -429,11 +434,14 @@ def initialize_observability_schema(
 		conn.execute(_create_simple_chat_titles_table_sql(tables))
 		for migration_sql in _migrate_simple_chat_titles_table_sql(tables):
 			conn.execute(migration_sql)
+		conn.execute(_create_simple_chat_summaries_table_sql(tables))
 		conn.execute(_create_simple_chat_visible_messages_table_sql(tables))
 		for migration_sql in _migrate_simple_chat_visible_messages_table_sql(tables):
 			conn.execute(migration_sql)
 		conn.execute(_create_chat_turn_observations_table_sql(tables))
 		conn.execute(_create_chat_tool_call_observations_table_sql(tables))
+		for migration_sql in _migrate_chat_tool_call_observations_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
 		conn.execute(
 			_create_chat_rag_retrieval_chunks_table_sql(tables, rag_tables)
@@ -669,9 +677,11 @@ def drop_observability_schema(
 			tables.chat_rag_retrieval_observations,
 			tables.chat_tool_call_observations,
 			tables.chat_turn_observations,
+			tables.simple_chat_summaries,
 			tables.simple_chat_titles,
 			tables.simple_chat_visible_messages,
 			tables.simple_chats,
+			tables.user_personal_memories,
 			tables.user_global_memories,
 			tables.user_data_consents,
 			tables.fast_track_users,
@@ -879,6 +889,14 @@ def _observability_required_columns(
 			"updated_at",
 			"caris_version",
 		),
+		tables.user_personal_memories: (
+			"user_id",
+			"memory_id",
+			"content",
+			"created_at",
+			"updated_at",
+			"caris_version",
+		),
 		tables.simple_chats: (
 			"chat_id",
 			"user_id",
@@ -895,6 +913,13 @@ def _observability_required_columns(
 			"title",
 			"source",
 			"auto_update_enabled",
+			"created_at",
+			"updated_at",
+			"caris_version",
+		),
+		tables.simple_chat_summaries: (
+			"chat_id",
+			"summary",
 			"created_at",
 			"updated_at",
 			"caris_version",
@@ -1290,6 +1315,19 @@ def _create_user_data_consents_table_sql(
 def _create_user_global_memories_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
+	return _create_user_memory_table_sql(tables.user_global_memories, tables)
+
+
+def _create_user_personal_memories_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return _create_user_memory_table_sql(tables.user_personal_memories, tables)
+
+
+def _create_user_memory_table_sql(
+	table_name: str,
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
@@ -1304,7 +1342,7 @@ def _create_user_global_memories_table_sql(
 		)
 		"""
 	).format(
-		sql.Identifier(tables.user_global_memories),
+		sql.Identifier(table_name),
 		sql.Identifier(tables.users),
 	)
 
@@ -1568,6 +1606,26 @@ def _migrate_simple_chat_titles_table_sql(
 	)
 
 
+def _create_simple_chat_summaries_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			chat_id text PRIMARY KEY REFERENCES {}(chat_id) ON DELETE CASCADE,
+			summary text NOT NULL CHECK (length(btrim(summary)) > 0),
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (updated_at >= created_at)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.simple_chat_summaries),
+		sql.Identifier(tables.simple_chats),
+	)
+
+
 def _create_simple_chat_visible_messages_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
@@ -1708,6 +1766,9 @@ def _create_chat_turn_observations_table_sql(
 def _create_chat_tool_call_observations_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
+	tool_type_constraint = _postgres_identifier(
+		f"{tables.chat_tool_call_observations}_tool_type_check"
+	)
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
@@ -1716,13 +1777,14 @@ def _create_chat_tool_call_observations_table_sql(
 			iteration integer NOT NULL CHECK (iteration >= 1),
 			sequence_idx integer NOT NULL CHECK (sequence_idx >= 0),
 			batch_id char(64),
-			tool_type text NOT NULL CHECK (
+			tool_type text NOT NULL CONSTRAINT {} CHECK (
 				tool_type IN (
 					'rag_query',
 					'rag_neighbor',
 					'see_page_containing_chunk',
 					'image_ids_from_page_by_chunk',
-					'view_image_by_id'
+					'view_image_by_id',
+					'recall_past_chat'
 				)
 			),
 			started_at timestamptz NOT NULL DEFAULT now(),
@@ -1740,6 +1802,54 @@ def _create_chat_tool_call_observations_table_sql(
 	).format(
 		sql.Identifier(tables.chat_tool_call_observations),
 		sql.Identifier(tables.chat_turn_observations),
+		sql.Identifier(tool_type_constraint),
+	)
+
+
+def _migrate_chat_tool_call_observations_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	tool_type_constraint = _postgres_identifier(
+		f"{tables.chat_tool_call_observations}_tool_type_check"
+	)
+	return (
+		sql.SQL(
+			"""
+			DO $$
+			DECLARE constraint_record record;
+			BEGIN
+				FOR constraint_record IN
+					SELECT conname
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND contype = 'c'
+					AND pg_get_constraintdef(oid) LIKE '%tool_type%'
+					AND pg_get_constraintdef(oid) LIKE '%rag_query%'
+				LOOP
+					EXECUTE format(
+						'ALTER TABLE %I DROP CONSTRAINT %I',
+						{},
+						constraint_record.conname
+					);
+				END LOOP;
+				ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+					tool_type IN (
+						'rag_query',
+						'rag_neighbor',
+						'see_page_containing_chunk',
+						'image_ids_from_page_by_chunk',
+						'view_image_by_id',
+						'recall_past_chat'
+					)
+				);
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.chat_tool_call_observations),
+			sql.Literal(tables.chat_tool_call_observations),
+			sql.Identifier(tables.chat_tool_call_observations),
+			sql.Identifier(tool_type_constraint),
+		),
 	)
 
 
@@ -2541,6 +2651,10 @@ def _create_observability_index_sql(
 			sql.Identifier(f"{tables.user_global_memories}_user_updated_at_idx"),
 			sql.Identifier(tables.user_global_memories),
 		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id, updated_at)").format(
+			sql.Identifier(f"{tables.user_personal_memories}_user_updated_at_idx"),
+			sql.Identifier(tables.user_personal_memories),
+		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (created_at)").format(
 			sql.Identifier(f"{tables.fast_track_users}_created_at_idx"),
 			sql.Identifier(tables.fast_track_users),
@@ -2558,6 +2672,10 @@ def _create_observability_index_sql(
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (updated_at DESC)").format(
 			sql.Identifier(f"{tables.simple_chats}_updated_at_idx"),
 			sql.Identifier(tables.simple_chats),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (updated_at DESC)").format(
+			sql.Identifier(f"{tables.simple_chat_summaries}_updated_at_idx"),
+			sql.Identifier(tables.simple_chat_summaries),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (chat_id, message_idx)").format(
 			sql.Identifier(f"{tables.simple_chat_visible_messages}_chat_idx"),

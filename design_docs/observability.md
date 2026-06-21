@@ -5,7 +5,7 @@ but the schema is defined around the single-turn unit.
 
 ## Tool use statistics
 
-1. for each of the 5 non-`response_to_user` tools, how many times they were called for this unit; record timing of each call as well
+1. for each of the 6 non-`response_to_user` tools, how many times they were called for this unit; record timing of each call as well
 2. for each RAG retrieval call, collect stats on the returned chunks (per individual call; can be aggregated later):
 
    - number of chunks returned
@@ -27,7 +27,9 @@ but the schema is defined around the single-turn unit.
 4. evidence density: number of citations per 100 words
 5. assumptions: a list of assumptions that were used in generating this response, if any
 6. open questions: any questions whose answer could materially change the response, if any
-7. token and cost accounting for every generative LLM call in the turn:
+7. generated chat-summary and memory-update counts, stored as operational counts
+   rather than replaying the summary or memory operations in turn details
+8. token and cost accounting for every generative LLM call in the turn:
 
    - input tokens, cached input tokens when reported, output tokens, and total tokens
    - model name used by each call
@@ -250,7 +252,7 @@ CREATE TABLE chat_tool_call_observations (
 	iteration integer NOT NULL CHECK (iteration >= 1),
 	sequence_idx integer NOT NULL CHECK (sequence_idx >= 0),
 	batch_id char(64),
-	tool_type text NOT NULL CHECK (tool_type IN ('rag_query', 'rag_neighbor', 'see_page_containing_chunk', 'image_ids_from_page_by_chunk', 'view_image_by_id')),
+	tool_type text NOT NULL CHECK (tool_type IN ('rag_query', 'rag_neighbor', 'see_page_containing_chunk', 'image_ids_from_page_by_chunk', 'view_image_by_id', 'recall_past_chat')),
 	started_at timestamptz NOT NULL DEFAULT now(),
 	finished_at timestamptz,
 	duration_ms numeric CHECK (duration_ms >= 0),
@@ -263,6 +265,10 @@ CREATE TABLE chat_tool_call_observations (
 	UNIQUE (turn_id, sequence_idx)
 );
 ```
+
+`recall_past_chat` observations store the requested chat ID as a SHA3-256 hash
+and result details as counts/lengths only. They do not store the recalled
+transcript, prior chat title, or prior chat summary in plaintext.
 
 ## chat_rag_retrieval_observations
 
@@ -474,6 +480,8 @@ Create indexes for dashboard and review queries over user timelines, status queu
 ```sql
 CREATE INDEX chat_turn_observations_user_started_at_idx ON chat_turn_observations (user_id, started_at DESC);
 CREATE INDEX user_data_consents_version_agreed_at_idx ON user_data_consents (agreement_version, agreed_at DESC);
+CREATE INDEX user_personal_memories_user_updated_at_idx ON user_personal_memories (user_id, updated_at);
+CREATE INDEX simple_chat_summaries_updated_at_idx ON simple_chat_summaries (updated_at DESC);
 CREATE INDEX chat_turn_observations_status_started_at_idx ON chat_turn_observations (status, started_at DESC);
 CREATE INDEX chat_turn_observations_llm_cost_idx ON chat_turn_observations ((((NULLIF(details #>> '{llm_usage,total,estimated_cost_usd}', ''))::numeric))) WHERE details ? 'llm_usage';
 CREATE INDEX chat_turn_escalations_review_status_created_at_idx ON chat_turn_escalations (review_status, created_at DESC);

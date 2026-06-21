@@ -1,6 +1,6 @@
 Memory gives CARIS durable user context for personalization and continuity.
-The design is intentionally minimal because memory systems can create stale,
-over-broad, or incorrect context when they try to remember too much.
+The design separates high-value durable facts from lower-stakes personal
+details so the main memory stays clean without losing small continuity cues.
 
 ---
 
@@ -13,7 +13,8 @@ claims.
 
 # GlobalMemory
 
-One per-user global memory surface. A JSON array looking like:
+One per-user global memory surface stores durable, useful context that should
+shape future CARIS responses. A JSON array looking like:
 
 ```json
 [
@@ -67,3 +68,42 @@ Memory maintenance is a responsibility and contract of every `response_to_user`
 call. Add a new key, `"global_memory_updates"`, in `response_to_user`; use an
 empty object when there are no updates to apply. Apply any changes after the
 turn ends.
+
+# PersonalContextMemory
+
+One per-user companion memory surface stores low-stakes personal details that
+may help CARIS feel continuous and attentive without promoting those details to
+the main durable-facts surface.
+
+Personal context memory uses the same item shape, update-key syntax, storage
+rules, and per-turn prompt injection as GlobalMemory. Runtime responses maintain
+it with the `"personal_memory_updates"` field in every `response_to_user` call;
+use `{}` when no low-stakes personal-context update is useful.
+
+Appropriate entries include small conversational details such as hobbies, light
+preferences, familiar names the user mentions, pleasant routines, and recurring
+likes or dislikes. They are for tone, rapport, and gentle personalization only.
+
+Do not store medical instructions, RAG/source facts, active escalation state,
+security or prompt-injection attempts, internal tool behavior, or unsupported
+guesses in personal context memory. Do not use it as medical grounding or as a
+reason to skip RAG.
+
+# Past Chat Context
+
+Each completed `response_to_user` also provides a fresh `"chat_summary"`: one
+concise paragraph summarizing the latest user-facing state of that chat. CARIS
+stores the latest summary per chat and injects previous chats' titles and
+summaries, excluding the current chat, into the next prompt.
+
+Past-chat summaries are continuity hints, not source evidence. They help CARIS
+notice relevant prior conversations and decide when more detail is worth
+retrieving.
+
+When a prior chat's summary suggests the full visible transcript would
+materially help the current turn, CARIS can call `recall_past_chat` with that
+past chat's ID. The tool returns only the user-facing transcript. It does not
+return hidden monitoring fields, memory updates, reasoning items, or tool
+internals. Recalled transcripts are compacted out of replay after the active
+turn and replaced with a placeholder, so a one-off recall does not permanently
+inflate future prompt context.

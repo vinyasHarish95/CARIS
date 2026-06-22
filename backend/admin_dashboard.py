@@ -614,9 +614,9 @@ def load_admin_dashboard(
 	escalation_filters: EffectiveEscalationFilters | None = None,
 ) -> AdminDashboard:
 	tables.validate()
-	# When no persona filters are supplied (e.g. legacy callers/tests), default
-	# to the most permissive view: all escalation types and threshold 0, nothing
-	# hidden. This is intentionally NOT the per-admin product default (which
+	# When no persona filters are supplied (e.g. tests or other direct callers),
+	# default to the most permissive view: all escalation types and threshold 0,
+	# nothing hidden. This is intentionally NOT the per-admin product default (which
 	# narrows to the medical lens / a non-zero threshold); the routes always
 	# pass explicit effective filters; this branch is the "show everything"
 	# convenience. The effective time window drives the whole page so it stays

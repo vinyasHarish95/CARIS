@@ -98,11 +98,11 @@ def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
 
 
 def parse_chunk_augmentation_json(raw_json: str) -> ChunkAugmentations:
-	# Same robust parser used by SimpleChat (`backend.llm.parse_strict_json_output`):
-	# strips any stray triple-backtick fences and collapses byte-identical duplicate
-	# objects in case a small model concatenates them in `output_text` (an odd observed behavior in early test). Even though
-	# the `rag_ingestion` tier runs single-shot at `effort="none"` (where this is
-	# unlikely), sharing the parser keeps both call sites uniform.
+	# Reuse SimpleChat's robust parser (`backend.llm.parse_strict_json_output`): it
+	# strips stray triple-backtick fences and collapses byte-identical duplicate
+	# objects, which small models occasionally emit. The `rag_ingestion` tier runs
+	# single-shot at `effort="none"`, where this is unlikely, but sharing one parser
+	# keeps both call sites uniform.
 	try:
 		raw_data = parse_strict_json_output(
 			raw_json, context="augmentation response"
@@ -126,22 +126,26 @@ def validate_chunk_augmentations(raw_data: Any) -> ChunkAugmentations:
 	if not isinstance(non_substantive, bool):
 		raise AugmentationValidationError("non_substantive must be a boolean")
 
+	# The per-type maximum is a soft prompt target, not a hard cap; tolerate an
+	# over-generating model by logging rather than rejecting the document.
 	if len(questions) > MAX_AUGMENTED_TEXTS_PER_TYPE:
 		logger.warning(
 			"RAG augmentation generated more questions than expected: count=%s expected_max=%s",
 			len(questions),
 			MAX_AUGMENTED_TEXTS_PER_TYPE,
-		) # not a big problem, just warn and accept
+		)
 	if len(completions) > MAX_AUGMENTED_TEXTS_PER_TYPE:
 		logger.warning(
 			"RAG augmentation generated more completions than expected: count=%s expected_max=%s",
 			len(completions),
 			MAX_AUGMENTED_TEXTS_PER_TYPE,
-		) # not a big problem, just warn and accept
+		)
+	# Zero augmentations must be a deliberate non_substantive result, not a silent
+	# generation failure; the explicit flag lets us tell the two apart.
 	if not questions and not completions and not non_substantive:
 		raise AugmentationValidationError(
 			"Zero augmentations are allowed only for non-substantive chunks"
-		) # possibly some pathological error, hence non_substantive helps differentiate this
+		)
 
 	question_without_question_mark_count = sum(
 		1
@@ -152,7 +156,7 @@ def validate_chunk_augmentations(raw_data: Any) -> ChunkAugmentations:
 		logger.warning(
 			"RAG augmentation generated questions without trailing question marks: count=%s",
 			question_without_question_mark_count,
-		) # not a big problem, just warn and accept
+		)
 	if question_without_question_mark_count > 10:
 		raise AugmentationValidationError("suspiciously high question_without_question_mark_count")
 
@@ -165,7 +169,7 @@ def validate_chunk_augmentations(raw_data: Any) -> ChunkAugmentations:
 		logger.warning(
 			"RAG augmentation generated completions that look like questions: count=%s",
 			completion_question_count,
-		) # not a big problem, just warn and accept
+		)
 	if completion_question_count > 10:
 		raise AugmentationValidationError("suspiciously high completion_question_count")
 

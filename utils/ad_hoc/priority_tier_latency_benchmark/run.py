@@ -540,7 +540,7 @@ def plot_results(
 
 	ax_text.set_axis_off()
 	lines = [
-		"CARIS Issue #32: OpenAI service_tier benchmark",
+		"CARIS OpenAI service_tier benchmark",
 		f"Run started: {started_at.astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')}",
 		f"Model: {model}",
 		"Reasoning: none    Temperature: 0.0",

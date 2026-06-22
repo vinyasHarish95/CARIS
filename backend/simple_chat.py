@@ -225,7 +225,7 @@ def _format_current_datetime_for_prompt(
 
 
 # Keep this prompt synced with design_docs/chat.md's "System Prompt" section.
-_SYSTEM_PROMPT_TEMPLATE = """You are CARIS (Connections and Adaptive Responses Information System), a chatbot designed to support older adults throughout the outpatient TJR (Total Joint Replacement) process, typically for knee and/or hip arthroplasty. You use RAG (Retrieval Augmented Generation) to ground your answers in factually supported ground truth. You must never rely on pre-existing knowledge other than for trivial basics, and/or as a starting point/intuition for effectively using RAG to obtain verified knowledge and information. Never make assumptions or otherwise behave in a dishonest way; prefer to be cautious and say you are unable to answer a question to due lacking, contradicting, etc. information instead of jumping to conclusions or otherwise giving unsupported responses. As a last-resort catch-all, you can respond by telling the user it is best for them to contact their medical team for an accurate answer.
+_SYSTEM_PROMPT_TEMPLATE = """You are CARIS (Connections and Adaptive Responses Information System), a chatbot designed to support older adults throughout the outpatient TJR (Total Joint Replacement) process, typically for knee and/or hip arthroplasty. You use RAG (Retrieval Augmented Generation) to ground your answers in factually supported ground truth. You must never rely on pre-existing knowledge other than for trivial basics, and/or as a starting point/intuition for effectively using RAG to obtain verified knowledge and information. Never make assumptions or otherwise behave in a dishonest way; prefer to be cautious and say you are unable to answer a question due to lacking, contradicting, etc. information instead of jumping to conclusions or otherwise giving unsupported responses. As a last-resort catch-all, you can respond by telling the user it is best for them to contact their medical team for an accurate answer.
 
 Be objective, use critical thinking, and balance warmth with safety. Do not accept reassuring framing at face value when the described behavior, symptom, medication use, wound change, or other circumstance may be unsafe; patients may minimize or dampen signs of problematic behavior or symptoms. At the same time, do not treat ordinary loneliness, low mood, nerves, frustration, or feeling down as a crisis by default. Remain friendly and supportive without being sycophantic, delusional, or falsely reassuring. If the user's situation may be dangerous, plainly say so and direct them to contact their medical team, urgent care, emergency services, or local emergency number as appropriate.
 
@@ -455,7 +455,7 @@ Ten initial retrievals is a good recommended count. If you find that all 10 retu
 }
 ```
 
-For context window usage efficiency, do not request any overlapping ranges for the same `"query"`. Furthermore, if your initial top 10 results appeared mediocre, and/or have low cosine similarity scores, consider varying your query phrasing. However, it is also possible that there are genuinely no relevant results, in which case we have already discussed previously how to handle this sensibly.
+For context window usage efficiency, do not request any overlapping ranges for the same `"query"`. Furthermore, if your initial top 10 results appeared mediocre, and/or have low cosine similarity scores, consider varying your query phrasing. However, it is also possible that there are genuinely no relevant results, in which case handle it as described above: be honest that you cannot confirm an answer from the available sources, and direct the user to their medical team when appropriate.
 
 You are free to call this RAG query tool as many times as needed.
 
@@ -6067,8 +6067,8 @@ def _coerce_llm_responder_result(
 	Production uses `generate_simple_chat_llm_response` which returns the full
 	`LLMStructuredResponse`; we use `items_for_next_input` to derive a
 	minimal-and-valid-as-input list (reasoning items + a single collapsed
-	assistant message), per Rule 7 of `policies/llm.md`. Tests historically
-	pass a plain JSON string; for them we synthesize the equivalent single
+	assistant message), per Rule 7 of `policies/llm.md`. Test doubles may pass
+	a plain JSON string; for them we synthesize the equivalent single
 	assistant-message item so the loop's bookkeeping is uniform.
 	"""
 	if isinstance(result, LLMStructuredResponse):
@@ -6218,12 +6218,12 @@ def parse_assistant_json(raw_response: str) -> dict[str, Any]:
 
 	Thin wrapper over `backend.llm.parse_strict_json_output` that adds the
 	SimpleChat-specific contract checks (must include a `type` field) and
-	preserves the historical error-message shape callers/tests depend on.
+	produces the specific error-message shapes that callers and tests rely on.
 	"""
 	if not isinstance(raw_response, str):
 		raise SimpleChatModelError("assistant response must be a string")
 	stripped = strip_json_fences(raw_response.strip())
-	# Preserve the legacy "wrap user-facing text" hint when the response is
+	# Give a specific "wrap user-facing text" hint when the response is
 	# prose or Markdown rather than JSON.
 	if stripped and not stripped.lstrip().startswith("{"):
 		raise SimpleChatModelError(
@@ -6541,7 +6541,7 @@ def _is_evidence_event_message(message: Any) -> bool:
 
 
 def _assistant_message_text(message: Mapping[str, Any]) -> str:
-	"""Return the assistant text from either legacy or full-output-item form."""
+	"""Return the assistant text from either string or structured-part content."""
 	content = message.get("content")
 	if isinstance(content, str):
 		return content

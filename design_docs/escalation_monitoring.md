@@ -63,7 +63,11 @@ model emits one blended 0-100 number against the shared calibration ladder.
 
 CARIS uses one structured calibration source for the three live 0-100 monitoring
 scales. The same priority bands are rendered in the runtime prompt and the
-dashboard guide so reviewers and the model interpret the scale consistently.
+dashboard guide so reviewers and the model interpret the scale consistently. The
+anchored band ladders follow the behaviorally anchored rating scale (BARS)
+approach (see Sources): each level carries a concrete behavioral description
+rather than an arbitrary numeric cutoff, so a given score means the same thing
+across raters and across escalation types.
 
 ### Priority
 
@@ -248,3 +252,13 @@ Useful downstream patterns include:
 
 This future score would need its own calibrated ladder, persistence path, and
 LLM policy update before implementation.
+
+---
+
+## Sources
+
+- **Behaviorally anchored rating scales (BARS)** (the anchored-ladder rating
+  methodology adapted for the 0-100 monitoring scales): Smith, P. C., & Kendall,
+  L. M. (1963). "Retranslation of expectations: An approach to the construction
+  of unambiguous anchors for rating scales." Journal of Applied Psychology,
+  47(2), 149-155.

@@ -356,10 +356,9 @@ def generate_structured_llm_response(
 	except Exception as exc:
 		# Surface the API error body when present (the OpenAI SDK exposes it via
 		# `.response.text` / `.body`). Bare logs like "404 Not Found" are useless;
-		# the body usually says exactly which input field was rejected. We log a
-		# truncated body to the console (200-char limit) AND the full body to
-		# `rag_logs` so diagnosing future failures doesn't require attaching a
-		# debugger.
+		# the body usually says exactly which input field was rejected. The console
+		# log is truncated by the formatter, but the full body is persisted to
+		# `rag_logs`, so diagnosing future failures does not require a debugger.
 		full_body = _api_error_body(exc)
 		logger.error(
 			"OpenAI Responses API call failed: tier=%s model=%s service_tier=%s schema=%s error=%s body=%s",
@@ -874,8 +873,9 @@ def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]
 			safe_items.append(message_entry)
 			saw_assistant_message = True
 	if not saw_assistant_message and response.output_text:
-		# Tests' fake responses synthesize only `output_text`; preserve the
-		# legacy single-message fallback so the rest of the pipeline works.
+		# Some responses (notably test doubles) expose only `output_text` with no
+		# structured output items; keep a single-message fallback so the rest of
+		# the pipeline still works.
 		safe_items.append({"role": "assistant", "content": response.output_text})
 	_drop_trailing_reasoning_items(safe_items)
 	return safe_items

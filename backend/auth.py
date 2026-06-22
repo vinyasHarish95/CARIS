@@ -63,6 +63,11 @@ UserRole = Literal["user", "admin"]
 F = TypeVar("F", bound=Callable[..., Any])
 
 _PASSWORD_HASHER = PasswordHasher()
+# Argon2 hashing and verification are deliberately memory- and CPU-intensive.
+# Serialize them behind a process-wide lock so a burst of concurrent
+# authentication attempts cannot run many Argon2 operations at once and exhaust
+# memory/CPU across the bounded request-thread pool (a resource-exhaustion / DoS
+# vector); attempts queue instead.
 _PASSWORD_HASHER_LOCK = threading.Lock()
 # A throwaway valid Argon2 hash, used only to spend comparable verification time
 # when authentication is attempted against a username that does not exist. This

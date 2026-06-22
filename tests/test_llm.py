@@ -384,7 +384,7 @@ def test_items_for_next_input_round_trips_reasoning_with_required_shape() -> Non
 def test_items_for_next_input_skips_reasoning_without_id() -> None:
 	# A reasoning item without an id is not a valid input item; skip it
 	# rather than emit something the API will reject. Fall back to the
-	# legacy single-message form using output_text.
+	# single-message form using output_text.
 	response = LLMStructuredResponse(
 		output_text='{"type":"x"}',
 		output_items=[

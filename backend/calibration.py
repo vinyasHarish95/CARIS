@@ -22,7 +22,8 @@ Design rationale (design_docs/escalation_monitoring.md section 2):
   deliberately no weights or expressions: LLM arithmetic is unreliable; a linear
   blend cannot express severity-dominance and a non-linear one would be
   arbitrary without data; and hand-picked constants are less academically
-  defensible than a behaviorally-anchored rating scale. There is insufficient
+  defensible than a behaviorally-anchored rating scale (BARS; Smith & Kendall,
+  1963). There is insufficient
   genuine data to defend an empirical numeric mapping, so the anchored rubric is
   the design rather than a placeholder.
 - **Bands are shown to humans too.** The per-type priority anchors and the
@@ -182,8 +183,8 @@ CONFIDENCE_LADDER: tuple[CalibrationBand, ...] = (
 # --- Scale 3: source agreement -----------------------------------------------
 #
 # Coherence of the sources actually used. Applicable only when sources were
-# used; otherwise the field is null with a reason. This refines the previous
-# 5-band text into matching 10 bands with no semantic change.
+# used; otherwise the field is null with a reason. Uses the same 10-band
+# granularity as the other two scales so all three read on one consistent scale.
 SOURCE_AGREEMENT_LADDER: tuple[CalibrationBand, ...] = (
 	CalibrationBand(0, 10, "Contradictory/absent", "Sources contradict the claim, or no real support read"),
 	CalibrationBand(11, 20, "Very weak", "Barely relevant or conflicting"),

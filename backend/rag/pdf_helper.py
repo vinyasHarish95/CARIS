@@ -13,6 +13,9 @@ from pdfminer.layout import LAParams, LTTextContainer
 
 
 logger = logging.getLogger(__name__)
+# pdfminer.six does not guarantee thread safety, so serialize page extraction
+# behind a process-wide mutex, the same conservative posture as the PDFium/pypdf
+# locks in pdf_assets.py.
 _PDFMINER_LOCK = threading.Lock()
 
 

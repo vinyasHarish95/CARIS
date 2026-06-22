@@ -508,6 +508,9 @@ If a stored neighbor ID points to a chunk with a different `source_doc_id`, trea
 
 ## Sources
 
+- **Retrieval-augmented generation** (the foundational method CARIS applies):
+  Lewis et al. (2020), "Retrieval-Augmented Generation for Knowledge-Intensive
+  NLP Tasks," NeurIPS 2020, <https://arxiv.org/abs/2005.11401>
 - **OpenAI embeddings guide** (semantics, cosine similarity, batching):
   <https://platform.openai.com/docs/guides/embeddings>
 - **`text-embedding-3-large` model reference** (3072-dim output, 8192-token

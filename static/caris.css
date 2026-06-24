@@ -2266,7 +2266,12 @@ details[open] > summary::before {
 	display: flex;
 	align-items: center;
 	gap: 8px;
+	flex-wrap: wrap;
 	padding-top: 4px;
+}
+
+.escalations-threshold-form md-outlined-select {
+	min-width: 180px;
 }
 
 .escalations-threshold-form md-outlined-text-field {

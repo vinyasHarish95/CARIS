@@ -8,8 +8,10 @@ from backend.admin_dashboard import (
 	_model_label,
 	_model_usage_rows_from_raw,
 	compute_effective_filters,
+	escalation_type_filter_options,
 	resolve_admin_time_window,
 	resolve_dashboard_persona,
+	resolve_escalation_type_filter,
 )
 
 
@@ -83,19 +85,62 @@ def test_dashboard_personas_are_two_lenses_only() -> None:
 	assert set(everything.escalation_types) == set(ALL_ESCALATION_TYPES)
 
 
+def test_escalation_type_filter_options_follow_dashboard_lens() -> None:
+	medical = resolve_dashboard_persona("medical")
+	medical_options = escalation_type_filter_options(medical)
+
+	assert [option.key for option in medical_options] == [
+		"all",
+		"medical",
+		"mental",
+		"social",
+		"contact_request",
+		"other",
+	]
+	assert "security" not in {option.key for option in medical_options}
+	assert resolve_escalation_type_filter(" CONTACT_REQUEST ") == "contact_request"
+	assert resolve_escalation_type_filter("unknown") == "all"
+
+
 def test_compute_effective_filters_uses_persisted_preferences() -> None:
 	prefs = DashboardPreferences(
 		user_id="u" * 64,
 		dashboard_view="medical",
 		time_window_key="7d",
 		escalation_priority_threshold=30,
+		escalation_type_filter="medical",
 	)
-	medical_types = ("medical", "mental", "social", "contact_request", "other")
 	filters = compute_effective_filters(prefs)
 
 	assert filters.time_window.key == "7d"
 	assert filters.priority_threshold == 30
-	assert filters.escalation_types == medical_types
+	assert filters.escalation_types == ("medical",)
+
+
+def test_compute_effective_filters_all_type_uses_view_lens_types() -> None:
+	prefs = DashboardPreferences(
+		user_id="u" * 64,
+		dashboard_view="medical",
+		time_window_key="all",
+		escalation_priority_threshold=40,
+		escalation_type_filter="all",
+	)
+	medical_types = ("medical", "mental", "social", "contact_request", "other")
+
+	assert compute_effective_filters(prefs).escalation_types == medical_types
+
+
+def test_compute_effective_filters_ignores_type_outside_view_lens() -> None:
+	prefs = DashboardPreferences(
+		user_id="u" * 64,
+		dashboard_view="medical",
+		time_window_key="all",
+		escalation_priority_threshold=40,
+		escalation_type_filter="security",
+	)
+	medical_types = ("medical", "mental", "social", "contact_request", "other")
+
+	assert compute_effective_filters(prefs).escalation_types == medical_types
 
 
 def test_model_usage_rows_aggregate_equivalent_model_effort_labels() -> None:

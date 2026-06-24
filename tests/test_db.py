@@ -643,14 +643,18 @@ def test_admin_dashboard_preferences_migration_narrows_legacy_views() -> None:
 	def _verify(conn) -> None:
 		rows = conn.execute(
 			"""
-			SELECT user_id, dashboard_view, escalation_priority_threshold
+			SELECT
+				user_id,
+				dashboard_view,
+				escalation_priority_threshold,
+				escalation_type_filter
 			FROM test_migrate_admin_prefs
 			ORDER BY user_id
 			"""
 		).fetchall()
 		assert rows == [
-			(social_admin, "medical", 25),
-			(technical_admin, "superadmin", 15),
+			(social_admin, "medical", 25, "all"),
+			(technical_admin, "superadmin", 15, "all"),
 		]
 		check_def = conn.execute(
 			"""
@@ -664,19 +668,39 @@ def test_admin_dashboard_preferences_migration_narrows_legacy_views() -> None:
 		assert "medical" in check_def
 		assert "superadmin" in check_def
 		assert "social" not in check_def
-		defaults = dict(
-			conn.execute(
+		type_filter_check_def = conn.execute(
+			"""
+			SELECT pg_get_constraintdef(oid)
+			FROM pg_constraint
+			WHERE conrelid = 'test_migrate_admin_prefs'::regclass
+			AND contype = 'c'
+			AND conname = 'test_migrate_admin_prefs_escalation_type_filter_check'
+			"""
+		).fetchone()[0]
+		assert "all" in type_filter_check_def
+		assert "contact_request" in type_filter_check_def
+		columns = {
+			column_name: {"default": column_default, "nullable": is_nullable}
+			for column_name, column_default, is_nullable in conn.execute(
 				"""
-				SELECT column_name, column_default
+				SELECT column_name, column_default, is_nullable
 				FROM information_schema.columns
 				WHERE table_name = 'test_migrate_admin_prefs'
 				AND column_name = ANY(%s)
 				""",
-				(["dashboard_view", "escalation_priority_threshold"],),
+				(
+					[
+						"dashboard_view",
+						"escalation_priority_threshold",
+						"escalation_type_filter",
+					],
+				),
 			).fetchall()
-		)
-		assert defaults["dashboard_view"] == "'medical'::text"
-		assert defaults["escalation_priority_threshold"] == "40"
+		}
+		assert columns["dashboard_view"]["default"] == "'medical'::text"
+		assert columns["escalation_priority_threshold"]["default"] == "40"
+		assert columns["escalation_type_filter"]["default"] == "'all'::text"
+		assert columns["escalation_type_filter"]["nullable"] == "NO"
 
 	try:
 		run_rag_transaction(_create_legacy)
@@ -688,6 +712,112 @@ def test_admin_dashboard_preferences_migration_narrows_legacy_views() -> None:
 			lambda conn: (
 				conn.execute("DROP TABLE IF EXISTS test_migrate_admin_prefs"),
 				conn.execute("DROP TABLE IF EXISTS test_migrate_admin_pref_users"),
+			)
+		)
+
+
+def test_admin_dashboard_preferences_migration_tightens_existing_type_filter_column() -> None:
+	migrate_tables = ObservabilityTableNames(
+		users="test_migrate_partial_admin_pref_users",
+		admin_dashboard_preferences="test_migrate_partial_admin_prefs",
+	)
+	first_admin = "c" * 64
+	second_admin = "d" * 64
+
+	def _create_partial(conn) -> None:
+		conn.execute("DROP TABLE IF EXISTS test_migrate_partial_admin_prefs")
+		conn.execute("DROP TABLE IF EXISTS test_migrate_partial_admin_pref_users")
+		conn.execute(
+			"""
+			CREATE TABLE test_migrate_partial_admin_pref_users (
+				user_id char(64) PRIMARY KEY,
+				username text NOT NULL,
+				password_hash text NOT NULL,
+				role text NOT NULL
+			)
+			"""
+		)
+		conn.execute(
+			"""
+			INSERT INTO test_migrate_partial_admin_pref_users (
+				user_id, username, password_hash, role
+			)
+			VALUES (%s, 'first_admin', '$argon2id$fake', 'admin'),
+				(%s, 'second_admin', '$argon2id$fake', 'admin')
+			""",
+			(first_admin, second_admin),
+		)
+		conn.execute(
+			"""
+			CREATE TABLE test_migrate_partial_admin_prefs (
+				user_id char(64) PRIMARY KEY
+					REFERENCES test_migrate_partial_admin_pref_users(user_id)
+					ON DELETE CASCADE,
+				dashboard_view text NOT NULL DEFAULT 'medical' CHECK (
+					dashboard_view IN ('medical', 'superadmin')
+				),
+				time_window_key text NOT NULL DEFAULT 'all' CHECK (
+					length(btrim(time_window_key)) > 0
+				),
+				escalation_priority_threshold smallint NOT NULL DEFAULT 40 CHECK (
+					escalation_priority_threshold BETWEEN 0 AND 100
+				),
+				escalation_type_filter text,
+				details jsonb NOT NULL DEFAULT '{}'::jsonb,
+				created_at timestamptz NOT NULL DEFAULT now(),
+				updated_at timestamptz NOT NULL DEFAULT now(),
+				caris_version text NOT NULL,
+				CHECK (updated_at >= created_at)
+			)
+			"""
+		)
+		conn.execute(
+			"""
+			INSERT INTO test_migrate_partial_admin_prefs (
+				user_id, dashboard_view, time_window_key,
+				escalation_priority_threshold, escalation_type_filter, caris_version
+			)
+			VALUES (%s, 'medical', 'all', 40, NULL, %s),
+				(%s, 'superadmin', 'all', 40, 'bogus', %s)
+			""",
+			(first_admin, CARIS_VERSION, second_admin, CARIS_VERSION),
+		)
+
+	def _migrate(conn) -> None:
+		for statement in rag_db._migrate_admin_dashboard_preferences_sql(
+			migrate_tables
+		):
+			conn.execute(statement)
+
+	def _verify(conn) -> None:
+		rows = conn.execute(
+			"""
+			SELECT user_id, escalation_type_filter
+			FROM test_migrate_partial_admin_prefs
+			ORDER BY user_id
+			"""
+		).fetchall()
+		assert rows == [(first_admin, "all"), (second_admin, "all")]
+		column = conn.execute(
+			"""
+			SELECT column_default, is_nullable
+			FROM information_schema.columns
+			WHERE table_name = 'test_migrate_partial_admin_prefs'
+			AND column_name = 'escalation_type_filter'
+			"""
+		).fetchone()
+		assert column == ("'all'::text", "NO")
+
+	try:
+		run_rag_transaction(_create_partial)
+		run_rag_transaction(_migrate)
+		run_rag_transaction(_verify)
+		run_rag_transaction(_migrate)
+	finally:
+		run_rag_transaction(
+			lambda conn: (
+				conn.execute("DROP TABLE IF EXISTS test_migrate_partial_admin_prefs"),
+				conn.execute("DROP TABLE IF EXISTS test_migrate_partial_admin_pref_users"),
 			)
 		)
 

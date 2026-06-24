@@ -145,6 +145,57 @@ def dashboard_view_options() -> tuple[DashboardPersona, ...]:
 	return tuple(DASHBOARD_PERSONAS.values())
 
 
+ALL_ESCALATION_TYPE_FILTER = "all"
+DEFAULT_ESCALATION_TYPE_FILTER = ALL_ESCALATION_TYPE_FILTER
+
+
+@dataclass(frozen=True)
+class EscalationTypeFilterOption:
+	key: str
+	label: str
+
+
+def _escalation_type_label(escalation_type: str) -> str:
+	return escalation_type.replace("_", " ").title()
+
+
+def resolve_escalation_type_filter(raw_filter: str | None) -> str:
+	key = raw_filter.strip().lower() if isinstance(raw_filter, str) else ""
+	if key == ALL_ESCALATION_TYPE_FILTER or key in ALL_ESCALATION_TYPES:
+		return key
+	return DEFAULT_ESCALATION_TYPE_FILTER
+
+
+def _normalize_escalation_type_filter_for_view(
+	raw_filter: str | None,
+	dashboard_view: str,
+) -> str:
+	escalation_type_filter = resolve_escalation_type_filter(raw_filter)
+	if escalation_type_filter == ALL_ESCALATION_TYPE_FILTER:
+		return escalation_type_filter
+	persona = resolve_dashboard_persona(dashboard_view)
+	if escalation_type_filter not in persona.escalation_types:
+		return DEFAULT_ESCALATION_TYPE_FILTER
+	return escalation_type_filter
+
+
+def escalation_type_filter_options(
+	persona: DashboardPersona | None = None,
+) -> tuple[EscalationTypeFilterOption, ...]:
+	visible_types = (
+		persona.escalation_types
+		if persona is not None
+		else ALL_ESCALATION_TYPES
+	)
+	return (
+		EscalationTypeFilterOption(ALL_ESCALATION_TYPE_FILTER, "All types"),
+		*(
+			EscalationTypeFilterOption(key, _escalation_type_label(key))
+			for key in visible_types
+		),
+	)
+
+
 @dataclass(frozen=True)
 class DashboardPreferences:
 	"""Persisted per-admin dashboard preferences (one row per admin user)."""
@@ -153,6 +204,7 @@ class DashboardPreferences:
 	dashboard_view: str
 	time_window_key: str
 	escalation_priority_threshold: int
+	escalation_type_filter: str
 
 
 @dataclass(frozen=True)
@@ -173,8 +225,17 @@ def compute_effective_filters(
 	prefs: DashboardPreferences,
 ) -> EffectiveEscalationFilters:
 	persona = resolve_dashboard_persona(prefs.dashboard_view)
+	escalation_type_filter = _normalize_escalation_type_filter_for_view(
+		prefs.escalation_type_filter,
+		persona.key,
+	)
+	escalation_types = (
+		persona.escalation_types
+		if escalation_type_filter == ALL_ESCALATION_TYPE_FILTER
+		else (escalation_type_filter,)
+	)
 	return EffectiveEscalationFilters(
-		escalation_types=persona.escalation_types,
+		escalation_types=escalation_types,
 		priority_threshold=prefs.escalation_priority_threshold,
 		time_window=resolve_admin_time_window(prefs.time_window_key),
 	)
@@ -186,6 +247,7 @@ def _default_preferences(user_id: str | None) -> DashboardPreferences:
 		dashboard_view=DEFAULT_DASHBOARD_VIEW,
 		time_window_key=DEFAULT_ADMIN_TIME_WINDOW_KEY,
 		escalation_priority_threshold=DEFAULT_ESCALATION_PRIORITY_THRESHOLD,
+		escalation_type_filter=DEFAULT_ESCALATION_TYPE_FILTER,
 	)
 
 
@@ -196,8 +258,9 @@ def load_admin_preferences(
 	"""Read an admin's persisted dashboard preferences, or sane defaults.
 
 	A fresh admin with no row gets the medical lens and the default priority
-	threshold (see the module defaults), so they land on a focused, non-noisy
-	escalation queue until they deliberately change and save preferences.
+	threshold with all in-lens escalation types visible, so they land on a
+	focused, non-noisy escalation queue until they deliberately change and save
+	preferences.
 	"""
 
 	tables.validate()
@@ -205,7 +268,11 @@ def load_admin_preferences(
 		row = conn.execute(
 			sql.SQL(
 				"""
-				SELECT dashboard_view, time_window_key, escalation_priority_threshold
+				SELECT
+					dashboard_view,
+					time_window_key,
+					escalation_priority_threshold,
+					escalation_type_filter
 				FROM {}
 				WHERE user_id = %s
 				"""
@@ -217,11 +284,16 @@ def load_admin_preferences(
 		# Defensively normalize persisted values through the resolvers so a row
 		# written by older code (or an out-of-range threshold) still yields a
 		# coherent preference rather than a broken view.
+		view = resolve_dashboard_persona(row[0]).key
 		return DashboardPreferences(
 			user_id=user_id,
-			dashboard_view=resolve_dashboard_persona(row[0]).key,
+			dashboard_view=view,
 			time_window_key=resolve_admin_time_window(row[1]).key,
 			escalation_priority_threshold=_clamp_threshold(row[2]),
+			escalation_type_filter=_normalize_escalation_type_filter_for_view(
+				row[3],
+				view,
+			),
 		)
 
 	return run_rag_transaction(_load)
@@ -240,19 +312,24 @@ def save_admin_preferences(
 	dashboard_view: str,
 	time_window_key: str,
 	escalation_priority_threshold: int,
+	escalation_type_filter: str = DEFAULT_ESCALATION_TYPE_FILTER,
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 ) -> DashboardPreferences:
 	"""Upsert an admin's dashboard preferences after validating every field.
 
 	Inputs are normalized through the same resolvers used at read time, so an
-	invalid view/window silently falls back to a safe value rather than writing
-	a row that violates the DB CHECKs.
+	invalid view, window, threshold, or type filter falls back to a safe value
+	rather than writing a row that violates the DB CHECKs.
 	"""
 
 	tables.validate()
 	view = resolve_dashboard_persona(dashboard_view).key
 	window_key = resolve_admin_time_window(time_window_key).key
 	threshold = _clamp_threshold(escalation_priority_threshold)
+	type_filter = _normalize_escalation_type_filter_for_view(
+		escalation_type_filter,
+		view,
+	)
 	def _save(conn) -> None:
 		conn.execute(
 			sql.SQL(
@@ -262,18 +339,20 @@ def save_admin_preferences(
 					dashboard_view,
 					time_window_key,
 					escalation_priority_threshold,
+					escalation_type_filter,
 					caris_version
 				)
-				VALUES (%s, %s, %s, %s, %s)
+				VALUES (%s, %s, %s, %s, %s, %s)
 				ON CONFLICT (user_id) DO UPDATE SET
 					dashboard_view = EXCLUDED.dashboard_view,
 					time_window_key = EXCLUDED.time_window_key,
 					escalation_priority_threshold = EXCLUDED.escalation_priority_threshold,
+					escalation_type_filter = EXCLUDED.escalation_type_filter,
 					caris_version = EXCLUDED.caris_version,
 					updated_at = now()
 				"""
 			).format(sql.Identifier(tables.admin_dashboard_preferences)),
-			(user_id, view, window_key, threshold, CARIS_VERSION),
+			(user_id, view, window_key, threshold, type_filter, CARIS_VERSION),
 		)
 
 	run_rag_transaction(_save)
@@ -282,6 +361,7 @@ def save_admin_preferences(
 		dashboard_view=view,
 		time_window_key=window_key,
 		escalation_priority_threshold=threshold,
+		escalation_type_filter=type_filter,
 	)
 
 
@@ -806,11 +886,12 @@ def update_escalation_group_review(
 
 	Marks every visible row in the representative's chat whose current status is
 	the opposite of the target and that satisfies all active effective filters
-	(priority >= threshold, in-persona type, within the saved time window).
+	(priority >= threshold, in the effective type set, within the saved time
+	window).
 	`review_status` is global per row, but per-admin thresholds mean an admin can
-	only mark-read what they can actually see. Sub-threshold or out-of-persona
-	rows stay untouched for a wider lens. Returns the number of rows changed, and
-	is a safe no-op on a repeated request.
+	only mark-read what they can actually see. Sub-threshold, out-of-type, or
+	out-of-persona rows stay untouched for a wider lens. Returns the number of
+	rows changed, and is a safe no-op on a repeated request.
 	"""
 
 	tables.validate()

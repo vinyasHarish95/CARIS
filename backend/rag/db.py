@@ -1120,6 +1120,7 @@ def _observability_required_columns(
 			"dashboard_view",
 			"time_window_key",
 			"escalation_priority_threshold",
+			"escalation_type_filter",
 			"details",
 			"created_at",
 			"updated_at",
@@ -2395,8 +2396,14 @@ def _create_admin_dashboard_preferences_table_sql(
 	# - escalation_priority_threshold shares the 0-100 domain of the escalation
 	#   priority score. The default (40) hides routine low-priority noise so a
 	#   fresh clinical reviewer is not flooded; admins can lower it to 0.
+	# - escalation_type_filter is a typed queue filter over the canonical
+	#   escalation categories, plus 'all' for no type-specific narrowing. The
+	#   selected dashboard_view still governs the maximum visible type set.
 	# - details jsonb is forward-compat spillover for future non-first-class
 	#   knobs without a migration.
+	type_filter_check_name = (
+		f"{tables.admin_dashboard_preferences}_escalation_type_filter_check"
+	)
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
@@ -2410,16 +2417,24 @@ def _create_admin_dashboard_preferences_table_sql(
 			escalation_priority_threshold smallint NOT NULL DEFAULT 40 CHECK (
 				escalation_priority_threshold BETWEEN 0 AND 100
 			),
+			escalation_type_filter text NOT NULL DEFAULT 'all',
 			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
 			created_at timestamptz NOT NULL DEFAULT now(),
 			updated_at timestamptz NOT NULL DEFAULT now(),
 			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CONSTRAINT {} CHECK (
+				escalation_type_filter IN (
+					'all', 'mental', 'medical', 'social', 'security',
+					'contact_request', 'other'
+				)
+			),
 			CHECK (updated_at >= created_at)
 		)
 		"""
 	).format(
 		sql.Identifier(tables.admin_dashboard_preferences),
 		sql.Identifier(tables.users),
+		sql.Identifier(type_filter_check_name),
 	)
 
 
@@ -2431,6 +2446,9 @@ def _migrate_admin_dashboard_preferences_sql(
 	# clinical lens); older technical rows map to superadmin (broad visibility).
 	# Guarded/idempotent: re-runs and fresh databases are no-ops.
 	view_check_name = f"{tables.admin_dashboard_preferences}_dashboard_view_check"
+	type_filter_check_name = (
+		f"{tables.admin_dashboard_preferences}_escalation_type_filter_check"
+	)
 	return (
 		# Drop any existing dashboard_view CHECK so legacy rows can be remapped
 		# before the current narrowed check is re-added. contype='c' avoids
@@ -2483,6 +2501,68 @@ def _migrate_admin_dashboard_preferences_sql(
 		).format(sql.Identifier(tables.admin_dashboard_preferences)),
 		sql.SQL(
 			"ALTER TABLE {} ALTER COLUMN escalation_priority_threshold SET DEFAULT 40"
+		).format(sql.Identifier(tables.admin_dashboard_preferences)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD COLUMN IF NOT EXISTS escalation_type_filter text NOT NULL
+				DEFAULT 'all'
+			"""
+		).format(sql.Identifier(tables.admin_dashboard_preferences)),
+		sql.SQL(
+			"""
+			DO $$
+			DECLARE constraint_record record;
+			BEGIN
+				FOR constraint_record IN
+					SELECT conname
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND contype = 'c'
+					AND pg_get_constraintdef(oid) LIKE '%escalation_type_filter%'
+				LOOP
+					EXECUTE format(
+						'ALTER TABLE %I DROP CONSTRAINT %I',
+						{},
+						constraint_record.conname
+					);
+				END LOOP;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.admin_dashboard_preferences),
+			sql.Literal(tables.admin_dashboard_preferences),
+		),
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET escalation_type_filter = 'all'
+			WHERE escalation_type_filter IS NULL
+				OR escalation_type_filter NOT IN (
+					'all', 'mental', 'medical', 'social', 'security',
+					'contact_request', 'other'
+				)
+			"""
+		).format(sql.Identifier(tables.admin_dashboard_preferences)),
+		sql.SQL(
+			"ALTER TABLE {} ALTER COLUMN escalation_type_filter SET NOT NULL"
+		).format(sql.Identifier(tables.admin_dashboard_preferences)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD CONSTRAINT {} CHECK (
+				escalation_type_filter IN (
+					'all', 'mental', 'medical', 'social', 'security',
+					'contact_request', 'other'
+				)
+			)
+			"""
+		).format(
+			sql.Identifier(tables.admin_dashboard_preferences),
+			sql.Identifier(type_filter_check_name),
+		),
+		sql.SQL(
+			"ALTER TABLE {} ALTER COLUMN escalation_type_filter SET DEFAULT 'all'"
 		).format(sql.Identifier(tables.admin_dashboard_preferences)),
 	)
 

@@ -21,8 +21,8 @@ The monitoring surface includes:
    `contact_request`, and `other` review categories.
 2. Calibrated 0-100 self-scored monitoring fields: escalation **priority**,
    response **confidence**, and **source agreement**.
-3. Persisted per-admin dashboard preferences: view lens, time window, and
-   escalation priority threshold.
+3. Persisted per-admin dashboard preferences: view lens, time window,
+   escalation priority threshold, and escalation type filter.
 4. A chat-level escalation queue with grouped acknowledgement and full-chat
    drill-in.
 5. Replay redaction of hidden monitoring fields so prior self-assessments do
@@ -125,10 +125,14 @@ Each admin's dashboard preferences persist server-side:
 - `dashboard_view`
 - `time_window_key`
 - `escalation_priority_threshold`
+- `escalation_type_filter`
 
 The rendered page, queue polling endpoint, and grouped acknowledgement endpoint
 all recompute the same effective filters from these saved preferences. Dashboard
 filters do not live in query strings or browser-local storage.
+The type filter defaults to `all`; selecting one escalation type narrows the
+queue and related escalation counts within the selected view lens, never beyond
+it.
 
 ---
 
@@ -154,14 +158,14 @@ For each visible chat card:
   escalation, tie-broken by most recent turn.
 
 A card appears in the open queue when the chat has at least one `new` escalation
-row that passes the active view, priority threshold, and time window. A reviewed
-card appears only when no visible `new` rows remain for that chat but visible
-`read` rows exist.
+row that passes the active view, type filter, priority threshold, and time
+window. A reviewed card appears only when no visible `new` rows remain for that
+chat but visible `read` rows exist.
 
 Grouped acknowledgement marks read only the visible `new` rows for that chat
-under the acking admin's active filters. Sub-threshold or out-of-view rows stay
-new for an admin with a wider lens. The same rule applies in reverse when a
-reviewed chat is marked unread.
+under the acking admin's active filters. Sub-threshold, out-of-type, or
+out-of-view rows stay new for an admin with a wider lens. The same rule applies
+in reverse when a reviewed chat is marked unread.
 
 ---
 

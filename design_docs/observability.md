@@ -437,8 +437,8 @@ metadata that does not justify a dedicated column yet, including
 ## admin_dashboard_preferences
 
 One row per admin user, storing that admin's dashboard view lens, time window,
-and escalation priority threshold so the configuration persists across
-refresh/browser/device. The `dashboard_view` is a **view lens, not an
+escalation priority threshold, and escalation type filter so the configuration
+persists across refresh/browser/device. The `dashboard_view` is a **view lens, not an
 authorization boundary** (all personas remain `role='admin'`); see
 `policies/admin_dashboard.md`. Known knobs are strongly typed; `time_window_key`
 is validated-non-empty text whose vocabulary lives in Python
@@ -455,6 +455,12 @@ CREATE TABLE admin_dashboard_preferences (
 	escalation_priority_threshold smallint NOT NULL DEFAULT 40 CHECK (
 		escalation_priority_threshold BETWEEN 0 AND 100
 	),
+	escalation_type_filter text NOT NULL DEFAULT 'all' CHECK (
+		escalation_type_filter IN (
+			'all', 'mental', 'medical', 'social', 'security',
+			'contact_request', 'other'
+		)
+	),
 	details jsonb NOT NULL DEFAULT '{}'::jsonb,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	updated_at timestamptz NOT NULL DEFAULT now(),
@@ -467,10 +473,13 @@ The escalation queue is aggregated per chat for review. The dashboard groups
 visible escalation rows by `chat_id_hash`, shows the highest priority among
 visible non-read rows in that chat, and includes one detail row per escalation
 type using that type's highest-priority visible escalation.
-Grouped acknowledgement marks only the rows the acking
-admin can currently see (priority >= threshold, in-persona type, within the active
-time window); per-row storage in `chat_turn_escalations` stays the durable
-review record.
+`escalation_type_filter = 'all'` applies no type-specific narrowing beyond the
+selected view lens; otherwise the selected type is intersected with the view
+lens's allowed escalation types.
+Grouped acknowledgement marks only the rows the acking admin can currently see
+(priority >= threshold, in the effective type set, within the active time
+window); per-row storage in `chat_turn_escalations` stays the durable review
+record.
 See `design_docs/escalation_monitoring.md` and `policies/admin_dashboard.md`.
 
 ## supporting indexes

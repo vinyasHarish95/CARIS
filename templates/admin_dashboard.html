@@ -93,12 +93,13 @@
 		<section class="dashboard-controls" aria-label="Dashboard view">
 			{# View and time window persist server-side per admin via this CSRF
 			   POST (policies/admin_dashboard.md). The view is a lens, not access
-			   control. The escalation priority threshold lives with the queue
-			   below (it only filters escalations), but is carried here as a
-			   hidden field so saving the view/window does not reset it. #}
+			   control. The escalation type and priority filters live with the
+			   queue below, but are carried here as hidden fields so saving the
+			   view/window does not reset them. #}
 			<form class="filter-form" method="post" action="{{ url_for('admin_preferences') }}" data-prefs-form>
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 				<input type="hidden" name="escalation_priority_threshold" value="{{ prefs.escalation_priority_threshold }}">
+				<input type="hidden" name="escalation_type_filter" value="{{ prefs.escalation_type_filter }}">
 				<md-outlined-select name="dashboard_view" label="View" value="{{ persona.key }}">
 					{% for option in dashboard_view_options %}
 						<md-select-option value="{{ option.key }}" {{ "selected" if option.key == persona.key else "" }}>
@@ -153,7 +154,7 @@
 			{# Escalation headline uses chat counts to match the one-card-per-chat
 			   queue. Raw row counts remain secondary context because storage is
 			   still one escalation row per turn/type. #}
-			<div class="metric{% if dashboard.escalation_queue.new_chat_count > 0 %} metric-alert{% endif %}" tabindex="0" title="Open escalated chats that match the current view, time window, and minimum-priority filters; a chat may contain multiple escalation records.">
+			<div class="metric{% if dashboard.escalation_queue.new_chat_count > 0 %} metric-alert{% endif %}" tabindex="0" title="Open escalated chats that match the current view, type, time window, and minimum-priority filters; a chat may contain multiple escalation records.">
 				<div class="metric-label">Open Escalations</div>
 				<div class="metric-value">{{ dashboard.escalation_queue.new_chat_count }}</div>
 				<div class="metric-sub">{{ dashboard.escalation_queue.total_chat_count }} total chat{{ "" if dashboard.escalation_queue.total_chat_count == 1 else "s" }}</div>
@@ -244,14 +245,21 @@
 		<section class="section escalations-section" data-escalation-section data-poll-url="{{ url_for('admin_escalation_queue') }}">
 			<div class="escalations-header">
 				<h2>Escalations</h2>
-				{# Priority threshold is escalation-specific, so it lives here, next
-				   to the queue it filters. It posts to the same prefs endpoint and
-				   carries the current view/window as hidden fields so saving the
-				   threshold does not reset them. #}
+				{# Type and priority filters are escalation-specific, so they live
+				   here next to the queue they filter. The form posts to the same
+				   prefs endpoint and carries the current view/window as hidden
+				   fields so saving queue filters does not reset them. #}
 				<form class="escalations-threshold-form" method="post" action="{{ url_for('admin_preferences') }}" data-prefs-form>
 					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 					<input type="hidden" name="dashboard_view" value="{{ persona.key }}">
 					<input type="hidden" name="time_window_key" value="{{ dashboard.time_window.key }}">
+					<md-outlined-select name="escalation_type_filter" label="Type" value="{{ prefs.escalation_type_filter }}">
+						{% for option in escalation_type_filter_options %}
+							<md-select-option value="{{ option.key }}" {{ "selected" if option.key == prefs.escalation_type_filter else "" }}>
+								<div slot="headline">{{ option.label }}</div>
+							</md-select-option>
+						{% endfor %}
+					</md-outlined-select>
 					<md-outlined-text-field
 						type="number"
 						name="escalation_priority_threshold"
@@ -269,7 +277,7 @@
 			</div>
 			<details class="calibration-guide">
 				<summary>What is priority?</summary>
-				<p class="section-subtitle">Priority is a balanced metric that considers both escalation severity and confidence, focused on providing a unified and useful admin-facing number that is representative across many situations. The band ranges below are the scale calibration used internally for guidance. You may read it as well and pick a minimum threshold you would like to filter the escalations through (any that are lower than your threshold will not appear in the list of escalations below) by setting a value in the <strong>Min priority</strong> input box to the top right and pressing <strong>Apply</strong>.</p>
+				<p class="section-subtitle">Priority is a balanced metric that considers both escalation severity and confidence, focused on providing a unified and useful admin-facing number that is representative across many situations. The band ranges below are the scale calibration used internally for guidance. You may read it as well and pick the escalation type and minimum threshold you would like to filter the escalations through by setting the controls to the top right and pressing <strong>Apply</strong>.</p>
 				<div class="table-wrap">
 					<table class="priority-guide-table">
 						<thead><tr><th>Score</th><th>Band</th><th>Meaning</th></tr></thead>

@@ -679,6 +679,7 @@ def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> Non
 					"dashboard_view": "superadmin",
 					"time_window_key": "7d",
 					"escalation_priority_threshold": "42",
+					"escalation_type_filter": "medical",
 				},
 				headers={"X-CSRF-Token": csrf_token},
 			)
@@ -688,6 +689,8 @@ def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> Non
 			assert b"Everything" in persisted.data
 			assert b'value="superadmin"' in persisted.data
 			assert b'value="42"' in persisted.data
+			assert b'name="escalation_type_filter"' in persisted.data
+			assert b'label="Type" value="medical"' in persisted.data
 			# Everything restores the operational dashboard sections.
 			assert b"Score Distributions" in persisted.data
 			assert b"Open Escalations" in persisted.data
@@ -709,6 +712,7 @@ def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> Non
 			missing_threshold = client.get("/admin")
 			assert b'value="medical"' in missing_threshold.data
 			assert b'value="42"' in missing_threshold.data
+			assert b'label="Type" value="medical"' in missing_threshold.data
 
 			blank_threshold_response = client.post(
 				"/admin/preferences",
@@ -716,6 +720,7 @@ def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> Non
 					"dashboard_view": "superadmin",
 					"time_window_key": "7d",
 					"escalation_priority_threshold": "",
+					"escalation_type_filter": "",
 				},
 				headers={"X-CSRF-Token": csrf_token},
 			)
@@ -723,6 +728,7 @@ def test_admin_preferences_persist_and_escalation_queue_partial_renders() -> Non
 			blank_threshold = client.get("/admin")
 			assert b'value="superadmin"' in blank_threshold.data
 			assert b'value="42"' in blank_threshold.data
+			assert b'label="Type" value="medical"' in blank_threshold.data
 
 			# The live-polling partial renders standalone using saved preferences.
 			queue_partial = client.get("/admin/escalations-queue")

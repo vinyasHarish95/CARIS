@@ -32,6 +32,7 @@ from backend.admin_dashboard import (
 	admin_time_window_options,
 	compute_effective_filters,
 	dashboard_view_options,
+	escalation_type_filter_options,
 	load_admin_dashboard,
 	load_admin_preferences,
 	load_admin_turn_detail,
@@ -724,9 +725,9 @@ def register_auth_routes(
 	@app.get("/admin")
 	@admin_required
 	def admin_dashboard():
-		# Persona, threshold, and time window all come from persisted prefs. The
-		# page, its polling refresh, and grouped ack recompute these same filters
-		# server-side so they cannot show or act on different rows.
+		# Persona, type filter, threshold, and time window all come from persisted
+		# prefs. The page, its polling refresh, and grouped ack recompute these
+		# same filters server-side so they cannot show or act on different rows.
 		prefs = load_admin_preferences(current_user_id(), tables)
 		filters = compute_effective_filters(prefs)
 		persona = resolve_dashboard_persona(prefs.dashboard_view)
@@ -735,6 +736,7 @@ def register_auth_routes(
 			dashboard=load_admin_dashboard(tables, escalation_filters=filters),
 			time_window_options=admin_time_window_options(),
 			dashboard_view_options=dashboard_view_options(),
+			escalation_type_filter_options=escalation_type_filter_options(persona),
 			persona=persona,
 			visible_sections=persona.sections,
 			prefs=prefs,
@@ -766,10 +768,12 @@ def register_auth_routes(
 			dashboard_view = source.get("dashboard_view", "")
 			time_window_key = source.get("time_window_key", "")
 			threshold_raw = source.get("escalation_priority_threshold")
+			type_filter_raw = source.get("escalation_type_filter")
 		else:
 			dashboard_view = request.form.get("dashboard_view", "")
 			time_window_key = request.form.get("time_window_key", "")
 			threshold_raw = request.form.get("escalation_priority_threshold")
+			type_filter_raw = request.form.get("escalation_type_filter")
 		threshold = current_prefs.escalation_priority_threshold
 		if threshold_raw is not None and not isinstance(threshold_raw, bool):
 			if isinstance(threshold_raw, str):
@@ -779,11 +783,18 @@ def register_auth_routes(
 					threshold = int(threshold_raw)
 				except (TypeError, ValueError):
 					pass
+		escalation_type_filter = current_prefs.escalation_type_filter
+		if type_filter_raw is not None and not isinstance(type_filter_raw, bool):
+			if isinstance(type_filter_raw, str):
+				type_filter_raw = type_filter_raw.strip()
+			if type_filter_raw != "":
+				escalation_type_filter = str(type_filter_raw)
 		save_admin_preferences(
 			admin_user_id,
 			dashboard_view,
 			time_window_key,
 			threshold,
+			escalation_type_filter,
 			tables,
 		)
 		if request.is_json:

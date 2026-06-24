@@ -447,6 +447,36 @@ def test_configure_logging_suppresses_only_low_waitress_queue_depth_warnings() -
 	]
 
 
+def test_run_rag_setup_backfills_onboarding_after_schema(monkeypatch) -> None:
+	events = []
+	ingestion_result = RagIngestionResult(
+		configured_count=1,
+		reused_count=1,
+		prepared_count=0,
+		reused_filenames=("existing.pdf",),
+		prepared_filenames=(),
+	)
+
+	monkeypatch.setattr(
+		entrypoint,
+		"ingest_rag_documents",
+		lambda: events.append("ingest") or ingestion_result,
+	)
+	monkeypatch.setattr(
+		entrypoint,
+		"initialize_observability_schema",
+		lambda: events.append("schema"),
+	)
+	monkeypatch.setattr(
+		entrypoint,
+		"backfill_fixed_hospital_onboarding_memory",
+		lambda: events.append("backfill") or 2,
+	)
+
+	assert entrypoint.run_rag_setup() is ingestion_result
+	assert events == ["ingest", "schema", "backfill"]
+
+
 def test_main_runs_rag_sanity_check_before_waitress(monkeypatch) -> None:
 	events = []
 	ingestion_result = RagIngestionResult(

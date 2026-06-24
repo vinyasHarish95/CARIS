@@ -1,3 +1,4 @@
+import json
 import re
 
 import pytest
@@ -12,6 +13,7 @@ from backend.memory import (
 	PostgresGlobalMemoryStore,
 )
 from backend.onboarding import (
+	FIELD_HOSPITAL,
 	FIELD_LIVING,
 	FIELD_NAME,
 	FIELD_ROLE,
@@ -21,6 +23,7 @@ from backend.onboarding import (
 	NUDGE_BLUE,
 	OnboardingInputError,
 	OnboardingProgress,
+	backfill_fixed_hospital_onboarding_memory,
 	dismiss_onboarding_optional,
 	get_onboarding_progress,
 	onboarding_memory_contents,
@@ -34,6 +37,7 @@ from backend.rag import (
 	drop_observability_schema,
 	drop_rag_schema,
 	initialize_observability_schema,
+	run_rag_transaction,
 )
 
 
@@ -93,8 +97,6 @@ def _count_onboarding_rows(user_id: str) -> int:
 			),
 			(user_id,),
 		).fetchone()
-
-	from backend.rag import run_rag_transaction
 
 	return run_rag_transaction(_count)[0]
 
@@ -184,6 +186,7 @@ def test_memory_contents_caregiver_phrasing() -> None:
 	assert "left knee" in contents[FIELD_SURGERY]
 	assert "July 3, 2026" in contents[FIELD_SURGERY_DATE]
 	assert "family" in contents[FIELD_LIVING] or "someone" in contents[FIELD_LIVING]
+	assert "Women's College Hospital" in contents[FIELD_HOSPITAL]
 
 
 def test_memory_contents_patient_bilateral_skips_unanswered() -> None:
@@ -201,6 +204,14 @@ def test_memory_contents_patient_bilateral_skips_unanswered() -> None:
 	assert "both hips" in contents[FIELD_SURGERY]
 	assert FIELD_SURGERY_DATE not in contents  # date not provided
 	assert FIELD_LIVING not in contents
+	assert "Women's College Hospital" in contents[FIELD_HOSPITAL]
+
+
+def test_memory_contents_always_seeds_fixed_hospital() -> None:
+	contents = onboarding_memory_contents(parse_onboarding_answers({}))
+	assert contents == {
+		FIELD_HOSPITAL: "The patient's surgery is at Women's College Hospital."
+	}
 
 
 def test_nudge_state_matrix() -> None:
@@ -288,6 +299,7 @@ def test_save_get_and_nudge_progression_live_tables() -> None:
 		contents = [item.content for item in store.load(user.user_id)]
 		assert any("Pat Lee" in c for c in contents)
 		assert any("patient" in c.lower() for c in contents)
+		assert any("Women's College Hospital" in c for c in contents)
 		assert all(not item.deletable for item in store.load(user.user_id))
 
 		# Filling in the optional facts completes onboarding -> no nudge.
@@ -307,6 +319,128 @@ def test_save_get_and_nudge_progression_live_tables() -> None:
 		final = get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES)
 		assert final.all_complete
 		assert final.nudge_state is None
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_backfill_fixed_hospital_memory_for_legacy_rows_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+		store.apply_updates(
+			user.user_id,
+			(
+				GlobalMemoryUpdate(
+					memory_id="11111111",
+					operation="new",
+					content="The user is the patient.",
+					deletable=False,
+				),
+			),
+		)
+		legacy_progress = {
+			"fields": {
+				FIELD_ROLE: {
+					"answered": True,
+					"memory_id": "11111111",
+					"value": "patient",
+				}
+			}
+		}
+
+		def _insert_legacy_row(conn) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						user_id, progress, optional_dismissed, created_at, updated_at, caris_version
+					)
+					VALUES (%s, %s::jsonb, false, now(), now(), 'legacy-test')
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.user_onboarding)),
+				(user.user_id, json.dumps(legacy_progress)),
+			)
+
+		run_rag_transaction(_insert_legacy_row)
+
+		backfilled_count = backfill_fixed_hospital_onboarding_memory(
+			TEST_OBSERVABILITY_TABLES
+		)
+		second_backfilled_count = backfill_fixed_hospital_onboarding_memory(
+			TEST_OBSERVABILITY_TABLES
+		)
+
+		assert backfilled_count == 1
+		assert second_backfilled_count == 0
+
+		items = store.load(user.user_id)
+		hospital_items = [
+			item for item in items if "Women's College Hospital" in item.content
+		]
+		assert len(hospital_items) == 1
+		assert not hospital_items[0].deletable
+		progress = get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert FIELD_HOSPITAL in progress.answered_fields
+		# The fixed hospital item must not satisfy missing role/name core fields.
+		assert progress.nudge_state == NUDGE_AMBER
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_backfill_reuses_existing_fixed_hospital_memory_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+		store.apply_updates(
+			user.user_id,
+			(
+				GlobalMemoryUpdate(
+					memory_id="22222222",
+					operation="new",
+					content="The patient's surgery is at Women's College Hospital.",
+				),
+			),
+		)
+
+		def _insert_legacy_row(conn) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						user_id, progress, optional_dismissed, created_at, updated_at, caris_version
+					)
+					VALUES (%s, '{{}}'::jsonb, false, now(), now(), 'legacy-test')
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.user_onboarding)),
+				(user.user_id,),
+			)
+
+		run_rag_transaction(_insert_legacy_row)
+
+		backfilled_count = backfill_fixed_hospital_onboarding_memory(
+			TEST_OBSERVABILITY_TABLES
+		)
+		assert backfilled_count == 1
+
+		items = store.load(user.user_id)
+		hospital_items = [
+			item for item in items if "Women's College Hospital" in item.content
+		]
+		assert [(item.memory_id, item.deletable) for item in hospital_items] == [
+			("22222222", False)
+		]
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

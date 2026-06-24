@@ -2,20 +2,20 @@
 
 The onboarding survey collects a small set of high-value facts the first time a
 patient uses CARIS -- who the user is (patient or caregiver, and name), the
-surgery (hip/knee, one/both, which side), the home/living situation, and the
-surgery date. These answers are seeded directly into per-user GlobalMemory (see
-`design_docs/memory.md`) so they shape every future chat turn. Corrections can
-flow through normal chat memory maintenance or a clean form re-submit; there is
-no structured profile editor.
+surgery (hip/knee, one/both, which side), the home/living situation, the surgery
+date, and the fixed hospital shown read-only in the form. These facts are seeded
+directly into per-user GlobalMemory (see `design_docs/memory.md`) so they shape
+every future chat turn. Corrections can flow through normal chat memory
+maintenance or a clean form re-submit; there is no structured profile editor.
 
 Nothing here is mandatory. Every field is skippable, and the survey is surfaced
 through a persistent `/home` nudge rather than a hard gate. A small
-`user_onboarding` record tracks only *which* questions have been answered (and the
-`memory_id` of the GlobalMemory item seeded for each), the chosen role, and
-whether the optional follow-up was dismissed -- never the answers themselves. That
-metadata lets the nudge pick its state (amber while core facts are missing, blue
-while optional facts remain, gone once complete or dismissed) without reading
-free-text memory on every page load.
+`user_onboarding` record tracks only *which* questions have been answered (and
+the `memory_id` of the GlobalMemory item seeded for each answer and the fixed
+hospital), the chosen role, and whether the optional follow-up was dismissed --
+never the answers themselves. That metadata lets the nudge pick its state (amber
+while core facts are missing, blue while optional facts remain, gone once
+complete or dismissed) without reading free-text memory on every page load.
 """
 
 from __future__ import annotations
@@ -76,6 +76,7 @@ FIELD_NAME = "name"
 FIELD_LIVING = "living"
 FIELD_SURGERY = "surgery"
 FIELD_SURGERY_DATE = "surgery_date"
+FIELD_HOSPITAL = "hospital"
 _CORE_FIELDS = (FIELD_ROLE, FIELD_NAME)
 _OPTIONAL_FIELDS = (FIELD_LIVING, FIELD_SURGERY, FIELD_SURGERY_DATE)
 _ALL_FIELDS = _CORE_FIELDS + _OPTIONAL_FIELDS
@@ -110,6 +111,9 @@ _LIVING_MEMORY_TEXT = {
 	LIVING_OCCASIONAL: "The patient lives alone but occasionally has someone visit.",
 	LIVING_FAMILY: "The patient lives with family, or someone is usually at home.",
 }
+_FIXED_HOSPITAL_MEMORY_TEXT = (
+	"The patient's surgery is at Women's College Hospital."
+)
 
 
 @dataclass(frozen=True)
@@ -212,8 +216,8 @@ def parse_onboarding_answers(raw: Mapping[str, Any] | Any) -> OnboardingAnswers:
 
 
 def onboarding_memory_contents(answers: OnboardingAnswers) -> dict[str, str]:
-	"""Map answers to the GlobalMemory text seeded per field (skips blank fields)."""
-	contents: dict[str, str] = {}
+	"""Map onboarding facts to GlobalMemory text, including the fixed hospital."""
+	contents: dict[str, str] = {FIELD_HOSPITAL: _FIXED_HOSPITAL_MEMORY_TEXT}
 	role_text = _role_memory_text(answers.role)
 	if role_text is not None:
 		contents[FIELD_ROLE] = role_text
@@ -285,9 +289,12 @@ def save_onboarding_answers(
 		prior_fields = _fields_from_progress_json(
 			prior_row[0] if prior_row is not None else None
 		)
-		existing_ids = {
-			memory_row[0] for memory_row in store.load_in_transaction(conn, user_id)
-		}
+		existing_memory_rows = store.load_in_transaction(conn, user_id)
+		existing_ids = {memory_row[0] for memory_row in existing_memory_rows}
+		existing_hospital_memory_id = _find_memory_id_with_content(
+			existing_memory_rows,
+			_FIXED_HOSPITAL_MEMORY_TEXT,
+		)
 		used_ids = set(existing_ids)
 		updates: list[GlobalMemoryUpdate] = []
 		new_fields = dict(prior_fields)
@@ -308,6 +315,19 @@ def save_onboarding_answers(
 					)
 				)
 				memory_id = prior_memory_id
+			elif (
+				field_key == FIELD_HOSPITAL
+				and existing_hospital_memory_id is not None
+			):
+				updates.append(
+					GlobalMemoryUpdate(
+						memory_id=existing_hospital_memory_id,
+						operation="upd",
+						content=content,
+						deletable=False,
+					)
+				)
+				memory_id = existing_hospital_memory_id
 			else:
 				memory_id = _new_memory_id(used_ids)
 				used_ids.add(memory_id)
@@ -332,6 +352,88 @@ def save_onboarding_answers(
 
 	new_fields, optional_dismissed = run_rag_transaction(_save)
 	return _progress_from_fields(new_fields, optional_dismissed)
+
+
+def backfill_fixed_hospital_onboarding_memory(
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+	memory_store: PostgresGlobalMemoryStore | None = None,
+) -> int:
+	"""Ensure existing onboarding rows have the fixed hospital memory item."""
+	tables.validate()
+	store = memory_store or PostgresGlobalMemoryStore(tables=tables)
+	if store.tables != tables:
+		raise OnboardingInputError(
+			"onboarding memory store tables must match onboarding tables"
+		)
+
+	def _backfill(conn) -> int:
+		rows = conn.execute(
+			sql.SQL("SELECT user_id, progress FROM {}").format(
+				sql.Identifier(tables.user_onboarding)
+			)
+		).fetchall()
+		updated_count = 0
+		for user_id, progress_json in rows:
+			fields = _fields_from_progress_json(progress_json)
+			hospital_entry = fields.get(FIELD_HOSPITAL)
+			hospital_memory_id = (
+				hospital_entry.get("memory_id")
+				if isinstance(hospital_entry, dict)
+				else None
+			)
+			existing_memory_rows = store.load_in_transaction(conn, user_id)
+			existing_ids = {memory_row[0] for memory_row in existing_memory_rows}
+			if (
+				isinstance(hospital_memory_id, str)
+				and hospital_memory_id in existing_ids
+			):
+				continue
+
+			existing_hospital_memory_id = _find_memory_id_with_content(
+				existing_memory_rows,
+				_FIXED_HOSPITAL_MEMORY_TEXT,
+			)
+			used_ids = set(existing_ids)
+			for entry in fields.values():
+				memory_id = entry.get("memory_id") if isinstance(entry, dict) else None
+				if isinstance(memory_id, str):
+					used_ids.add(memory_id)
+			if existing_hospital_memory_id is not None:
+				memory_id = existing_hospital_memory_id
+				store.apply_updates_in_transaction(
+					conn,
+					user_id,
+					(
+						GlobalMemoryUpdate(
+							memory_id=memory_id,
+							operation="upd",
+							content=_FIXED_HOSPITAL_MEMORY_TEXT,
+							deletable=False,
+						),
+					),
+				)
+			else:
+				memory_id = _new_memory_id(used_ids)
+				store.apply_updates_in_transaction(
+					conn,
+					user_id,
+					(
+						GlobalMemoryUpdate(
+							memory_id=memory_id,
+							operation="new",
+							content=_FIXED_HOSPITAL_MEMORY_TEXT,
+							deletable=False,
+						),
+					),
+				)
+			fields[FIELD_HOSPITAL] = {"answered": True, "memory_id": memory_id}
+			_upsert_progress_in_transaction(
+				conn, user_id, {"fields": fields}, tables
+			)
+			updated_count += 1
+		return updated_count
+
+	return run_rag_transaction(_backfill)
 
 
 def dismiss_onboarding_optional(
@@ -476,6 +578,15 @@ def _new_memory_id(used_ids: set[str]) -> str:
 		candidate = secrets.token_hex(4)
 		if candidate not in used_ids:
 			return candidate
+
+
+def _find_memory_id_with_content(memory_rows: list[Any], content: str) -> str | None:
+	for memory_row in memory_rows:
+		if len(memory_row) >= 2 and memory_row[1] == content:
+			memory_id = memory_row[0]
+			if isinstance(memory_id, str):
+				return memory_id
+	return None
 
 
 def _load_progress_row_in_transaction(

@@ -1453,13 +1453,13 @@ def _create_user_onboarding_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
 	# Onboarding flow metadata only: which initial-survey questions the user has
-	# answered (and the memory_id of the GlobalMemory item seeded for each), the
-	# chosen patient/caregiver role, and whether they dismissed the optional
-	# follow-up. The actual answers (name, surgery, living situation, date) live in
-	# per-user GlobalMemory, not here; this record exists so the /home onboarding
-	# nudge can choose its state cheaply without reading free-text memory. One row
-	# per account that has started onboarding; absence of a row means nothing has
-	# been answered yet. See backend/onboarding.py and design_docs/users.md.
+	# answered (and the memory_id of the GlobalMemory item seeded for each answer
+	# plus the fixed hospital), the chosen patient/caregiver role, and whether they
+	# dismissed the optional follow-up. The actual answers live in per-user
+	# GlobalMemory, not here; this record exists so the /home onboarding nudge can
+	# choose its state cheaply without reading free-text memory. One row per account
+	# that has started onboarding; absence of a row means nothing has been answered
+	# yet. See backend/onboarding.py and design_docs/users.md.
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (

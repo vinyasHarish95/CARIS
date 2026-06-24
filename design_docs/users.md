@@ -82,10 +82,11 @@ is the primary validation.
 themselves. The initial survey (see Onboarding below) captures a small set of
 high-value facts and seeds them into per-user GlobalMemory; this table only tracks
 which questions have been answered, the `memory_id` of the GlobalMemory item
-seeded for each, the chosen patient/caregiver role, and whether the user dismissed
-the optional follow-up. Keeping the metadata here (and the answers in memory) lets
-the `/home` onboarding nudge choose its state without reading free-text memory on
-every request.
+seeded for each answer, the fixed hospital memory item, the chosen
+patient/caregiver role, and whether the user dismissed the optional follow-up.
+Keeping the metadata here (and the answers in memory) lets the `/home`
+onboarding nudge choose its state without reading free-text memory on every
+request.
 
 ```sql
 CREATE TABLE user_onboarding (
@@ -182,7 +183,9 @@ onboarding survey that captures high-ROI context: whether the user is the patien
 or a caregiver, the patient's name (and the caregiver's, when applicable), the
 surgery (hip/knee, one/both, and -- for a single joint -- which side), the home
 situation during recovery, and the planned surgery date. The hospital is fixed
-(Women's College Hospital) and shown read-only. Admin accounts do not onboard.
+(Women's College Hospital), shown read-only, and seeded into memory whenever the
+form is saved; startup reconciliation also ensures existing onboarding rows have
+that fixed hospital memory item. Admin accounts do not onboard.
 
 **Nothing is mandatory.** Every field is skippable and the survey is surfaced
 through a persistent `/home` nudge, never a hard gate:

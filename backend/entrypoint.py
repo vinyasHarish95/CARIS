@@ -53,6 +53,7 @@ from backend.rag import (
 from backend.memory import PostgresGlobalMemoryStore, PostgresPersonalMemoryStore
 from backend.onboarding import (
 	OnboardingInputError,
+	backfill_fixed_hospital_onboarding_memory,
 	dismiss_onboarding_optional,
 	get_onboarding_progress,
 	parse_onboarding_answers,
@@ -652,6 +653,12 @@ def run_rag_setup() -> RagIngestionResult:
 
 	result = ingest_rag_documents()
 	initialize_observability_schema()
+	backfilled_onboarding_rows = backfill_fixed_hospital_onboarding_memory()
+	if backfilled_onboarding_rows:
+		logger.info(
+			"Backfilled fixed hospital onboarding memory: rows=%s",
+			backfilled_onboarding_rows,
+		)
 	logger.info(
 		"Finished RAG setup: configured=%s reused=%s prepared=%s",
 		result.configured_count,

@@ -13,6 +13,7 @@ from backend.rag import (
 	user_input_log_details,
 	write_rag_log,
 )
+from backend.rag.chunking import hash_text
 from version import CARIS_VERSION
 
 
@@ -82,6 +83,24 @@ def test_write_rag_log_overrides_caller_supplied_caris_version(live_test_schema)
 	details = _log_details(rl_id)
 
 	assert details["caris_version"] == CARIS_VERSION
+
+
+def test_write_rag_log_sanitizes_nul_chars_in_jsonb_details(live_test_schema) -> None:
+	rl_id = write_rag_log(
+		"INFO",
+		"test.nul_event",
+		{
+			"message": "hello\x00world",
+			"nested": {"bad\x00key": ["a\x00b"]},
+		},
+		tables=TEST_TABLES,
+		source="tests",
+	)
+
+	details = _log_details(rl_id)
+
+	assert details["message"] == "hello world"
+	assert details["nested"] == {"bad key": ["a b"]}
 
 
 def test_try_write_rag_log_persists_caris_version(live_test_schema) -> None:
@@ -156,6 +175,17 @@ def test_user_input_log_details_can_include_plaintext(monkeypatch) -> None:
 	assert details["mode"] == "plaintext"
 	assert details["text"] == "patient-specific question"
 	assert len(details["sha3_256"]) == 64
+
+
+def test_user_input_log_details_sanitizes_nul_chars(monkeypatch) -> None:
+	monkeypatch.setenv(RAG_LOG_USER_INPUTS_PLAINTEXT_ENV, "true")
+
+	details = user_input_log_details("hello\x00world")
+
+	assert details["mode"] == "plaintext"
+	assert details["text"] == "hello world"
+	assert details["chars"] == len("hello world")
+	assert details["sha3_256"] == hash_text("hello world")
 
 
 def test_user_input_log_details_explicit_plaintext_override(monkeypatch) -> None:

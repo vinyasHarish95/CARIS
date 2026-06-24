@@ -433,7 +433,7 @@ class TurnObservationBuilder:
 			evidence_density_per_100_words=None,
 			details={
 				"exception_type": type(exception).__name__,
-				"exception_message": _text_storage(str(exception)).as_details(),
+				"exception_message": _sensitive_text_details(str(exception)),
 				**_llm_usage_details(llm_usage_records),
 			},
 			tool_calls=list(self.tool_calls),
@@ -1354,6 +1354,15 @@ def _text_storage(text: str, *, direct_user_input: bool = False) -> TextStorage:
 		logging_mode="plaintext" if plaintext else "sha3_256",
 		text=value if plaintext else None,
 	)
+
+
+def _sensitive_text_details(text: str) -> dict[str, Any]:
+	value = replace_nul_chars(text if isinstance(text, str) else str(text))
+	return {
+		"mode": "sha3_256",
+		"sha3_256": hash_text(value),
+		"chars": len(value),
+	}
 
 
 def _parse_model_payload(

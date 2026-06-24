@@ -2712,7 +2712,7 @@ def _rehydrated_image_tool_parts(
 				{
 					"image_id": image_id,
 					"error_type": type(exc).__name__,
-					"error_message": str(exc),
+					"error_message": _sensitive_text_details(str(exc)),
 				},
 				tables=tables,
 				source=__name__,
@@ -3340,7 +3340,9 @@ class SimpleChatJobQueue:
 							"Unable to complete the response.",
 							force=True,
 						)
-						job.error = str(exc)
+						job.error = (
+							"Sorry, I couldn't complete that response. Please try again."
+						)
 					# Drop any retained audio bytes from the terminal job.
 					job.audio = None
 					job.completed_at = time.time()
@@ -3627,20 +3629,13 @@ class SimpleChatToolDispatcher:
 					"tool_type": tool_type,
 					"duration_ms": duration_ms,
 					"exception_type": type(exc).__name__,
-					"exception_message": str(exc),
+					"exception_message": _sensitive_text_details(str(exc)),
 					"request": _tool_request_log_details(tool_type, request_data),
 				},
 			)
 			return ToolDispatchResult(
 				terminal=False,
-				model_content=_json_text(
-					{
-						"type": "tool_error",
-						"tool_type": tool_type,
-						"error_type": type(exc).__name__,
-						"message": str(exc),
-					}
-				),
+				model_content=_json_text(_unexpected_tool_error_payload(tool_type, exc)),
 			)
 
 	def _dispatch_rag_query(
@@ -6484,6 +6479,18 @@ def _parse_tool_error_payload(exc: Exception) -> dict[str, Any]:
 	}
 
 
+def _unexpected_tool_error_payload(tool_type: str, exc: Exception) -> dict[str, Any]:
+	return {
+		"type": "tool_error",
+		"tool_type": tool_type,
+		"error_type": type(exc).__name__,
+		"message": (
+			"The tool failed unexpectedly. Try a different valid tool call or "
+			"answer with the safest source-limited response if no tool path remains."
+		),
+	}
+
+
 def _evidence_ids_from_messages(
 	messages: Sequence[dict[str, Any]],
 	reference_aliases: ReferenceAliaser | None = None,
@@ -6822,6 +6829,15 @@ def _optional_tool_log_details(value: Any) -> dict[str, Any] | None:
 	return {"mode": "invalid", "type": type(value).__name__}
 
 
+def _sensitive_text_details(text: str) -> dict[str, Any]:
+	value = replace_nul_chars(text if isinstance(text, str) else str(text))
+	return {
+		"mode": "sha3_256",
+		"sha3_256": hash_text(value),
+		"chars": len(value),
+	}
+
+
 def _log_preview(text: str) -> str:
 	clean_text = " ".join(text.split())
 	if len(clean_text) <= MAX_LOG_PREVIEW_CHARS:
@@ -6993,6 +7009,7 @@ def _safe_chat_action_next_url() -> str:
 		isinstance(next_url, str)
 		and next_url.startswith("/")
 		and not next_url.startswith("//")
+		and "\\" not in next_url
 	):
 		return next_url
 	return url_for("home")

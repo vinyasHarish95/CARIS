@@ -1,3 +1,5 @@
+import hashlib
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -321,6 +323,74 @@ def test_generate_structured_llm_response_raises_when_no_output(monkeypatch) -> 
 			schema_name="t",
 			max_output_tokens=64,
 		)
+
+
+def test_generate_structured_llm_response_logs_api_errors_without_plaintext(
+	monkeypatch,
+) -> None:
+	user_specific_text = "patient says their private recovery note"
+	body = f'{{"error":"invalid request near {user_specific_text}"}}'
+	logs = []
+
+	def fake_try_write_rag_log(level, event, details=None, **kwargs):
+		logs.append(
+			{
+				"level": level,
+				"event": event,
+				"details": details,
+				"source": kwargs.get("source"),
+			}
+		)
+		return "a" * 64
+
+	class FakeOpenAIError(Exception):
+		pass
+
+	class FakeResponses:
+		def create(self, **kwargs):
+			exc = FakeOpenAIError(f"request failed for {user_specific_text}")
+			exc.body = body
+			raise exc
+
+	class FakeOpenAI:
+		responses = FakeResponses()
+
+	monkeypatch.setattr(llm_module, "get_openai_client", lambda: FakeOpenAI())
+	monkeypatch.setattr(
+		"backend.rag.logs.try_write_rag_log",
+		fake_try_write_rag_log,
+	)
+
+	with pytest.raises(FakeOpenAIError):
+		generate_structured_llm_response(
+			tier="user_facing",
+			instructions="sys",
+			input="hi",
+			schema={"type": "object"},
+			schema_name="t",
+			max_output_tokens=64,
+		)
+
+	assert len(logs) == 1
+	assert logs[0]["level"] == "ERROR"
+	assert logs[0]["event"] == "llm.api_call.failed"
+	assert logs[0]["source"] == "backend.llm"
+	details = logs[0]["details"]
+	assert details["exception_type"] == "FakeOpenAIError"
+	assert details["provider_error_body"] == {
+		"mode": "sha3_256",
+		"sha3_256": hashlib.sha3_256(body.encode("utf-8")).hexdigest(),
+		"chars": len(body),
+	}
+	message = f"request failed for {user_specific_text}"
+	assert details["exception_message"] == {
+		"mode": "sha3_256",
+		"sha3_256": hashlib.sha3_256(message.encode("utf-8")).hexdigest(),
+		"chars": len(message),
+	}
+	serialized_details = json.dumps(details)
+	assert user_specific_text not in serialized_details
+	assert "body" not in details
 
 
 def test_items_for_next_input_round_trips_reasoning_with_required_shape() -> None:

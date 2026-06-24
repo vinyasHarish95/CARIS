@@ -281,6 +281,30 @@ def test_recall_tool_observation_hashes_id_and_omits_transcript() -> None:
 	assert "zztop" not in json.dumps(tool_call.result_details)
 
 
+def test_failed_turn_observation_hashes_exception_message() -> None:
+	private_detail = "zztop private provider payload"
+	builder = TurnObservationBuilder(
+		user_id=None,
+		chat_id="failed-observation-chat",
+		turn_idx=0,
+		user_message="I need help.",
+	)
+
+	observation = builder.failed(
+		exception=RuntimeError(private_detail),
+		tool_iterations=1,
+		duration_ms=2.0,
+	)
+
+	assert observation.details["exception_type"] == "RuntimeError"
+	assert observation.details["exception_message"] == {
+		"mode": "sha3_256",
+		"sha3_256": hash_text(private_detail),
+		"chars": len(private_detail),
+	}
+	assert private_detail not in json.dumps(observation.details)
+
+
 def test_observation_writer_replaces_nul_chars_before_postgres_insert() -> None:
 	def contains_nul(value) -> bool:
 		if isinstance(value, str):

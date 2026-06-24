@@ -180,7 +180,11 @@ def test_find_similar_chunks_validates_inputs_before_db_lookup() -> None:
 	with pytest.raises(RetrievalInputError):
 		find_similar_chunks("", 1, tables=TEST_TABLES, embedder=fail_embedder)
 	with pytest.raises(RetrievalInputError):
+		find_similar_chunks(None, 1, tables=TEST_TABLES, embedder=fail_embedder)
+	with pytest.raises(RetrievalInputError):
 		find_similar_chunks("query text", 0, tables=TEST_TABLES, embedder=fail_embedder)
+	with pytest.raises(RetrievalInputError):
+		find_similar_chunks("query text", "1", tables=TEST_TABLES, embedder=fail_embedder)
 	with pytest.raises(RetrievalInputError):
 		find_similar_chunks(
 			"query text",

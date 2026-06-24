@@ -1,14 +1,18 @@
 import hashlib
+import sys
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
+import backend.rag.pdf_assets as pdf_assets_module
 from backend.rag.pdf_assets import (
 	PdfAssetError,
 	PdfChunkPageSource,
 	PdfImageAsset,
+	PdfPageRenderError,
 	UnknownPdfImageIdError,
 	_extracted_image_asset_id,
 	_page_asset_id,
@@ -79,3 +83,56 @@ def test_build_pdf_visual_asset_converts_unsupported_image_to_png() -> None:
 	assert asset.data_url_hash == hashlib.sha3_256(
 		asset.data_url.encode("utf-8")
 	).hexdigest()
+
+
+def test_render_pdf_page_to_png_preserves_fractional_scale(monkeypatch) -> None:
+	scales = []
+	source_path = Path("source.pdf")
+
+	class FakeBitmap:
+		def to_pil(self):
+			return Image.new("RGB", (2, 1), (0, 255, 0))
+
+		def close(self):
+			pass
+
+	class FakePage:
+		def render(self, **kwargs):
+			scales.append(kwargs["scale"])
+			return FakeBitmap()
+
+		def close(self):
+			pass
+
+	class FakePdfDocument:
+		def __init__(self, _path):
+			pass
+
+		def __getitem__(self, _index):
+			return FakePage()
+
+		def close(self):
+			pass
+
+	monkeypatch.setitem(
+		sys.modules,
+		"pypdfium2",
+		SimpleNamespace(PdfDocument=FakePdfDocument),
+	)
+
+	png_bytes, width, height = pdf_assets_module._render_pdf_page_to_png(
+		source_path,
+		1,
+		0.5,
+	)
+
+	assert scales == [0.5]
+	assert width == 2
+	assert height == 1
+	assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.parametrize("scale", [True, 0, -1, float("nan"), float("inf")])
+def test_clean_render_scale_rejects_invalid_values(scale) -> None:
+	with pytest.raises(PdfPageRenderError, match="positive number"):
+		pdf_assets_module._clean_render_scale(scale)  # noqa: SLF001

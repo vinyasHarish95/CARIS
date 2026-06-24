@@ -8,6 +8,7 @@ from io import BytesIO
 import base64
 import hashlib
 import logging
+import math
 import mimetypes
 from pathlib import Path
 import re
@@ -741,8 +742,7 @@ def _render_pdf_page_to_png(
 	page_number: int,
 	scale: float,
 ) -> tuple[bytes, int, int]:
-	if scale <= 0:
-		raise PdfPageRenderError("scale must be positive")
+	render_scale = _clean_render_scale(scale)
 	import pypdfium2 as pdfium
 
 	with _PDFIUM_LOCK:
@@ -751,7 +751,7 @@ def _render_pdf_page_to_png(
 			page = pdf[page_number - 1]
 			try:
 				bitmap = page.render(
-					scale=int(scale),
+					scale=render_scale,
 					rev_byteorder=True,
 					maybe_alpha=True,
 					fill_color=(255, 255, 255, 255),
@@ -764,6 +764,18 @@ def _render_pdf_page_to_png(
 				_close_if_possible(page)
 		finally:
 			_close_if_possible(pdf)
+
+
+def _clean_render_scale(scale: float) -> float:
+	if isinstance(scale, bool):
+		raise PdfPageRenderError("scale must be a positive number")
+	try:
+		value = float(scale)
+	except (TypeError, ValueError) as exc:
+		raise PdfPageRenderError("scale must be a positive number") from exc
+	if value <= 0 or not math.isfinite(value):
+		raise PdfPageRenderError("scale must be a positive number")
+	return value
 
 
 def _bitmap_to_png(bitmap) -> tuple[bytes, int, int]:

@@ -1,6 +1,7 @@
 import copy
 from pathlib import Path
 from io import BytesIO
+import hashlib
 import json
 import logging
 import shutil
@@ -1029,6 +1030,32 @@ def test_simple_chat_job_queue_rejects_nonfinite_timeout(monkeypatch) -> None:
 			max_queued_jobs=1,
 			terminal_job_retention_seconds=60.0,
 		)
+
+
+def test_simple_chat_job_queue_uses_generic_error_for_unexpected_failure() -> None:
+	secret_error = "provider failure for patient detail: wound leaking"
+
+	class FailingService:
+		def handle_user_message(self, *args, **kwargs):
+			raise RuntimeError(secret_error)
+
+		def snapshot_visible_messages(self, chat_id, user_id=None):
+			return []
+
+	service = FailingService()
+	queue = simple_chat_module.SimpleChatJobQueue(
+		service,
+		worker_count=1,
+		max_queued_jobs=10,
+		terminal_job_retention_seconds=60.0,
+	)
+
+	job = queue.enqueue("failure-chat", "hello", user_id=None)
+	failed = _wait_for_queue_status(queue, job.job_id, "failed")
+
+	assert failed.status_message == "Unable to complete the response."
+	assert failed.error == "Sorry, I couldn't complete that response. Please try again."
+	assert secret_error not in json.dumps(failed.__dict__)
 
 
 def test_simple_chat_job_queue_times_out_and_preserves_same_chat_serialization() -> None:
@@ -2406,7 +2433,8 @@ def test_dispatcher_logs_unexpected_tool_failure_as_error(caplog) -> None:
 	assert payload["type"] == "tool_error"
 	assert payload["tool_type"] == "rag_query"
 	assert payload["error_type"] == "RuntimeError"
-	assert "forced retrieval failure" in payload["message"]
+	assert "failed unexpectedly" in payload["message"]
+	assert "forced retrieval failure" not in payload["message"]
 	assert any(
 		record.levelno >= logging.ERROR
 		and "SimpleChat tool call failed" in record.getMessage()
@@ -3340,6 +3368,32 @@ def test_simple_chat_form_post_uses_post_redirect_get() -> None:
 	assert b"Hello from CARIS." in followed_response.data
 
 
+@pytest.mark.parametrize(
+	"raw_next, expected",
+	[
+		("/home", "/home"),
+		("/simple_chat/test-chat", "/simple_chat/test-chat"),
+		("//evil.example/path", "/home"),
+		("/\\evil.example/path", "/home"),
+		("/path\\with\\backslash", "/home"),
+		("https://evil.example/path", "/home"),
+		("", "/home"),
+	],
+)
+def test_simple_chat_action_next_url_rejects_external_redirect_targets(
+	raw_next: str,
+	expected: str,
+) -> None:
+	app = create_app(auth_enabled=False)
+
+	with app.test_request_context(
+		"/simple_chat/test-chat/pin",
+		method="POST",
+		data={"next": raw_next},
+	):
+		assert simple_chat_module._safe_chat_action_next_url() == expected  # noqa: SLF001
+
+
 def test_simple_chat_route_renders_new_chat_recommendation_nudge() -> None:
 	reason = "This question seems separate from the recovery topic above."
 	service = SimpleChatService(
@@ -3432,6 +3486,50 @@ def test_simple_chat_logs_json_parse_failure_details(monkeypatch, caplog) -> Non
 	assert parse_failure_events[0][2]["output_preview"] == (
 		"I should call RAG but this is not JSON."
 	)
+
+
+def test_simple_chat_tool_failure_does_not_log_raw_exception_text(monkeypatch) -> None:
+	secret_error = "provider failed for patient message: my incision is leaking"
+	log_events = []
+	monkeypatch.setattr(
+		simple_chat_module,
+		"try_write_rag_log",
+		lambda level, event, details, **kwargs: log_events.append(
+			(level, event, details)
+		),
+	)
+
+	def failing_rag_query(*args, **kwargs):
+		raise RuntimeError(secret_error)
+
+	dispatcher = SimpleChatToolDispatcher(rag_query=failing_rag_query)
+	result = dispatcher.dispatch(
+		{
+			"type": "rag_query",
+			"query": "incision leaking",
+			"range_start": 0,
+			"range_end": 1,
+			"document_name": None,
+			"document_filename": None,
+		}
+	)
+
+	assert result.model_content is not None
+	payload = json.loads(result.model_content)
+	assert payload["type"] == "tool_error"
+	assert payload["error_type"] == "RuntimeError"
+	assert secret_error not in result.model_content
+	failure_events = [
+		event for event in log_events if event[1] == "simple_chat.tool_call.failed"
+	]
+	assert failure_events
+	details = failure_events[0][2]
+	assert details["exception_message"] == {
+		"mode": "sha3_256",
+		"sha3_256": hashlib.sha3_256(secret_error.encode("utf-8")).hexdigest(),
+		"chars": len(secret_error),
+	}
+	assert secret_error not in json.dumps(details)
 
 
 def test_coerce_llm_responder_result_rejects_unexpected_return_type() -> None:

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+import hashlib
 import json
 import logging
 import os
@@ -354,20 +355,17 @@ def generate_structured_llm_response(
 				on_output_text_delta,
 			)
 	except Exception as exc:
-		# Surface the API error body when present (the OpenAI SDK exposes it via
-		# `.response.text` / `.body`). Bare logs like "404 Not Found" are useless;
-		# the body usually says exactly which input field was rejected. The console
-		# log is truncated by the formatter, but the full body is persisted to
-		# `rag_logs`, so diagnosing future failures does not require a debugger.
 		full_body = _api_error_body(exc)
+		body_details = _sensitive_text_details(full_body)
 		logger.error(
-			"OpenAI Responses API call failed: tier=%s model=%s service_tier=%s schema=%s error=%s body=%s",
+			"OpenAI Responses API call failed: tier=%s model=%s service_tier=%s schema=%s error=%s body_chars=%s body_sha3_256=%s",
 			tier,
 			tier_config.model,
 			service_tier,
 			schema_name,
 			type(exc).__name__,
-			full_body,
+			body_details["chars"],
+			body_details["sha3_256"],
 		)
 		_log_api_error_to_rag_logs(
 			tier=tier,
@@ -511,6 +509,16 @@ def _api_error_body(exc: Exception) -> str:
 	return str(exc)
 
 
+def _sensitive_text_details(text: str) -> dict[str, Any]:
+	"""Hash diagnostics that may contain user text, memory, or source excerpts."""
+	value = text if isinstance(text, str) else str(text)
+	return {
+		"mode": "sha3_256",
+		"sha3_256": hashlib.sha3_256(value.encode("utf-8")).hexdigest(),
+		"chars": len(value),
+	}
+
+
 def _supports_temperature(tier_config: _LLMTierConfig) -> bool:
 	"""Return whether the Responses request may include `temperature`.
 
@@ -562,8 +570,8 @@ def _log_api_error_to_rag_logs(
 				"service_tier": service_tier,
 				"schema_name": schema_name,
 				"exception_type": type(exc).__name__,
-				"exception_message": str(exc),
-				"body": full_body,
+				"exception_message": _sensitive_text_details(str(exc)),
+				"provider_error_body": _sensitive_text_details(full_body),
 			},
 			source=__name__,
 		)

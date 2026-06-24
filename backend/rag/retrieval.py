@@ -131,6 +131,10 @@ def find_similar_chunks_with_metrics(
 	Optional document filters restrict the scored corpus before ranking. The
 	returned object also exposes retrieval metrics for per-turn observability.
 	"""
+	if not isinstance(text, str) or not text.strip():
+		raise RetrievalInputError("text must be a non-empty string")
+	if not isinstance(n_res, int) or not 1 <= n_res <= MAX_RAG_RESULTS:
+		raise RetrievalInputError(f"n_res must be between 1 and {MAX_RAG_RESULTS}")
 	document_name = _normalize_document_filter(document_name, "document_name")
 	document_filename = _normalize_document_filter(
 		document_filename,
@@ -353,10 +357,6 @@ def _optional_user_input_log_details(value: str | None) -> dict[str, Any] | None
 
 
 def _embed_query(text: str, n_res: int, embedder: Embedder) -> tuple[float, ...]:
-	if not isinstance(text, str) or not text.strip():
-		raise RetrievalInputError("text must be a non-empty string")
-	if not isinstance(n_res, int) or not 1 <= n_res <= MAX_RAG_RESULTS:
-		raise RetrievalInputError(f"n_res must be between 1 and {MAX_RAG_RESULTS}")
 	embeddings = embedder((text,))
 	if len(embeddings) != 1:
 		raise RetrievalError(f"Expected one query embedding, got {len(embeddings)}")

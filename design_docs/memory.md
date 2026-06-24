@@ -141,3 +141,14 @@ something, or says the topic came up in a past chat, CARIS should recall any
 plausibly related past chat before saying the detail is unknown. This keeps the
 summary index concise while still allowing full transcript lookup for subtle
 details that summaries may omit.
+
+---
+
+# Sources
+
+- **MemGPT: Towards LLMs as Operating Systems** (Packer et al., 2023):
+  motivates external memory tiers for long conversations that exceed a model's
+  immediate context window. CARIS uses a simpler, explicit implementation
+  (current memory, summaries, and on-demand past-chat recall), but the paper is
+  relevant background for the need to separate durable memory from replayed
+  conversation context. <https://arxiv.org/abs/2310.08560>

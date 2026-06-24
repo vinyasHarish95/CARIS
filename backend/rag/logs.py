@@ -27,6 +27,7 @@ from psycopg.types.json import Jsonb
 
 from backend.rag.chunking import hash_text, new_rag_id
 from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, run_rag_transaction
+from backend.text_safety import replace_nul_chars, sanitize_nul_chars
 from version import CARIS_VERSION
 
 
@@ -69,6 +70,7 @@ def should_log_plaintext_user_inputs() -> bool:
 def user_input_log_details(text: str, plaintext: bool | None = None) -> dict[str, Any]:
 	if not isinstance(text, str):
 		raise TypeError("RAG user input log details require a string")
+	clean_text = replace_nul_chars(text)
 	should_store_plaintext = (
 		should_log_plaintext_user_inputs()
 		if plaintext is None
@@ -76,11 +78,11 @@ def user_input_log_details(text: str, plaintext: bool | None = None) -> dict[str
 	)
 	details: dict[str, Any] = {
 		"mode": "plaintext" if should_store_plaintext else "sha3_256",
-		"sha3_256": hash_text(text),
-		"chars": len(text),
+		"sha3_256": hash_text(clean_text),
+		"chars": len(clean_text),
 	}
 	if should_store_plaintext:
-		details["text"] = text
+		details["text"] = clean_text
 	return details
 
 
@@ -310,6 +312,6 @@ def _json_safe_details(details: Mapping[str, Any]) -> dict[str, Any]:
 	versioned_details = dict(details)
 	versioned_details["caris_version"] = CARIS_VERSION
 	try:
-		return json.loads(json.dumps(versioned_details, default=str))
+		return sanitize_nul_chars(json.loads(json.dumps(versioned_details, default=str)))
 	except (TypeError, ValueError) as exc:
 		raise RagLogError("RAG log details must be JSON-serializable") from exc

@@ -16,6 +16,14 @@ Read `rag_docs/README.md` for details on how to add new documents for RAG.
 
 ---
 
+# Legal Documents
+
+The Terms of Service and Privacy Policy prose live in `terms/ToS.md` and
+`terms/PP.md` and are served at `/terms` and `/privacy`. See
+`design_docs/users.md` (Legal Documents) for how they are rendered and versioned.
+
+---
+
 # Backend
 
 Powered by Flask. Lives in `backend`.

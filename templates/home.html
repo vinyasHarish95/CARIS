@@ -118,6 +118,30 @@
 				</div>
 			</section>
 		{% endif %}
+		{% if show_email_nudge %}
+			<section class="home-intro email-nudge" aria-labelledby="email-nudge-title">
+				<div class="home-intro-mark" aria-hidden="true">
+					<img src="{{ url_for('static', filename='caris-logo-v1.1.png') }}" alt="">
+				</div>
+				<div class="home-intro-body">
+					<div class="home-intro-header">
+						<h2 id="email-nudge-title">Add your email</h2>
+					</div>
+					<div class="home-intro-copy">
+						<p>
+							Adding an email address helps us reach you about your account and
+							helps you regain access if you forget your password.
+						</p>
+					</div>
+					<div class="home-intro-start">
+						<md-icon aria-hidden="true">mail</md-icon>
+						<span>
+							Add your email on your <a href="{{ url_for('account') }}">account page</a>.
+						</span>
+					</div>
+				</div>
+			</section>
+		{% endif %}
 		{% if chats %}
 			<section class="chat-list" aria-label="Your chats">
 				{% if pinned_chats %}
@@ -155,6 +179,7 @@
 			<div class="empty-state">No chats yet.</div>
 		{% endif %}
 	</main>
+	{% include "_footer.html" %}
 	<script>
 		const csrfToken = document.querySelector("meta[name='csrf-token']")?.content ?? "";
 		for (const button of document.querySelectorAll("[data-chat-rename]")) {

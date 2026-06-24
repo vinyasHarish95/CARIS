@@ -35,11 +35,29 @@
 				<div class="detail-label">Role</div>
 				<div>{{ user.role if user else "local" }}</div>
 			</div>
+			<div class="detail-row">
+				<div class="detail-label">Email</div>
+				<div>{{ email if email else "Not set" }}</div>
+			</div>
 		</section>
 		{% if user %}
+			<section class="panel" aria-label="Email">
+				<form class="account-form" method="post" action="{{ url_for('account') }}">
+					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+					<input type="hidden" name="action" value="email">
+					<h2>{{ "Update email" if email else "Add email" }}</h2>
+					<p>We use your email to reach you about your account and to help you regain access if you forget your password.</p>
+					<md-outlined-text-field id="email" name="email" label="Email address" type="email" autocomplete="email" value="{{ email or '' }}" required></md-outlined-text-field>
+					<md-filled-button type="submit">
+						<md-icon slot="icon">mail</md-icon>
+						{{ "Update email" if email else "Add email" }}
+					</md-filled-button>
+				</form>
+			</section>
 			<section class="panel" aria-label="{{ 'Set password' if password_needs_set else 'Change password' }}">
 				<form class="account-form" method="post" action="{{ url_for('account') }}">
 					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+					<input type="hidden" name="action" value="password">
 					<h2>{{ "Set password" if password_needs_set else "Change password" }}</h2>
 					{% if not password_needs_set %}
 						<md-outlined-text-field id="current_password" name="current_password" label="Current password" type="password" autocomplete="current-password" required></md-outlined-text-field>
@@ -52,27 +70,104 @@
 					</md-filled-button>
 				</form>
 			</section>
+			{% if can_delete_account %}
+				<section class="panel account-danger" aria-label="Delete account">
+					<h2>Delete account</h2>
+					<p>Permanently delete your account and all of your chats and saved information. This cannot be undone.</p>
+					<form id="delete-account-form" method="post" action="{{ url_for('delete_account') }}">
+						<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+						<md-outlined-button class="account-delete-button" type="submit" aria-haspopup="dialog" aria-controls="delete-account-dialog">
+							<md-icon slot="icon">delete_forever</md-icon>
+							Delete account
+						</md-outlined-button>
+					</form>
+				</section>
+			{% endif %}
 		{% endif %}
 	</main>
+	{% if can_delete_account %}
+		<md-dialog id="delete-account-dialog" class="account-delete-dialog">
+			<div slot="headline">Delete your account?</div>
+			<div slot="content">This permanently deletes your account and all of your chats and saved information. This cannot be undone.</div>
+			<div slot="actions">
+				<md-text-button type="button" data-delete-cancel>Cancel</md-text-button>
+				<md-filled-button type="button" data-delete-confirm>
+					<md-icon slot="icon">delete_forever</md-icon>
+					Delete account
+				</md-filled-button>
+			</div>
+		</md-dialog>
+	{% endif %}
+	{% include "_footer.html" %}
 	<script>
-		const accountForm = document.querySelector(".account-form");
-
-		function eventCameFromPasswordField(event) {
+		function eventCameFromTextField(event) {
 			return event.composedPath().some((target) => (
 				target?.tagName?.toLowerCase() === "md-outlined-text-field"
 			));
 		}
 
-		accountForm?.addEventListener("keydown", (event) => {
-			if (event.key !== "Enter" || event.isComposing) {
+		for (const form of document.querySelectorAll(".account-form")) {
+			form.addEventListener("keydown", (event) => {
+				if (event.key !== "Enter" || event.isComposing) {
+					return;
+				}
+				if (!eventCameFromTextField(event)) {
+					return;
+				}
+				event.preventDefault();
+				form.requestSubmit();
+			}, true);
+		}
+
+		(() => {
+			const deleteForm = document.getElementById("delete-account-form");
+			const deleteDialog = document.getElementById("delete-account-dialog");
+			const cancelButton = document.querySelector("[data-delete-cancel]");
+			const confirmButton = document.querySelector("[data-delete-confirm]");
+			let deleteConfirmed = false;
+
+			if (!deleteForm || !deleteDialog || !confirmButton) {
 				return;
 			}
-			if (!eventCameFromPasswordField(event)) {
-				return;
+
+			function closeDialog() {
+				if (typeof deleteDialog.close === "function") {
+					deleteDialog.close();
+					return;
+				}
+				deleteDialog.removeAttribute("open");
 			}
-			event.preventDefault();
-			accountForm.requestSubmit();
-		}, true);
+
+			function submitDelete() {
+				deleteConfirmed = true;
+				closeDialog();
+				if (typeof deleteForm.requestSubmit === "function") {
+					deleteForm.requestSubmit();
+					return;
+				}
+				deleteForm.submit();
+			}
+
+			function openDialog() {
+				if (typeof deleteDialog.show === "function") {
+					deleteDialog.show();
+					return;
+				}
+				if (window.confirm("Delete your account? This cannot be undone.")) {
+					submitDelete();
+				}
+			}
+
+			deleteForm.addEventListener("submit", (event) => {
+				if (deleteConfirmed) {
+					return;
+				}
+				event.preventDefault();
+				openDialog();
+			});
+			cancelButton?.addEventListener("click", closeDialog);
+			confirmButton.addEventListener("click", submitDelete);
+		})();
 	</script>
 </body>
 </html>

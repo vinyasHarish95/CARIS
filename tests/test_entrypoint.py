@@ -48,6 +48,7 @@ TEST_TABLES = RagTableNames(
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_entrypoint_users",
 	user_profiles="test_entrypoint_user_profiles",
+	user_emails="test_entrypoint_user_emails",
 	fast_track_users="test_entrypoint_fast_track_users",
 	user_data_consents="test_entrypoint_user_data_consents",
 	user_global_memories="test_entrypoint_user_global_memories",
@@ -99,6 +100,32 @@ def test_create_app_exposes_health_and_rag_status() -> None:
 			"prepared_filenames": ["changed.pdf"],
 		},
 	}
+
+
+def test_terms_and_privacy_pages_render_and_substitute_contact_email() -> None:
+	from config import CONTACT_EMAIL, CONTACT_EMAIL_TOKEN
+
+	# Legal pages read terms/*.md and render client-side; they touch no database,
+	# so auth_enabled=False keeps the test focused on the routes themselves.
+	app = create_app(auth_enabled=False)
+
+	with app.test_client() as client:
+		terms_response = client.get("/terms")
+		privacy_response = client.get("/privacy")
+
+	assert terms_response.status_code == 200
+	assert privacy_response.status_code == 200
+	terms_body = terms_response.get_data(as_text=True)
+	privacy_body = privacy_response.get_data(as_text=True)
+	# The Markdown is embedded for client-side rendering, so its headings appear
+	# verbatim in the response body.
+	assert "CARIS Terms of Service" in terms_body
+	assert "CARIS Privacy Policy" in privacy_body
+	# The {{CONTACT_EMAIL}} token is substituted with the configured address.
+	assert CONTACT_EMAIL in terms_body
+	assert CONTACT_EMAIL in privacy_body
+	assert CONTACT_EMAIL_TOKEN not in terms_body
+	assert CONTACT_EMAIL_TOKEN not in privacy_body
 
 
 def test_healthz_is_public_when_auth_enabled() -> None:

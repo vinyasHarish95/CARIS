@@ -44,6 +44,7 @@ TEST_TABLES = RagTableNames(
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_obs_users",
 	user_profiles="test_obs_user_profiles",
+	user_emails="test_obs_user_emails",
 	fast_track_users="test_obs_fast_track_users",
 	user_data_consents="test_obs_user_data_consents",
 	user_global_memories="test_obs_user_global_memories",

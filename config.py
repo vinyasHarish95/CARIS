@@ -90,8 +90,37 @@ TTS_JOB_RETENTION_SECONDS_DEFAULT: float = 600.0
 FAST_TRACK_ENABLED_ENV: str = "CARIS_FAST_TRACK_ENABLED"
 FAST_TRACK_ENABLED_DEFAULT: bool = True
 
-USER_DATA_CONSENT_VERSION: str = "2026-05-25"
+# Bumped from "2026-05-25" when the data-use consent was coupled with explicit
+# acceptance of the Terms of Service and Privacy Policy. Bumping the version
+# re-prompts existing `role = 'user'` accounts to accept the current agreement
+# (see backend/auth.py has_user_data_consent / the /agree gate).
+USER_DATA_CONSENT_VERSION: str = "2026-06-11"
+# Plain-language TL;DR of the full Terms of Service (terms/ToS.md) and Privacy
+# Policy (terms/PP.md), shown on /agree above links to both. It is stored
+# verbatim as the agreement record in user_data_consents, so keep it a faithful
+# summary of those documents; update it (and re-check the version) when they
+# change materially. The first line is an intro; each "- " line is rendered as a
+# real list item by /agree (see backend.auth._consent_text_sections and
+# templates/agree.html).
 USER_DATA_CONSENT_TEXT: str = (
-	"Your typed inputs (e.g. chat messages) will be stored and may be used for downstream research "
-	"purposes. We will not sell your user data nor share it with third parties without your consent."
+	"In short:\n"
+	"- Not a doctor and can be wrong -- not for medical decisions or emergencies.\n"
+	"- Your messages are stored and may be used for downstream/future research.\n"
+	"- Stored in Canada; sent to OpenAI (US-based) for replies, but not for training.\n"
+	"- Never sold and never shared without your consent (except providers or law).\n"
+	"- You can delete your account and data anytime in the Account page."
 )
+
+# Terms of Service and Privacy Policy. The prose lives in `terms/*.md` so it is
+# easy to edit, and is rendered client-side (marked + DOMPurify) by the /terms
+# and /privacy routes. These constants are the canonical version/effective-date
+# metadata and the public contact address shown alongside the documents. The
+# {{CONTACT_EMAIL}} token in the Markdown is substituted with CONTACT_EMAIL at
+# render time so the email stays single-sourced here.
+TERMS_DIR: str = "terms"
+TERMS_OF_SERVICE_FILENAME: str = "ToS.md"
+PRIVACY_POLICY_FILENAME: str = "PP.md"
+TERMS_OF_SERVICE_VERSION: str = "2026-06-11"
+PRIVACY_POLICY_VERSION: str = "2026-06-11"
+CONTACT_EMAIL: str = "placeholder@wchospital.ca"
+CONTACT_EMAIL_TOKEN: str = "{{CONTACT_EMAIL}}"

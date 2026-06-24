@@ -77,11 +77,20 @@ _PASSWORD_HASHER_LOCK = threading.Lock()
 _DUMMY_PASSWORD_HASH = _PASSWORD_HASHER.hash(secrets.token_hex(32))
 _VALID_ROLES: set[str] = {"user", "admin"}
 _USERNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|_(?!_)){1,62}[a-z0-9]$")
+# Deliberately permissive email shape check (single '@', a dotted domain, no
+# whitespace). It is a sanity filter for an optional contact field, not an
+# attempt at full RFC 5322 validation. 320 = 64-char local part + '@' + 255-char
+# domain. Mirrored by the CHECK constraint on the user_emails table.
+_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+_MAX_EMAIL_LENGTH = 320
 _CSRF_SESSION_KEY = "csrf_token"
 _CSRF_FIELD_NAME = "csrf_token"
 _AGREE_FIELD_NAME = "agree"
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-_CONSENT_EXEMPT_ENDPOINTS = {"agree", "logout", "healthz", "static"}
+# The Terms of Service and Privacy Policy must be readable before consent,
+# because the /agree gate links to them; otherwise a not-yet-consented user
+# clicking those links would be bounced back to /agree.
+_CONSENT_EXEMPT_ENDPOINTS = {"agree", "logout", "healthz", "static", "terms", "privacy"}
 _AGREEMENT_TRUE_VALUES = {"1", "true", "yes", "on", "agree"}
 _FAST_TRACK_USERNAME_LENGTH = 12
 _FAST_TRACK_USERNAME_ALPHABET = string.ascii_lowercase + string.digits
@@ -335,6 +344,92 @@ def get_user_profile(
 	if row is None:
 		return None
 	return UserProfile(user_id=row[0], first_name=row[1], last_name=row[2])
+
+
+def get_user_email(
+	user_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> str | None:
+	tables.validate()
+	if not _is_hex_id(user_id):
+		return None
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT email
+				FROM {}
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.user_emails)),
+			(user_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
+	return row[0] if row is not None else None
+
+
+def set_user_email(
+	user_id: str,
+	email: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> str:
+	tables.validate()
+	if not _is_hex_id(user_id):
+		raise AuthInputError("User not found.")
+	clean_email = _validate_email(email)
+
+	def _set(conn) -> None:
+		row = conn.execute(
+			sql.SQL("SELECT user_id FROM {} WHERE user_id = %s").format(
+				sql.Identifier(tables.users)
+			),
+			(user_id,),
+		).fetchone()
+		if row is None:
+			raise AuthInputError("User not found.")
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (user_id, email, created_at, updated_at, caris_version)
+				VALUES (%s, %s, now(), now(), %s)
+				ON CONFLICT (user_id) DO UPDATE
+				SET email = excluded.email,
+					updated_at = now(),
+					caris_version = excluded.caris_version
+				"""
+			).format(sql.Identifier(tables.user_emails)),
+			(user_id, clean_email, CARIS_VERSION),
+		)
+
+	run_rag_transaction(_set)
+	return clean_email
+
+
+def delete_user_account(
+	user_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> None:
+	# Deleting the users row cascades to all per-user product tables (profile,
+	# email, fast-track, consent, memories, chats, admin prefs) via ON DELETE
+	# CASCADE, while observability rows keep their history with user_id set to
+	# NULL (ON DELETE SET NULL). This is the self-service deletion the Privacy
+	# Policy promises.
+	tables.validate()
+	if not _is_hex_id(user_id):
+		raise AuthInputError("User not found.")
+
+	def _delete(conn) -> None:
+		result = conn.execute(
+			sql.SQL("DELETE FROM {} WHERE user_id = %s").format(
+				sql.Identifier(tables.users)
+			),
+			(user_id,),
+		)
+		if result.rowcount != 1:
+			raise AuthInputError("User not found.")
+
+	run_rag_transaction(_delete)
 
 
 def fast_track_password_needs_set(
@@ -609,9 +704,11 @@ def register_auth_routes(
 			if request.is_json:
 				return jsonify({"error": error, "agreement_required": True}), 400
 
+		agreement_intro, agreement_points = _consent_text_sections(USER_DATA_CONSENT_TEXT)
 		return render_template(
 			"agree.html",
-			agreement_text=USER_DATA_CONSENT_TEXT,
+			agreement_intro=agreement_intro,
+			agreement_points=agreement_points,
 			agreement_version=USER_DATA_CONSENT_VERSION,
 			error=error,
 			next_path=next_path,
@@ -931,6 +1028,26 @@ def _request_agreement() -> bool:
 	return False
 
 
+def _consent_text_sections(text: str) -> tuple[str, list[str]]:
+	"""Split the stored consent text into its intro and bullet points.
+
+	The agreement is stored verbatim (an intro line followed by "- " bullet
+	lines); `/agree` renders the bullets as a real list rather than inline "- "
+	markers. Returns the joined intro text and the list of point strings.
+	"""
+	intro_lines: list[str] = []
+	points: list[str] = []
+	for raw_line in text.split("\n"):
+		line = raw_line.strip()
+		if not line:
+			continue
+		if line.startswith("- "):
+			points.append(line[2:].strip())
+		else:
+			intro_lines.append(line)
+	return " ".join(intro_lines), points
+
+
 def _load_stored_user_by_username(
 	username: str,
 	tables: ObservabilityTableNames,
@@ -1030,6 +1147,19 @@ def _validate_password(password: str, username: str) -> None:
 		raise AuthInputError("Password must not be all whitespace.")
 	if username.casefold() in password.casefold():
 		raise AuthInputError("Password must not contain the username.")
+
+
+def _validate_email(email: str) -> str:
+	if not isinstance(email, str):
+		raise AuthInputError("Email must be a string.")
+	clean_email = email.strip()
+	if not clean_email:
+		raise AuthInputError("Email is required.")
+	if len(clean_email) > _MAX_EMAIL_LENGTH:
+		raise AuthInputError(f"Email must be at most {_MAX_EMAIL_LENGTH} characters.")
+	if not _EMAIL_RE.fullmatch(clean_email):
+		raise AuthInputError("Enter a valid email address.")
+	return clean_email
 
 
 def _generate_fast_track_username() -> str:

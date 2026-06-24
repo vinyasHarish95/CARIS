@@ -47,6 +47,35 @@ CREATE TABLE user_profiles (
 );
 ```
 
+### user_emails
+
+`user_emails` stores an optional per-user contact email. It is kept separate from
+`users` (which holds login/authorization data only) and from `user_profiles`
+(which requires a first and last name and so cannot hold an email for fast-track
+accounts that have no name). One row exists per account that has supplied an
+email; the absence of a row is what the account-page email nudge keys on.
+
+```sql
+CREATE TABLE user_emails (
+	user_id char(64) PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+	email text NOT NULL CHECK (
+		length(btrim(email)) > 0
+		AND length(email) <= 320
+		AND email ~ '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
+	),
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (updated_at >= created_at)
+);
+```
+
+Email is optional at account creation. Accounts without an email row see a
+persistent, non-dismissable nudge on `/home` pointing them to the account page,
+where they can add or update it. The CHECK is a deliberately permissive shape
+filter (single `@`, a dotted domain, no whitespace); `backend.auth._validate_email`
+is the primary validation.
+
 ### fast_track_users
 
 `fast_track_users` records accounts created by the low-friction fast-track page.
@@ -73,8 +102,15 @@ requires the current password.
 `user_data_consents` records the explicit data-use agreement that unlocks
 patient-facing CARIS access for `role = 'user'` accounts. Admin accounts do not
 use this gate. The current agreement covers storing typed input in plaintext for
-downstream debugging and research analysis. Passwords and other credentials are
+downstream debugging and research analysis, and accepting it also constitutes
+acceptance of the CARIS Terms of Service and Privacy Policy (see Legal Documents
+below). The text shown on `/agree` (`USER_DATA_CONSENT_TEXT`) is a plain-language
+TL;DR of the full ToS and Privacy Policy and must stay faithful to them; it is
+stored verbatim as the agreement record. Passwords and other credentials are
 still never stored in plaintext.
+`USER_DATA_CONSENT_VERSION` was bumped when this Terms/Privacy coupling was
+introduced; because the gate is version-scoped, bumping it re-prompts existing
+users to accept the current agreement.
 
 ```sql
 CREATE TABLE user_data_consents (
@@ -90,8 +126,10 @@ When an authenticated `role = 'user'` account has no row for the current
 agreement version, CARIS redirects browser requests to `/agree` and rejects JSON
 product requests with an agreement-required response. `/agree` shows the current
 text, requires the user to check "I agree", and then records the agreement
-before returning the user to their requested page. Admin accounts bypass
-`/agree`; a manual admin request to `/agree` redirects to the admin dashboard.
+before returning the user to their requested page. `/agree` links to `/terms`
+and `/privacy`, which are exempt from the consent gate so they remain readable
+before a user has agreed. Admin accounts bypass `/agree`; a manual admin request
+to `/agree` redirects to the admin dashboard.
 
 ---
 
@@ -134,6 +172,33 @@ not exist, the server creates it once and reuses it on future starts so routine
 server restarts do not invalidate existing session cookies.
 
 ---
+
+## Legal Documents
+
+The Terms of Service and Privacy Policy prose live in `terms/ToS.md` and
+`terms/PP.md` so they are easy to edit. The `/terms` and `/privacy` routes read
+those files on each request (no caching, per `policies/cache.md`) and render them
+client-side with the same `marked` + `DOMPurify` libraries the chat uses
+(`design_docs/system.md`). Both routes are public and are exempt from the
+`/agree` consent gate so they remain readable before a user has agreed; they are
+linked from the login, sign-up, fast-track, agreement, account, and home pages
+via a shared footer.
+
+Canonical version/effective-date metadata and the public contact address live in
+`config.py` (`TERMS_OF_SERVICE_VERSION`, `PRIVACY_POLICY_VERSION`, and
+`CONTACT_EMAIL`). The `{{CONTACT_EMAIL}}` token in the Markdown is substituted
+with `CONTACT_EMAIL` at render time so the contact email stays single-sourced in
+config rather than duplicated in the prose.
+
+## Account Deletion
+
+`role = 'user'` accounts can delete their own account from the account page. The
+action confirms in a dialog and then issues `DELETE FROM users`, which cascades to
+all per-user product tables (profile, email, fast-track, consent, memories, chats,
+admin preferences) while observability rows retain their history with `user_id`
+set to NULL (`ON DELETE SET NULL`). After deletion the session is cleared and the
+user is returned to the login page with a confirmation. Admin accounts are managed
+through `backend.users_cli` and have no self-service deletion.
 
 ## Sources
 

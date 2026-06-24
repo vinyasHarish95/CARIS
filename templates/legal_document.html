@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>{{ document_title }} - CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
+	<script type="module">
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
+	</script>
+</head>
+<body>
+	{% include "_navbar.html" %}
+	<main class="shell shell-narrow">
+		<article class="legal-document" aria-label="{{ document_title }}">
+			<div id="legal-document-body" class="legal-document-body">
+				<noscript>
+					<p class="notice notice-error">
+						This document needs JavaScript to display. Please enable JavaScript,
+						or contact us at {{ contact_email }} for a copy.
+					</p>
+				</noscript>
+			</div>
+		</article>
+	</main>
+	{% include "_footer.html" %}
+	<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.2/dist/purify.min.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/16.3.0/lib/marked.umd.min.js"></script>
+	<script>
+		// The document text is self-authored, trusted content from terms/*.md. It
+		// is rendered client-side with marked + DOMPurify, matching the chat
+		// renderer (design_docs/system.md approves these CDN libraries). tojson
+		// safely embeds the Markdown as a JS string.
+		const LEGAL_DOCUMENT_MARKDOWN = {{ document_markdown | tojson }};
+		const markedApi = window.marked?.parse
+			? window.marked
+			: (window.marked?.marked ?? window.marked);
+		markedApi.setOptions({ gfm: true, breaks: false });
+		const target = document.getElementById("legal-document-body");
+		if (target) {
+			target.innerHTML = DOMPurify.sanitize(markedApi.parse(LEGAL_DOCUMENT_MARKDOWN), {
+				ADD_ATTR: ["target", "rel"]
+			});
+		}
+	</script>
+</body>
+</html>

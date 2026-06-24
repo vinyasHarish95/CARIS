@@ -13,12 +13,15 @@ from backend.auth import (
 	change_user_password,
 	create_fast_track_user,
 	create_user,
+	delete_user_account,
 	fast_track_password_needs_set,
+	get_user_email,
 	get_user_profile,
 	has_user_data_consent,
 	load_user,
 	record_user_data_consent,
 	set_fast_track_user_password,
+	set_user_email,
 )
 from backend.entrypoint import create_app
 from backend.llm import LLMStructuredResponse, LLMUsage
@@ -46,6 +49,7 @@ TEST_TABLES = RagTableNames(
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_auth_users",
 	user_profiles="test_auth_user_profiles",
+	user_emails="test_auth_user_emails",
 	fast_track_users="test_auth_fast_track_users",
 	user_data_consents="test_auth_user_data_consents",
 	user_global_memories="test_auth_user_global_memories",
@@ -141,6 +145,83 @@ def test_create_and_authenticate_user_live_tables() -> None:
 			USER_DATA_CONSENT_TEXT,
 			CARIS_VERSION,
 		)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_user_email_set_get_update_and_validation_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+
+		# No email until one is supplied; this is what the account-page nudge keys on.
+		assert get_user_email(user.user_id, TEST_OBSERVABILITY_TABLES) is None
+
+		stored = set_user_email(
+			user.user_id, "  Patient@Example.com  ", TEST_OBSERVABILITY_TABLES
+		)
+		assert stored == "Patient@Example.com"  # trimmed, case preserved
+		assert (
+			get_user_email(user.user_id, TEST_OBSERVABILITY_TABLES)
+			== "Patient@Example.com"
+		)
+
+		# Re-saving upserts in place rather than erroring on the PK.
+		set_user_email(user.user_id, "new@example.org", TEST_OBSERVABILITY_TABLES)
+		assert (
+			get_user_email(user.user_id, TEST_OBSERVABILITY_TABLES)
+			== "new@example.org"
+		)
+
+		for bad in ["", "   ", "no-at-sign", "a@b", "spaces in@x.co", "x" * 318 + "@a.co"]:
+			with pytest.raises(AuthInputError):
+				set_user_email(user.user_id, bad, TEST_OBSERVABILITY_TABLES)
+		# A rejected update leaves the previously stored value intact.
+		assert (
+			get_user_email(user.user_id, TEST_OBSERVABILITY_TABLES)
+			== "new@example.org"
+		)
+
+		# Unknown / malformed user IDs do not resolve to or mutate any row.
+		assert get_user_email("z" * 64, TEST_OBSERVABILITY_TABLES) is None
+		with pytest.raises(AuthInputError):
+			set_user_email("z" * 64, "a@b.co", TEST_OBSERVABILITY_TABLES)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_delete_user_account_removes_account_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		set_user_email(user.user_id, "patient@example.com", TEST_OBSERVABILITY_TABLES)
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+
+		delete_user_account(user.user_id, TEST_OBSERVABILITY_TABLES)
+
+		assert load_user(user.user_id, TEST_OBSERVABILITY_TABLES) is None
+		assert get_user_email(user.user_id, TEST_OBSERVABILITY_TABLES) is None
+		assert not has_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+
+		# Deleting an account that no longer exists surfaces a clear error.
+		with pytest.raises(AuthInputError):
+			delete_user_account(user.user_id, TEST_OBSERVABILITY_TABLES)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
@@ -755,7 +836,13 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 		assert fast_track_response.status_code == 303
 		assert fast_track_response.headers["Location"].startswith("/agree?next=")
 		assert agree_page.status_code == 200
-		assert USER_DATA_CONSENT_TEXT.encode("utf-8") in agree_page.data
+		# The consent TL;DR renders as a real bulleted list, with links to the
+		# full Terms of Service and Privacy Policy beneath it.
+		assert b"In short" in agree_page.data
+		assert b"<li>" in agree_page.data
+		assert b"delete your account" in agree_page.data
+		assert b"Terms of Service" in agree_page.data
+		assert b"Privacy Policy" in agree_page.data
 		assert b"md-checkbox" in agree_page.data
 		assert agree_submit_response.status_code == 303
 		assert agree_submit_response.headers["Location"] == "/home"

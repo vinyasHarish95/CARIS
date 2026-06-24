@@ -33,6 +33,7 @@ TEST_TABLES = RagTableNames(
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_users",
 	user_profiles="test_user_profiles",
+	user_emails="test_user_emails",
 	fast_track_users="test_fast_track_users",
 	user_data_consents="test_user_data_consents",
 	user_global_memories="test_user_global_memories",
@@ -748,6 +749,17 @@ def test_observability_schema_preserves_turn_when_user_deleted() -> None:
 				conn.execute(
 					sql.SQL(
 						"""
+						INSERT INTO {} (user_id, email, caris_version)
+						VALUES (%s, %s, %s)
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_emails)
+					),
+					(user_id, "patient@example.com", CARIS_VERSION),
+				)
+				conn.execute(
+					sql.SQL(
+						"""
 						INSERT INTO {} (
 							turn_id,
 							user_id,
@@ -806,11 +818,17 @@ def test_observability_schema_preserves_turn_when_user_deleted() -> None:
 						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_data_consents)
 					)
 				).fetchone()
+				email_count = conn.execute(
+					sql.SQL("SELECT count(*) FROM {}").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.user_emails)
+					)
+				).fetchone()
 
 		assert row == (None,)
 		assert profile_count == (0,)
 		assert fast_track_count == (0,)
 		assert consent_count == (0,)
+		assert email_count == (0,)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

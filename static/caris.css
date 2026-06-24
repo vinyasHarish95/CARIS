@@ -396,7 +396,7 @@ md-checkbox {
 }
 
 .auth-card-wide {
-	width: min(100%, 560px);
+	width: min(100%, 660px);
 }
 
 .auth-card h1 {
@@ -2426,4 +2426,74 @@ details[open] > summary::before {
 	.escalations-threshold-form {
 		width: 100%;
 	}
+}
+
+.caris-footer {
+	border-top: 1px solid var(--caris-border);
+	margin-top: 32px;
+	padding: 20px 16px;
+}
+
+.caris-footer-links {
+	align-items: center;
+	color: #5b6b7d;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 18px;
+	justify-content: center;
+}
+
+.caris-footer-links a {
+	color: inherit;
+	font-size: 0.9rem;
+}
+
+.legal-document {
+	line-height: 1.6;
+}
+
+.legal-document h1 {
+	margin-top: 0;
+}
+
+.legal-document h2 {
+	margin-top: 1.75rem;
+}
+
+.legal-document ul {
+	padding-left: 1.25rem;
+}
+
+.legal-document li {
+	margin: 0.25rem 0;
+}
+
+.agreement-summary {
+	margin: 0 0 18px;
+	text-align: left;
+}
+
+.agreement-summary-intro {
+	margin: 0 0 8px;
+}
+
+.agreement-summary ul {
+	list-style: disc;
+	margin: 0;
+	padding-left: 1.25rem;
+}
+
+.agreement-summary li {
+	line-height: 1.5;
+	margin: 0.25rem 0;
+}
+
+.account-danger {
+	border-color: #e7c3c3;
+}
+
+.account-delete-button {
+	--md-outlined-button-label-text-color: #b3261e;
+	--md-outlined-button-icon-color: #b3261e;
+	--md-outlined-button-outline-color: #e7c3c3;
 }

@@ -92,6 +92,7 @@ DEFAULT_RAG_TABLES = RagTableNames()
 class ObservabilityTableNames:
 	users: str = "users"
 	user_profiles: str = "user_profiles"
+	user_emails: str = "user_emails"
 	fast_track_users: str = "fast_track_users"
 	user_data_consents: str = "user_data_consents"
 	user_global_memories: str = "user_global_memories"
@@ -116,6 +117,7 @@ class ObservabilityTableNames:
 		for table_name in (
 			self.users,
 			self.user_profiles,
+			self.user_emails,
 			self.fast_track_users,
 			self.user_data_consents,
 			self.user_global_memories,
@@ -427,6 +429,7 @@ def initialize_observability_schema(
 		conn.execute(_create_user_global_memories_table_sql(tables))
 		conn.execute(_create_user_personal_memories_table_sql(tables))
 		conn.execute(_create_user_profiles_table_sql(tables))
+		conn.execute(_create_user_emails_table_sql(tables))
 		conn.execute(_create_fast_track_users_table_sql(tables))
 		conn.execute(_create_simple_chats_table_sql(tables))
 		for migration_sql in _migrate_simple_chats_table_sql(tables):
@@ -685,6 +688,7 @@ def drop_observability_schema(
 			tables.user_global_memories,
 			tables.user_data_consents,
 			tables.fast_track_users,
+			tables.user_emails,
 			tables.user_profiles,
 			tables.users,
 		):
@@ -731,6 +735,7 @@ def observability_schema_exists(
 	table_names = (
 		tables.users,
 		tables.user_profiles,
+		tables.user_emails,
 		tables.fast_track_users,
 		tables.user_data_consents,
 		tables.user_global_memories,
@@ -874,6 +879,13 @@ def _observability_required_columns(
 			"last_name",
 			"created_at",
 			"updated_at",
+		),
+		tables.user_emails: (
+			"user_id",
+			"email",
+			"created_at",
+			"updated_at",
+			"caris_version",
 		),
 		tables.fast_track_users: ("user_id", "created_at", "password_set_at"),
 		tables.user_data_consents: (
@@ -1364,6 +1376,37 @@ def _create_user_profiles_table_sql(
 		"""
 	).format(
 		sql.Identifier(tables.user_profiles),
+		sql.Identifier(tables.users),
+	)
+
+
+def _create_user_emails_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	# Optional per-user contact email, kept separate from `users` (login/authz
+	# only) and `user_profiles` (which requires first/last name and so cannot hold
+	# email for fast-track accounts that have no name). One row per account that
+	# has supplied an email; absence of a row is what the account-page nudge keys
+	# on. The regex is a deliberately permissive shape check (single '@', a dotted
+	# domain, no whitespace), with Python `_validate_email` as the primary guard;
+	# a raw Python string keeps the POSIX `\.` literal-dot intact.
+	return sql.SQL(
+		r"""
+		CREATE TABLE IF NOT EXISTS {} (
+			user_id char(64) PRIMARY KEY REFERENCES {}(user_id) ON DELETE CASCADE,
+			email text NOT NULL CHECK (
+				length(btrim(email)) > 0
+				AND length(email) <= 320
+				AND email ~ '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
+			),
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (updated_at >= created_at)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.user_emails),
 		sql.Identifier(tables.users),
 	)
 

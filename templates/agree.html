@@ -18,7 +18,22 @@
 			{% if error %}
 				<p class="error">{{ error }}</p>
 			{% endif %}
-			<p class="notice">{{ agreement_text }}</p>
+			<div class="agreement-summary">
+				{% if agreement_intro %}
+					<p class="agreement-summary-intro">{{ agreement_intro }}</p>
+				{% endif %}
+				<ul>
+					{% for point in agreement_points %}
+						<li>{{ point }}</li>
+					{% endfor %}
+				</ul>
+			</div>
+			<p class="agreement-links">
+				For the full terms, please read our
+				<a href="{{ url_for('terms') }}" target="_blank" rel="noopener">Terms of Service</a>
+				and
+				<a href="{{ url_for('privacy') }}" target="_blank" rel="noopener">Privacy Policy</a>.
+			</p>
 			<form id="agree-form" method="post" action="{{ url_for('agree') }}">
 				{% if next_path %}
 					<input type="hidden" name="next" value="{{ next_path }}">
@@ -35,5 +50,6 @@
 			</form>
 		</main>
 	</div>
+	{% include "_footer.html" %}
 </body>
 </html>

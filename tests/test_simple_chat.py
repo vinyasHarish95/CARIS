@@ -73,6 +73,7 @@ TEST_TABLES = RagTableNames(
 TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_simple_chat_users",
 	user_profiles="test_simple_chat_user_profiles",
+	user_emails="test_simple_chat_user_emails",
 	fast_track_users="test_simple_chat_fast_track_users",
 	user_data_consents="test_simple_chat_user_data_consents",
 	user_global_memories="test_simple_chat_user_global_memories",

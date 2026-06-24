@@ -24,11 +24,14 @@ from backend.auth import (
 	change_user_password,
 	current_user,
 	current_user_id,
+	delete_user_account,
 	fast_track_password_needs_set,
+	get_user_email,
 	get_user_profile,
 	login_required,
 	register_auth_routes,
 	set_fast_track_user_password,
+	set_user_email,
 )
 from backend.observability import write_chat_turn_observation
 from backend.rag import (
@@ -56,14 +59,19 @@ from backend.simple_chat import (
 	register_simple_chat_routes,
 )
 from config import (
+	CONTACT_EMAIL,
+	CONTACT_EMAIL_TOKEN,
 	EMBEDDING_MODEL_SLUG,
 	FAST_TRACK_ENABLED_DEFAULT,
 	FAST_TRACK_ENABLED_ENV,
 	MAX_REQUEST_BODY_BYTES,
 	MAX_REQUEST_HEADER_BYTES,
+	PRIVACY_POLICY_FILENAME,
 	SESSION_COOKIE_SECURE_DEFAULT,
 	SESSION_COOKIE_SECURE_ENV,
 	SESSION_REFRESH_DAYS,
+	TERMS_DIR,
+	TERMS_OF_SERVICE_FILENAME,
 	WAITRESS_THREADS_DEFAULT,
 	WAITRESS_THREADS_ENV,
 )
@@ -304,6 +312,7 @@ def create_app(
 			"user": current_user(),
 			"auth_enabled": app.config["CARIS_AUTH_ENABLED"],
 			"fast_track_enabled": app.config["CARIS_FAST_TRACK_ENABLED"],
+			"contact_email": CONTACT_EMAIL,
 		}
 
 	@app.after_request
@@ -366,6 +375,10 @@ def create_app(
 			key=lambda chat: (chat.created_at, chat.chat_id),
 			reverse=True,
 		)
+		# Nudge accounts with no contact email to add one. Unlike the welcome
+		# intro this banner is not dismissable; it disappears once an email is
+		# saved. Fast-track accounts in particular start with no email at all.
+		show_email_nudge = user is not None and get_user_email(user_id, observability_tables) is None
 		return render_template(
 			"home.html",
 			chats=chats,
@@ -374,6 +387,7 @@ def create_app(
 			archived_chat_sections=group_chat_list_by_created_date(archived_chats),
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 			show_home_intro=not bool(session.get(HOME_INTRO_DISMISSED_SESSION_KEY)),
+			show_email_nudge=show_email_nudge,
 		)
 
 	@app.post("/home/intro-dismiss")
@@ -405,34 +419,45 @@ def create_app(
 				form_data = form_data or {}
 				if not hasattr(form_data, "get"):
 					form_data = {}
-				new_password = form_data.get("new_password", "")
-				confirm_password = form_data.get("confirm_password", "")
-				if not isinstance(new_password, str):
-					new_password = ""
-				if not isinstance(confirm_password, str):
-					confirm_password = ""
-				if new_password != confirm_password:
-					error = "Passwords do not match."
-				else:
+				action = form_data.get("action", "password")
+				if action == "email":
+					email_value = form_data.get("email", "")
+					if not isinstance(email_value, str):
+						email_value = ""
 					try:
-						if password_needs_set:
-							set_fast_track_user_password(
-								user.user_id,
-								new_password,
-								observability_tables,
-							)
-							success = "Password set."
-						else:
-							current_password = form_data.get("current_password", "")
-							change_user_password(
-								user.user_id,
-								current_password if isinstance(current_password, str) else "",
-								new_password,
-								observability_tables,
-							)
-							success = "Password changed."
+						set_user_email(user.user_id, email_value, observability_tables)
+						success = "Email saved."
 					except AuthInputError as exc:
 						error = str(exc)
+				else:
+					new_password = form_data.get("new_password", "")
+					confirm_password = form_data.get("confirm_password", "")
+					if not isinstance(new_password, str):
+						new_password = ""
+					if not isinstance(confirm_password, str):
+						confirm_password = ""
+					if new_password != confirm_password:
+						error = "Passwords do not match."
+					else:
+						try:
+							if password_needs_set:
+								set_fast_track_user_password(
+									user.user_id,
+									new_password,
+									observability_tables,
+								)
+								success = "Password set."
+							else:
+								current_password = form_data.get("current_password", "")
+								change_user_password(
+									user.user_id,
+									current_password if isinstance(current_password, str) else "",
+									new_password,
+									observability_tables,
+								)
+								success = "Password changed."
+						except AuthInputError as exc:
+							error = str(exc)
 				password_needs_set = fast_track_password_needs_set(
 					user.user_id,
 					observability_tables,
@@ -444,15 +469,66 @@ def create_app(
 					{
 						"status": "ok",
 						"password_needs_set": password_needs_set,
+						"email": (
+							get_user_email(user.user_id, observability_tables)
+							if user
+							else None
+						),
 					}
 				)
 
+		email = get_user_email(user.user_id, observability_tables) if user else None
+		# Self-service deletion is offered to patient accounts only; admin accounts
+		# are managed through backend.users_cli.
+		can_delete_account = user is not None and user.role == "user"
 		return render_template(
 			"account.html",
 			profile=profile,
+			email=email,
 			password_needs_set=password_needs_set,
+			can_delete_account=can_delete_account,
 			error=error,
 			success=success,
+		)
+
+	@app.post("/account/delete")
+	@login_required
+	def delete_account():
+		user = current_user()
+		if user is None:
+			if request.is_json:
+				return jsonify({"error": "Authentication is required."}), 400
+			return redirect(url_for("login"), code=303)
+		if user.role != "user":
+			message = "Admin accounts cannot be deleted here."
+			if request.is_json:
+				return jsonify({"error": message}), 403
+			return redirect(url_for("account"), code=303)
+		try:
+			delete_user_account(user.user_id, observability_tables)
+		except AuthInputError as exc:
+			if request.is_json:
+				return jsonify({"error": str(exc)}), 400
+			return redirect(url_for("account"), code=303)
+		session.clear()
+		if request.is_json:
+			return jsonify({"status": "ok", "deleted": True})
+		return redirect(url_for("login", account_deleted=1), code=303)
+
+	@app.get("/terms")
+	def terms():
+		return render_template(
+			"legal_document.html",
+			document_title="Terms of Service",
+			document_markdown=_read_legal_document(TERMS_OF_SERVICE_FILENAME),
+		)
+
+	@app.get("/privacy")
+	def privacy():
+		return render_template(
+			"legal_document.html",
+			document_title="Privacy Policy",
+			document_markdown=_read_legal_document(PRIVACY_POLICY_FILENAME),
 		)
 
 	@app.get("/rag/status")
@@ -479,6 +555,16 @@ def _prefers_html() -> bool:
 		accept.accept_html
 		and accept["text/html"] >= accept["application/json"]
 	)
+
+
+def _read_legal_document(filename: str) -> str:
+	# Read the Terms of Service / Privacy Policy Markdown straight from terms/ on
+	# each request (no caching, per policies/cache.md) so edits to the prose are
+	# picked up without a restart. The {{CONTACT_EMAIL}} token is substituted here
+	# so the contact address stays single-sourced in config.CONTACT_EMAIL.
+	repo_root = Path(__file__).resolve().parents[1]
+	text = (repo_root / TERMS_DIR / filename).read_text(encoding="utf-8")
+	return text.replace(CONTACT_EMAIL_TOKEN, CONTACT_EMAIL)
 
 
 def run_rag_setup() -> RagIngestionResult:

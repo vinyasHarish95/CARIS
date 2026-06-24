@@ -54,6 +54,16 @@
 					</md-filled-button>
 				</form>
 			</section>
+			{% if user.role == 'user' %}
+			<section class="panel" aria-label="Care details">
+				<h2>Your care details</h2>
+				<p>Tell CARIS about your surgery and home situation so it can tailor its support. You can submit updates anytime, or just mention changes in a chat.</p>
+				<md-outlined-button href="{{ url_for('onboarding') }}">
+					<md-icon slot="icon">assignment</md-icon>
+					Update care details
+				</md-outlined-button>
+			</section>
+			{% endif %}
 			<section class="panel" aria-label="{{ 'Set password' if password_needs_set else 'Change password' }}">
 				<form class="account-form" method="post" action="{{ url_for('account') }}">
 					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

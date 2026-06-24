@@ -609,6 +609,83 @@ md-checkbox {
 	white-space: nowrap;
 }
 
+/* Onboarding nudge: the amber variant signals the higher-priority "core facts
+   still missing" state, visually distinct from the blue welcome/email banners
+   (which reuse .home-intro as-is). */
+.onboarding-nudge-amber {
+	background: #fff8ec;
+	border-color: #f3d28a;
+}
+
+.onboarding-nudge-amber .home-intro-mark {
+	background: rgba(255, 255, 255, 0.8);
+	border-color: #f3d28a;
+}
+
+.onboarding-nudge-amber .home-intro-start {
+	background: rgba(255, 255, 255, 0.62);
+	border-color: #f3d28a;
+	color: #6b4e16;
+}
+
+.onboarding-nudge-amber .home-intro-start md-icon,
+.onboarding-nudge-amber .home-intro-start strong {
+	color: #b9821a;
+}
+
+/* Onboarding survey form (templates/onboarding.html). */
+.onboarding-intro {
+	margin: 0 0 12px;
+}
+
+.onboarding-note {
+	background: #f2f8ff;
+	border: 1px solid #c9defd;
+	border-radius: var(--md-sys-shape-corner-small);
+	color: #27415f;
+	margin: 0 0 16px;
+	padding: 10px 12px;
+}
+
+.onboarding-form {
+	display: grid;
+	gap: 22px;
+}
+
+.onboarding-group {
+	border: 0;
+	display: grid;
+	gap: 10px;
+	margin: 0;
+	min-width: 0;
+	padding: 0;
+}
+
+.onboarding-group legend,
+.onboarding-label {
+	font-weight: 650;
+	padding: 0;
+}
+
+.radio-row {
+	align-items: center;
+	display: flex;
+	gap: 10px;
+}
+
+.onboarding-readonly {
+	color: var(--caris-muted);
+	margin: 0;
+}
+
+.onboarding-actions {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin-top: 4px;
+}
+
 .chat-row {
 	align-items: center;
 	border-bottom: 1px solid var(--caris-border);

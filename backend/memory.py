@@ -37,6 +37,10 @@ class GlobalMemoryItem:
 	memory_id: str
 	content: str
 	updated_at: datetime
+	# Anchored items (deletable=False) are redacted in place rather than removed on a
+	# delete, so their memory_id stays a durable handle (see ANCHORED_MEMORY_TOMBSTONE
+	# and backend/onboarding.py). Default True preserves ordinary CARIS memory behavior.
+	deletable: bool = True
 
 	def as_prompt_item(self) -> dict[str, str]:
 		return {
@@ -48,11 +52,21 @@ class GlobalMemoryItem:
 		}
 
 
+# Content an anchored (deletable=False) memory row is set to when a delete is
+# requested, instead of removing the row, so its memory_id remains a durable handle.
+# Non-empty (the DB CHECK requires it) and reads as inert to CARIS.
+ANCHORED_MEMORY_TOMBSTONE = "(This detail was removed at the user's request.)"
+
+
 @dataclass(frozen=True)
 class GlobalMemoryUpdate:
 	memory_id: str
 	operation: GlobalMemoryOperation
 	content: str
+	# Meaningful for "new" and "upd": when False the row becomes anchored
+	# (redacted, never hard-deleted by CARIS). Default True preserves ordinary
+	# CARIS memory behavior and does not make an existing anchored row deletable.
+	deletable: bool = True
 
 
 class GlobalMemoryStore:
@@ -90,9 +104,11 @@ class GlobalMemoryStore:
 						memory_id=memory_id,
 						content=replace_nul_chars(update.content),
 						updated_at=now,
+						deletable=update.deletable,
 					)
 				elif update.operation == "upd":
-					if update.memory_id not in user_items:
+					existing = user_items.get(update.memory_id)
+					if existing is None:
 						raise GlobalMemoryError(
 							f"global memory update references missing ID: {update.memory_id}"
 						)
@@ -100,13 +116,23 @@ class GlobalMemoryStore:
 						memory_id=update.memory_id,
 						content=replace_nul_chars(update.content),
 						updated_at=now,
+						deletable=existing.deletable and update.deletable,
 					)
 				elif update.operation == "del":
-					if update.memory_id not in user_items:
+					existing = user_items.get(update.memory_id)
+					if existing is None:
 						raise GlobalMemoryError(
 							f"global memory delete references missing ID: {update.memory_id}"
 						)
-					del user_items[update.memory_id]
+					if existing.deletable:
+						del user_items[update.memory_id]
+					else:
+						user_items[update.memory_id] = GlobalMemoryItem(
+							memory_id=update.memory_id,
+							content=ANCHORED_MEMORY_TOMBSTONE,
+							updated_at=now,
+							deletable=False,
+						)
 				else:
 					raise GlobalMemoryError(
 						f"unknown global memory operation: {update.operation}"
@@ -146,6 +172,7 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 				memory_id=row[0],
 				content=row[1],
 				updated_at=row[2],
+				deletable=row[3],
 			)
 			for row in rows
 		]
@@ -168,6 +195,7 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 				memory_id=row[0],
 				content=row[1],
 				updated_at=row[2],
+				deletable=row[3],
 			)
 			for row in rows
 		]
@@ -176,7 +204,7 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 		return conn.execute(
 			sql.SQL(
 				"""
-				SELECT memory_id, content, updated_at
+				SELECT memory_id, content, updated_at, deletable
 				FROM {}
 				WHERE user_id = %s
 				ORDER BY updated_at, memory_id
@@ -202,7 +230,8 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 						UPDATE {}
 						SET content = %s,
 							updated_at = now(),
-							caris_version = %s
+							caris_version = %s,
+							deletable = deletable AND %s
 						WHERE user_id = %s
 						AND memory_id = %s
 						RETURNING memory_id
@@ -211,6 +240,7 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 					(
 						replace_nul_chars(update.content),
 						CARIS_VERSION,
+						update.deletable,
 						user_id,
 						update.memory_id,
 					),
@@ -221,20 +251,44 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 					)
 				continue
 			if update.operation == "del":
-				row = conn.execute(
+				existing = conn.execute(
 					sql.SQL(
-						"""
-						DELETE FROM {}
-						WHERE user_id = %s
-						AND memory_id = %s
-						RETURNING memory_id
-						"""
+						"SELECT deletable FROM {} WHERE user_id = %s AND memory_id = %s"
 					).format(sql.Identifier(self.memory_table)),
 					(user_id, update.memory_id),
 				).fetchone()
-				if row is None:
+				if existing is None:
 					raise GlobalMemoryError(
 						f"global memory delete references missing ID: {update.memory_id}"
+					)
+				if existing[0] is False:
+					# Anchored row: redact in place so its memory_id stays a durable
+					# handle (e.g. onboarding-seeded facts). See backend/onboarding.py.
+					params = (
+						ANCHORED_MEMORY_TOMBSTONE,
+						CARIS_VERSION,
+						user_id,
+						update.memory_id,
+					)
+					conn.execute(
+						sql.SQL(
+							"""
+							UPDATE {}
+							SET content = %s,
+								updated_at = now(),
+								caris_version = %s
+							WHERE user_id = %s
+							AND memory_id = %s
+							"""
+						).format(sql.Identifier(self.memory_table)),
+						params,
+					)
+				else:
+					conn.execute(
+						sql.SQL(
+							"DELETE FROM {} WHERE user_id = %s AND memory_id = %s"
+						).format(sql.Identifier(self.memory_table)),
+						(user_id, update.memory_id),
 					)
 				continue
 			raise GlobalMemoryError(
@@ -257,14 +311,21 @@ class PostgresGlobalMemoryStore(GlobalMemoryStore):
 						user_id,
 						memory_id,
 						content,
-						caris_version
+						caris_version,
+						deletable
 					)
-					VALUES (%s, %s, %s, %s)
+					VALUES (%s, %s, %s, %s, %s)
 					ON CONFLICT (user_id, memory_id) DO NOTHING
 					RETURNING memory_id
 					"""
 				).format(sql.Identifier(self.memory_table)),
-				(user_id, memory_id, replace_nul_chars(update.content), CARIS_VERSION),
+				(
+					user_id,
+					memory_id,
+					replace_nul_chars(update.content),
+					CARIS_VERSION,
+					update.deletable,
+				),
 			).fetchone()
 			if row is not None:
 				return

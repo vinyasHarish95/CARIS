@@ -2,7 +2,7 @@
 name = "caris"
 # IMPORTANT: Keep this exactly in sync with CARIS_VERSION in version.py.
 # Bump both values together for any release/substantive code-version change.
-version = "0.13.0"
+version = "0.14.0"
 description = "Connections and Adaptive Responses Information System: a retrieval-augmented assistant supporting older adults through the outpatient total joint replacement process."
 readme = "README.md"
 requires-python = "==3.13.13"

@@ -411,10 +411,10 @@ def delete_user_account(
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 ) -> None:
 	# Deleting the users row cascades to all per-user product tables (profile,
-	# email, fast-track, consent, memories, chats, admin prefs) via ON DELETE
-	# CASCADE, while observability rows keep their history with user_id set to
-	# NULL (ON DELETE SET NULL). This is the self-service deletion the Privacy
-	# Policy promises.
+	# email, onboarding, fast-track, consent, memories, chats, admin prefs) via
+	# ON DELETE CASCADE, while observability rows keep their history with user_id
+	# set to NULL (ON DELETE SET NULL). This is the self-service deletion the
+	# Privacy Policy promises.
 	tables.validate()
 	if not _is_hex_id(user_id):
 		raise AuthInputError("User not found.")

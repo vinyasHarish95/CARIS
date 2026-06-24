@@ -76,6 +76,34 @@ where they can add or update it. The CHECK is a deliberately permissive shape
 filter (single `@`, a dotted domain, no whitespace); `backend.auth._validate_email`
 is the primary validation.
 
+### user_onboarding
+
+`user_onboarding` records onboarding-survey *flow metadata* -- never the answers
+themselves. The initial survey (see Onboarding below) captures a small set of
+high-value facts and seeds them into per-user GlobalMemory; this table only tracks
+which questions have been answered, the `memory_id` of the GlobalMemory item
+seeded for each, the chosen patient/caregiver role, and whether the user dismissed
+the optional follow-up. Keeping the metadata here (and the answers in memory) lets
+the `/home` onboarding nudge choose its state without reading free-text memory on
+every request.
+
+```sql
+CREATE TABLE user_onboarding (
+	user_id char(64) PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+	progress jsonb NOT NULL DEFAULT '{}'::jsonb,
+	optional_dismissed boolean NOT NULL DEFAULT false,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (jsonb_typeof(progress) = 'object'),
+	CHECK (updated_at >= created_at)
+);
+```
+
+`progress` is shaped as `{"fields": {"<field>": {"answered": true, "memory_id":
+"<8 hex>"}}}`, and the `role` field entry also stores its chosen value. One row
+exists per account that has saved or dismissed any onboarding step.
+
 ### fast_track_users
 
 `fast_track_users` records accounts created by the low-friction fast-track page.
@@ -147,6 +175,45 @@ separate flow.
 
 ---
 
+## Onboarding
+
+After consent, patient (`role = 'user'`) accounts are invited to complete a short
+onboarding survey that captures high-ROI context: whether the user is the patient
+or a caregiver, the patient's name (and the caregiver's, when applicable), the
+surgery (hip/knee, one/both, and -- for a single joint -- which side), the home
+situation during recovery, and the planned surgery date. The hospital is fixed
+(Women's College Hospital) and shown read-only. Admin accounts do not onboard.
+
+**Nothing is mandatory.** Every field is skippable and the survey is surfaced
+through a persistent `/home` nudge, never a hard gate:
+
+- **Amber (non-dismissable)** while the core facts (role + name) are missing.
+- **Blue (dismissable)** once the core facts are saved but optional facts remain;
+  the user can choose "Don't ask about the rest" to stop it.
+- **Gone** once everything is saved or the optional nudge is dismissed.
+
+The onboarding nudge takes precedence over the email nudge, so `/home` shows at
+most one of the two at a time.
+
+**Storage and editing.** Answers are seeded directly into per-user GlobalMemory
+(see `design_docs/memory.md`) so they shape every future chat turn; there is no
+structured copy of the answers. Editing is therefore conversational -- the user
+tells CARIS ("my surgery moved to ...") and normal memory maintenance updates it
+-- or they re-open the form from the account page, which updates the same memory
+items in place. Each field's `memory_id` is tracked in `user_onboarding`, so
+re-saving never duplicates items and leaving a field blank leaves it untouched.
+The form opens blank rather than reading free-text memory back into structured
+controls; it is a write/update surface, not a full profile editor. Onboarding
+memory items are anchored so chat-requested deletion redacts the row in place
+rather than removing the `memory_id` that `user_onboarding` needs for future
+form re-submits. For caregiver accounts the seeded memory makes clear that the
+account holder is the caregiver and records the patient's name separately, so
+CARIS addresses the caregiver appropriately. The survey parsing, memory seeding,
+and nudge-state logic live in `backend/onboarding.py`; the routes are in
+`backend/entrypoint.py`.
+
+---
+
 ## Session Lifetime
 
 `SESSION_REFRESH_DAYS` is intentionally set to 365. Flask accepts this as a
@@ -194,11 +261,12 @@ config rather than duplicated in the prose.
 
 `role = 'user'` accounts can delete their own account from the account page. The
 action confirms in a dialog and then issues `DELETE FROM users`, which cascades to
-all per-user product tables (profile, email, fast-track, consent, memories, chats,
-admin preferences) while observability rows retain their history with `user_id`
-set to NULL (`ON DELETE SET NULL`). After deletion the session is cleared and the
-user is returned to the login page with a confirmation. Admin accounts are managed
-through `backend.users_cli` and have no self-service deletion.
+all per-user product tables (profile, email, onboarding, fast-track, consent,
+memories, chats, admin preferences) while observability rows retain their history
+with `user_id` set to NULL (`ON DELETE SET NULL`). After deletion the session is
+cleared and the user is returned to the login page with a confirmation. Admin
+accounts are managed through `backend.users_cli` and have no self-service
+deletion.
 
 ## Sources
 

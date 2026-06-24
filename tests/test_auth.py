@@ -50,6 +50,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_auth_users",
 	user_profiles="test_auth_user_profiles",
 	user_emails="test_auth_user_emails",
+	user_onboarding="test_auth_user_onboarding",
 	fast_track_users="test_auth_fast_track_users",
 	user_data_consents="test_auth_user_data_consents",
 	user_global_memories="test_auth_user_global_memories",

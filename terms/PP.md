@@ -1,6 +1,6 @@
 # CARIS Privacy Policy
 
-**Effective:** June 11, 2026
+**Effective:** June 23, 2026
 
 This Policy is only applicable for individuals in Canada.
 
@@ -69,13 +69,19 @@ and services (collectively, the "Services").
 
 We collect personal data relating to you ("Personal Information") as follows.
 
+If you use our Services as a caregiver on behalf of a patient, you represent that
+you are authorized to provide us with the patient's Personal Information and
+Personal Health Information, and references to "you" and "your" in this Policy
+include, where applicable, the patient you support.
+
 **Personal Information You Provide.** We collect Personal Information when you
 create an account to use our Services or when you communicate with us:
 
 - **Account Information:** When you create an account, we collect information
   associated with your account. Depending on how your account is created and what
-  you choose to provide, this may include your name, email address, date of
-  surgery, and type of surgery ("Account Information").
+  you choose to provide, this may include your name (and, if you are a caregiver,
+  the patient's name), email address, date of surgery, and type of surgery
+  ("Account Information").
 - **User Content:** We collect the Personal Information you provide as input to
   our Services ("Content"), such as the messages you type or dictate by voice to
   the chatbot.
@@ -252,7 +258,7 @@ Commissioner of Ontario.
 
 ## Changes to This Policy
 
-We last updated this Policy on June 11, 2026. We reserve the right to amend this
+We last updated this Policy on June 23, 2026. We reserve the right to amend this
 Policy at any time to account for changes in applicable law or our practices. It
 is our policy to post any changes we make to this Policy on this page. It is your
 responsibility to periodically review this Policy to ensure you remain aware of

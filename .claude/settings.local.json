@@ -11,5 +11,6 @@
       "Bash(uv run *)",
       "WebFetch(domain:docs.pypi.org)"
     ]
-  }
+  },
+  "spinnerTipsEnabled": false
 }

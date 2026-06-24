@@ -93,6 +93,7 @@ class ObservabilityTableNames:
 	users: str = "users"
 	user_profiles: str = "user_profiles"
 	user_emails: str = "user_emails"
+	user_onboarding: str = "user_onboarding"
 	fast_track_users: str = "fast_track_users"
 	user_data_consents: str = "user_data_consents"
 	user_global_memories: str = "user_global_memories"
@@ -118,6 +119,7 @@ class ObservabilityTableNames:
 			self.users,
 			self.user_profiles,
 			self.user_emails,
+			self.user_onboarding,
 			self.fast_track_users,
 			self.user_data_consents,
 			self.user_global_memories,
@@ -428,8 +430,11 @@ def initialize_observability_schema(
 		conn.execute(_create_user_data_consents_table_sql(tables))
 		conn.execute(_create_user_global_memories_table_sql(tables))
 		conn.execute(_create_user_personal_memories_table_sql(tables))
+		for migration_sql in _migrate_user_memory_tables_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(_create_user_profiles_table_sql(tables))
 		conn.execute(_create_user_emails_table_sql(tables))
+		conn.execute(_create_user_onboarding_table_sql(tables))
 		conn.execute(_create_fast_track_users_table_sql(tables))
 		conn.execute(_create_simple_chats_table_sql(tables))
 		for migration_sql in _migrate_simple_chats_table_sql(tables):
@@ -688,6 +693,7 @@ def drop_observability_schema(
 			tables.user_global_memories,
 			tables.user_data_consents,
 			tables.fast_track_users,
+			tables.user_onboarding,
 			tables.user_emails,
 			tables.user_profiles,
 			tables.users,
@@ -736,6 +742,7 @@ def observability_schema_exists(
 		tables.users,
 		tables.user_profiles,
 		tables.user_emails,
+		tables.user_onboarding,
 		tables.fast_track_users,
 		tables.user_data_consents,
 		tables.user_global_memories,
@@ -887,6 +894,14 @@ def _observability_required_columns(
 			"updated_at",
 			"caris_version",
 		),
+		tables.user_onboarding: (
+			"user_id",
+			"progress",
+			"optional_dismissed",
+			"created_at",
+			"updated_at",
+			"caris_version",
+		),
 		tables.fast_track_users: ("user_id", "created_at", "password_set_at"),
 		tables.user_data_consents: (
 			"user_id",
@@ -899,6 +914,7 @@ def _observability_required_columns(
 			"user_id",
 			"memory_id",
 			"content",
+			"deletable",
 			"created_at",
 			"updated_at",
 			"caris_version",
@@ -907,6 +923,7 @@ def _observability_required_columns(
 			"user_id",
 			"memory_id",
 			"content",
+			"deletable",
 			"created_at",
 			"updated_at",
 			"caris_version",
@@ -1348,6 +1365,7 @@ def _create_user_memory_table_sql(
 			user_id char(64) NOT NULL REFERENCES {}(user_id) ON DELETE CASCADE,
 			memory_id char(8) NOT NULL CHECK (memory_id ~ '^[0-9a-f]{{8}}$'),
 			content text NOT NULL CHECK (length(btrim(content)) > 0),
+			deletable boolean NOT NULL DEFAULT true,
 			created_at timestamptz NOT NULL DEFAULT now(),
 			updated_at timestamptz NOT NULL DEFAULT now(),
 			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
@@ -1359,6 +1377,26 @@ def _create_user_memory_table_sql(
 		sql.Identifier(table_name),
 		sql.Identifier(tables.users),
 	)
+
+
+def _migrate_user_memory_tables_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	return (
+		_migrate_user_memory_deletable_sql(tables.user_global_memories),
+		_migrate_user_memory_deletable_sql(tables.user_personal_memories),
+	)
+
+
+def _migrate_user_memory_deletable_sql(table_name: str) -> sql.Composed:
+	# Existing memory rows remain normally deletable. Onboarding-seeded rows are
+	# explicitly inserted/updated with deletable=false so their IDs stay durable.
+	return sql.SQL(
+		"""
+		ALTER TABLE {}
+		ADD COLUMN IF NOT EXISTS deletable boolean NOT NULL DEFAULT true
+		"""
+	).format(sql.Identifier(table_name))
 
 
 def _create_user_profiles_table_sql(
@@ -1407,6 +1445,36 @@ def _create_user_emails_table_sql(
 		"""
 	).format(
 		sql.Identifier(tables.user_emails),
+		sql.Identifier(tables.users),
+	)
+
+
+def _create_user_onboarding_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	# Onboarding flow metadata only: which initial-survey questions the user has
+	# answered (and the memory_id of the GlobalMemory item seeded for each), the
+	# chosen patient/caregiver role, and whether they dismissed the optional
+	# follow-up. The actual answers (name, surgery, living situation, date) live in
+	# per-user GlobalMemory, not here; this record exists so the /home onboarding
+	# nudge can choose its state cheaply without reading free-text memory. One row
+	# per account that has started onboarding; absence of a row means nothing has
+	# been answered yet. See backend/onboarding.py and design_docs/users.md.
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			user_id char(64) PRIMARY KEY REFERENCES {}(user_id) ON DELETE CASCADE,
+			progress jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			optional_dismissed boolean NOT NULL DEFAULT false,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (jsonb_typeof(progress) = 'object'),
+			CHECK (updated_at >= created_at)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.user_onboarding),
 		sql.Identifier(tables.users),
 	)
 

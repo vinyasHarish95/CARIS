@@ -62,12 +62,33 @@ No max item count, max item length, or other hard memory limits are specified.
 
 Global memory may be stored in plaintext.
 
+Each memory row carries a `deletable` flag. Ordinary CARIS-authored memory uses
+`deletable = true`: a `__del` operation removes the row. Anchored memory uses
+`deletable = false`: a `__del` operation redacts the row in place with a neutral
+removed-detail sentinel, preserving the `memory_id`. Account deletion still
+deletes all memory rows through the `users` cascade.
+
 ## Integration
 
 Memory maintenance is a responsibility and contract of every `response_to_user`
 call. Add a new key, `"global_memory_updates"`, in `response_to_user`; use an
 empty object when there are no updates to apply. Apply any changes after the
 turn ends.
+
+## Onboarding seeding
+
+The onboarding survey (see `design_docs/users.md`) is the one writer of
+GlobalMemory outside the per-turn `response_to_user` contract. On submit it seeds
+one concise GlobalMemory item per answered field directly, via the store's
+in-transaction `apply_updates`, so a patient's first chat is already
+contextualized without an interview. Re-submitting the form updates those same
+items in place -- the `memory_id` seeded for each field is recorded in the
+`user_onboarding` table -- so it never duplicates entries, and any later chat
+edits to a field left blank on re-submit are preserved. Seeded onboarding facts
+are anchored (`deletable = false`) so chat-requested deletion redacts rather
+than removes them; this keeps the form's metadata pointer valid for later
+re-submits. CARIS may still update the anchored content as the user mentions
+changes.
 
 # PersonalContextMemory
 

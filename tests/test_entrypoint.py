@@ -49,6 +49,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_entrypoint_users",
 	user_profiles="test_entrypoint_user_profiles",
 	user_emails="test_entrypoint_user_emails",
+	user_onboarding="test_entrypoint_user_onboarding",
 	fast_track_users="test_entrypoint_fast_track_users",
 	user_data_consents="test_entrypoint_user_data_consents",
 	user_global_memories="test_entrypoint_user_global_memories",
@@ -121,11 +122,30 @@ def test_terms_and_privacy_pages_render_and_substitute_contact_email() -> None:
 	# verbatim in the response body.
 	assert "CARIS Terms of Service" in terms_body
 	assert "CARIS Privacy Policy" in privacy_body
+	assert "We last updated this Policy on June 23, 2026." in privacy_body
 	# The {{CONTACT_EMAIL}} token is substituted with the configured address.
 	assert CONTACT_EMAIL in terms_body
 	assert CONTACT_EMAIL in privacy_body
 	assert CONTACT_EMAIL_TOKEN not in terms_body
 	assert CONTACT_EMAIL_TOKEN not in privacy_body
+
+
+def test_onboarding_page_renders_without_database() -> None:
+	# The onboarding GET renders a clean-state form and touches no database, so it
+	# exercises the route/template wiring in isolation.
+	app = create_app(auth_enabled=False)
+
+	with app.test_client() as client:
+		response = client.get("/onboarding")
+
+	assert response.status_code == 200
+	body = response.get_data(as_text=True)
+	assert 'name="role"' in body
+	assert 'name="patient_name"' in body
+	assert 'name="surgery_side"' in body
+	assert "Skip for now" in body
+	assert '<md-radio name="role" value="patient"></md-radio>' in body
+	assert '<md-radio name="role" value="caregiver"></md-radio>' in body
 
 
 def test_healthz_is_public_when_auth_enabled() -> None:

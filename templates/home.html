@@ -81,6 +81,9 @@
 				</md-filled-button>
 			</div>
 		</header>
+		{% if onboarding_saved %}
+			<p class="notice notice-success">Thanks -- your details are saved.</p>
+		{% endif %}
 		{% if show_home_intro %}
 			<section class="home-intro" aria-labelledby="home-intro-title">
 				<div class="home-intro-mark" aria-hidden="true">
@@ -113,6 +116,60 @@
 						<md-icon aria-hidden="true">add_comment</md-icon>
 						<span>
 							To get started, press the blue <strong>New chat</strong> button in the top right.
+						</span>
+					</div>
+				</div>
+			</section>
+		{% endif %}
+		{% if onboarding_nudge_state == 'amber' %}
+			<section class="home-intro onboarding-nudge onboarding-nudge-amber" aria-labelledby="onboarding-nudge-title">
+				<div class="home-intro-mark" aria-hidden="true">
+					<img src="{{ url_for('static', filename='caris-logo-v1.1.png') }}" alt="">
+				</div>
+				<div class="home-intro-body">
+					<div class="home-intro-header">
+						<h2 id="onboarding-nudge-title">Tell CARIS about you</h2>
+					</div>
+					<div class="home-intro-copy">
+						<p>
+							A few quick questions -- who you are and what surgery you're having --
+							let CARIS give you advice tailored to your situation. It only takes a
+							moment, and everything is optional.
+						</p>
+					</div>
+					<div class="home-intro-start">
+						<md-icon aria-hidden="true">assignment</md-icon>
+						<span>
+							Get started on the <a href="{{ url_for('onboarding') }}">welcome questions</a>.
+						</span>
+					</div>
+				</div>
+			</section>
+		{% elif onboarding_nudge_state == 'blue' %}
+			<section class="home-intro onboarding-nudge" aria-labelledby="onboarding-nudge-title">
+				<div class="home-intro-mark" aria-hidden="true">
+					<img src="{{ url_for('static', filename='caris-logo-v1.1.png') }}" alt="">
+				</div>
+				<div class="home-intro-body">
+					<div class="home-intro-header">
+						<h2 id="onboarding-nudge-title">A few more details?</h2>
+						<form class="home-intro-dismiss-form" method="post" action="{{ url_for('dismiss_onboarding') }}">
+							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+							<md-text-button class="home-intro-dismiss-button" type="submit">
+								Don't ask about the rest
+							</md-text-button>
+						</form>
+					</div>
+					<div class="home-intro-copy">
+						<p>
+							Optional extras -- your surgery details, planned date, and home
+							situation -- help CARIS tailor its support even more.
+						</p>
+					</div>
+					<div class="home-intro-start">
+						<md-icon aria-hidden="true">assignment</md-icon>
+						<span>
+							Add them on the <a href="{{ url_for('onboarding') }}">welcome questions</a> page.
 						</span>
 					</div>
 				</div>

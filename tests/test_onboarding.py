@@ -1,0 +1,514 @@
+import re
+
+import pytest
+from psycopg import sql
+
+from backend.auth import create_user, delete_user_account
+from backend.entrypoint import create_app
+from backend.memory import (
+	ANCHORED_MEMORY_TOMBSTONE,
+	GlobalMemoryStore,
+	GlobalMemoryUpdate,
+	PostgresGlobalMemoryStore,
+)
+from backend.onboarding import (
+	FIELD_LIVING,
+	FIELD_NAME,
+	FIELD_ROLE,
+	FIELD_SURGERY,
+	FIELD_SURGERY_DATE,
+	NUDGE_AMBER,
+	NUDGE_BLUE,
+	OnboardingInputError,
+	OnboardingProgress,
+	dismiss_onboarding_optional,
+	get_onboarding_progress,
+	onboarding_memory_contents,
+	parse_onboarding_answers,
+	save_onboarding_answers,
+)
+from backend.rag import (
+	ObservabilityTableNames,
+	RagTableNames,
+	connect_rag,
+	drop_observability_schema,
+	drop_rag_schema,
+	initialize_observability_schema,
+)
+
+
+TEST_TABLES = RagTableNames(
+	documents="test_onboarding_rag_documents",
+	document_chunks="test_onboarding_rag_document_chunks",
+	document_chunk_embeddings="test_onboarding_rag_document_chunk_embeddings",
+	pdf_visual_assets="test_onboarding_pdf_visual_assets",
+	rag_logs="test_onboarding_rag_logs",
+)
+TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
+	users="test_onboarding_users",
+	user_profiles="test_onboarding_user_profiles",
+	user_emails="test_onboarding_user_emails",
+	user_onboarding="test_onboarding_user_onboarding",
+	fast_track_users="test_onboarding_fast_track_users",
+	user_data_consents="test_onboarding_user_data_consents",
+	user_global_memories="test_onboarding_user_global_memories",
+	user_personal_memories="test_onboarding_user_personal_memories",
+	simple_chats="test_onboarding_simple_chats",
+	simple_chat_titles="test_onboarding_simple_chat_titles",
+	simple_chat_summaries="test_onboarding_simple_chat_summaries",
+	simple_chat_visible_messages="test_onboarding_simple_chat_visible_messages",
+	chat_turn_observations="test_onboarding_chat_turn_observations",
+	chat_tool_call_observations="test_onboarding_chat_tool_call_observations",
+	chat_rag_retrieval_observations="test_onboarding_chat_rag_retrieval_observations",
+	chat_rag_retrieval_chunks="test_onboarding_chat_rag_retrieval_chunks",
+	chat_turn_citations="test_onboarding_chat_turn_citations",
+	chat_response_claims="test_onboarding_chat_response_claims",
+	chat_response_claim_citations="test_onboarding_chat_response_claim_citations",
+	chat_turn_notes="test_onboarding_chat_turn_notes",
+	chat_turn_evaluations="test_onboarding_chat_turn_evaluations",
+	chat_turn_escalations="test_onboarding_chat_turn_escalations",
+	admin_dashboard_preferences="test_onboarding_admin_dashboard_preferences",
+)
+
+
+def _extract_csrf_token(html: bytes) -> str:
+	match = re.search(rb'name="csrf_token" value="([^"]+)"', html)
+	assert match is not None
+	return match.group(1).decode("utf-8")
+
+
+def _progress(role, fields, dismissed=False) -> OnboardingProgress:
+	return OnboardingProgress(
+		role=role,
+		answered_fields=frozenset(fields),
+		optional_dismissed=dismissed,
+	)
+
+
+def _count_onboarding_rows(user_id: str) -> int:
+	def _count(conn):
+		return conn.execute(
+			sql.SQL("SELECT count(*) FROM {} WHERE user_id = %s").format(
+				sql.Identifier(TEST_OBSERVABILITY_TABLES.user_onboarding)
+			),
+			(user_id,),
+		).fetchone()
+
+	from backend.rag import run_rag_transaction
+
+	return run_rag_transaction(_count)[0]
+
+
+# ---------------------------------------------------------------------------
+# Pure unit tests (no database)
+# ---------------------------------------------------------------------------
+
+
+def test_parse_onboarding_answers_cleans_and_validates() -> None:
+	answers = parse_onboarding_answers(
+		{
+			"role": "patient",
+			"patient_name": "  Pat   Lee  ",
+			"surgery_joint": "knee",
+			"surgery_count": "one",
+			"surgery_side": "left",
+			"living_situation": "alone",
+			"surgery_date": "2026-07-03",
+		}
+	)
+	assert answers.role == "patient"
+	assert answers.patient_name == "Pat Lee"  # whitespace collapsed
+	assert answers.surgery_side == "left"
+	assert answers.surgery_date == "2026-07-03"
+	assert not answers.is_empty
+
+
+def test_parse_drops_side_for_both_and_caregiver_name_for_patient() -> None:
+	answers = parse_onboarding_answers(
+		{
+			"role": "patient",
+			"surgery_joint": "hip",
+			"surgery_count": "both",
+			"surgery_side": "left",
+			"caregiver_name": "Someone",
+		}
+	)
+	assert answers.surgery_count == "both"
+	assert answers.surgery_side is None  # laterality is meaningless for bilateral
+	assert answers.caregiver_name is None  # only kept for caregiver role
+
+
+def test_parse_blank_inputs_are_skipped() -> None:
+	answers = parse_onboarding_answers({"role": "", "patient_name": "   "})
+	assert answers.role is None
+	assert answers.patient_name is None
+	assert answers.is_empty
+	assert parse_onboarding_answers(None).is_empty
+
+
+@pytest.mark.parametrize(
+	"bad",
+	[
+		{"role": "doctor"},
+		{"surgery_joint": "ankle"},
+		{"surgery_count": "three"},
+		{"surgery_side": "middle"},
+		{"living_situation": "nomad"},
+		{"surgery_date": "not-a-date"},
+		{"surgery_date": "2026-13-40"},
+		{"surgery_date": "1500-01-01"},
+		{"patient_name": "x" * 101},
+	],
+)
+def test_parse_rejects_invalid_values(bad) -> None:
+	with pytest.raises(OnboardingInputError):
+		parse_onboarding_answers(bad)
+
+
+def test_memory_contents_caregiver_phrasing() -> None:
+	answers = parse_onboarding_answers(
+		{
+			"role": "caregiver",
+			"patient_name": "Jane",
+			"caregiver_name": "John",
+			"surgery_joint": "knee",
+			"surgery_count": "one",
+			"surgery_side": "left",
+			"surgery_date": "2026-07-03",
+			"living_situation": "family",
+		}
+	)
+	contents = onboarding_memory_contents(answers)
+	assert "caregiver" in contents[FIELD_ROLE].lower()
+	assert "Jane" in contents[FIELD_NAME] and "John" in contents[FIELD_NAME]
+	assert "left knee" in contents[FIELD_SURGERY]
+	assert "July 3, 2026" in contents[FIELD_SURGERY_DATE]
+	assert "family" in contents[FIELD_LIVING] or "someone" in contents[FIELD_LIVING]
+
+
+def test_memory_contents_patient_bilateral_skips_unanswered() -> None:
+	answers = parse_onboarding_answers(
+		{
+			"role": "patient",
+			"patient_name": "Pat",
+			"surgery_joint": "hip",
+			"surgery_count": "both",
+		}
+	)
+	contents = onboarding_memory_contents(answers)
+	assert "patient" in contents[FIELD_ROLE].lower()
+	assert "Pat" in contents[FIELD_NAME]
+	assert "both hips" in contents[FIELD_SURGERY]
+	assert FIELD_SURGERY_DATE not in contents  # date not provided
+	assert FIELD_LIVING not in contents
+
+
+def test_nudge_state_matrix() -> None:
+	assert _progress(None, []).nudge_state == NUDGE_AMBER
+	assert _progress("patient", ["role"]).nudge_state == NUDGE_AMBER
+	assert _progress("patient", ["role", "name"]).nudge_state == NUDGE_BLUE
+	assert _progress("patient", ["role", "name"], dismissed=True).nudge_state is None
+	full = ["role", "name", "living", "surgery", "surgery_date"]
+	assert _progress("patient", full).nudge_state is None
+
+
+def test_in_memory_anchored_delete_tombstones() -> None:
+	user_id = "a" * 64
+	store = GlobalMemoryStore()
+	store.apply_updates(
+		user_id,
+		(
+			GlobalMemoryUpdate(
+				memory_id="1234abcd",
+				operation="new",
+				content="The patient's name is Pat.",
+				deletable=False,
+			),
+			GlobalMemoryUpdate(
+				memory_id="deadbeef",
+				operation="new",
+				content="Temporary ordinary memory.",
+			),
+		),
+	)
+
+	items = store.apply_updates(
+		user_id,
+		(
+			GlobalMemoryUpdate(
+				memory_id="1234abcd",
+				operation="del",
+				content="",
+			),
+			GlobalMemoryUpdate(
+				memory_id="deadbeef",
+				operation="del",
+				content="",
+			),
+		),
+	)
+
+	assert [(item.memory_id, item.content, item.deletable) for item in items] == [
+		("1234abcd", ANCHORED_MEMORY_TOMBSTONE, False)
+	]
+
+
+# ---------------------------------------------------------------------------
+# Live database tests
+# ---------------------------------------------------------------------------
+
+
+def test_save_get_and_nudge_progression_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+
+		# No onboarding yet: core facts missing -> amber.
+		assert (
+			get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES).nudge_state
+			== NUDGE_AMBER
+		)
+
+		# Saving the core facts seeds memory and relaxes the nudge to blue.
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"role": "patient", "patient_name": "Pat Lee"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		progress = get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert progress.role == "patient"
+		assert progress.core_complete and not progress.all_complete
+		assert progress.nudge_state == NUDGE_BLUE
+
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+		contents = [item.content for item in store.load(user.user_id)]
+		assert any("Pat Lee" in c for c in contents)
+		assert any("patient" in c.lower() for c in contents)
+		assert all(not item.deletable for item in store.load(user.user_id))
+
+		# Filling in the optional facts completes onboarding -> no nudge.
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{
+					"living_situation": "alone",
+					"surgery_joint": "knee",
+					"surgery_count": "one",
+					"surgery_side": "left",
+					"surgery_date": "2026-07-03",
+				}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		final = get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert final.all_complete
+		assert final.nudge_state is None
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_resubmit_updates_memory_in_place_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{"role": "patient", "patient_name": "Pat Lee", "surgery_date": "2026-07-03"}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		items_before = store.load(user.user_id)
+		date_items = [i for i in items_before if "scheduled for" in i.content]
+		assert len(date_items) == 1
+		assert "July 3, 2026" in date_items[0].content
+
+		# Re-submitting only the date updates the same item -- no duplicate, and the
+		# untouched role/name items are preserved.
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"surgery_date": "2026-08-15"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		items_after = store.load(user.user_id)
+		date_items_after = [i for i in items_after if "scheduled for" in i.content]
+		assert len(date_items_after) == 1
+		assert "August 15, 2026" in date_items_after[0].content
+		assert len(items_after) == len(items_before)  # updated in place, none added
+		assert any("Pat Lee" in i.content for i in items_after)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_anchored_delete_then_resubmit_updates_same_memory_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"role": "patient", "patient_name": "Pat Lee"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		name_item = next(
+			item for item in store.load(user.user_id) if "Pat Lee" in item.content
+		)
+		assert not name_item.deletable
+
+		store.apply_updates(
+			user.user_id,
+			(
+				GlobalMemoryUpdate(
+					memory_id=name_item.memory_id,
+					operation="del",
+					content="",
+				),
+			),
+		)
+		after_delete = store.load(user.user_id)
+		tombstoned = [
+			item for item in after_delete if item.memory_id == name_item.memory_id
+		]
+		assert len(tombstoned) == 1
+		assert tombstoned[0].content == ANCHORED_MEMORY_TOMBSTONE
+		assert not tombstoned[0].deletable
+
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"patient_name": "Patricia Lee"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		after_resubmit = store.load(user.user_id)
+		updated = [
+			item for item in after_resubmit if item.memory_id == name_item.memory_id
+		]
+		assert len(updated) == 1
+		assert "Patricia Lee" in updated[0].content
+		assert not updated[0].deletable
+		assert sum("Patricia Lee" in item.content for item in after_resubmit) == 1
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_dismiss_optional_persists_and_cascade_on_delete_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+
+		# Dismissing while core facts are still missing does not hide the amber nudge.
+		dismiss_onboarding_optional(user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert (
+			get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES).nudge_state
+			== NUDGE_AMBER
+		)
+
+		# Once the core facts are saved, the prior dismissal suppresses the blue nudge
+		# rather than re-showing it.
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"role": "patient", "patient_name": "Pat Lee"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		progress = get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert progress.core_complete
+		assert progress.optional_dismissed
+		assert progress.nudge_state is None
+
+		# Deleting the account cascades the onboarding row away.
+		assert _count_onboarding_rows(user.user_id) == 1
+		delete_user_account(user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert _count_onboarding_rows(user.user_id) == 0
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_onboarding_nudge_flow_end_to_end_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		app = create_app(
+			auth_enabled=True,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+		with app.test_client() as client:
+			signup_csrf = _extract_csrf_token(client.get("/signup").data)
+			client.post(
+				"/signup",
+				data={
+					"username": "new_patient",
+					"password": "correct horse battery staple",
+					"confirm_password": "correct horse battery staple",
+					"csrf_token": signup_csrf,
+				},
+			)
+			agree_csrf = _extract_csrf_token(client.get("/agree").data)
+			client.post(
+				"/agree", json={"agree": True}, headers={"X-CSRF-Token": agree_csrf}
+			)
+
+			# Fresh patient account: /home shows the amber onboarding nudge.
+			home_amber = client.get("/home")
+			assert home_amber.status_code == 200
+			assert b"onboarding-nudge-amber" in home_amber.data
+
+			# The onboarding form renders and posting the core facts redirects home.
+			onboarding_page = client.get("/onboarding")
+			assert onboarding_page.status_code == 200
+			assert b'name="role"' in onboarding_page.data
+			onboarding_csrf = _extract_csrf_token(onboarding_page.data)
+			save_response = client.post(
+				"/onboarding",
+				data={
+					"role": "patient",
+					"patient_name": "Pat Lee",
+					"csrf_token": onboarding_csrf,
+				},
+			)
+			assert save_response.status_code == 303
+			assert save_response.headers["Location"].startswith("/home")
+
+			# Core saved, optional remaining: the blue (dismissable) nudge shows.
+			home_blue = client.get("/home")
+			assert b"onboarding-nudge-amber" not in home_blue.data
+			assert b"Don't ask about the rest" in home_blue.data
+			# The email nudge yields while the onboarding nudge is present.
+			assert b"email-nudge" not in home_blue.data
+
+			# Dismissing the optional follow-up clears the onboarding nudge, and the
+			# email nudge surfaces in its place.
+			dismiss_csrf = _extract_csrf_token(home_blue.data)
+			dismiss_response = client.post(
+				"/onboarding/dismiss", data={"csrf_token": dismiss_csrf}
+			)
+			assert dismiss_response.status_code == 303
+			home_done = client.get("/home")
+			assert b"onboarding-nudge" not in home_done.data
+			assert b"email-nudge" in home_done.data
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)

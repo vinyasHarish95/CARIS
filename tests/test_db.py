@@ -34,6 +34,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	users="test_users",
 	user_profiles="test_user_profiles",
 	user_emails="test_user_emails",
+	user_onboarding="test_user_onboarding",
 	fast_track_users="test_fast_track_users",
 	user_data_consents="test_user_data_consents",
 	user_global_memories="test_user_global_memories",

@@ -51,6 +51,13 @@ from backend.rag import (
 	try_write_rag_log,
 )
 from backend.memory import PostgresGlobalMemoryStore, PostgresPersonalMemoryStore
+from backend.onboarding import (
+	OnboardingInputError,
+	dismiss_onboarding_optional,
+	get_onboarding_progress,
+	parse_onboarding_answers,
+	save_onboarding_answers,
+)
 from backend.simple_chat import (
 	PostgresSimpleChatStore,
 	SimpleChatService,
@@ -375,10 +382,23 @@ def create_app(
 			key=lambda chat: (chat.created_at, chat.chat_id),
 			reverse=True,
 		)
-		# Nudge accounts with no contact email to add one. Unlike the welcome
-		# intro this banner is not dismissable; it disappears once an email is
+		# Two persistent /home nudges, shown one at a time (neither is the
+		# dismissable welcome intro). The onboarding nudge takes precedence: amber
+		# while the core survey facts are missing, blue while only optional facts
+		# remain (until the user dismisses it), then gone. The email nudge yields
+		# until onboarding is complete or dismissed; it disappears once an email is
 		# saved. Fast-track accounts in particular start with no email at all.
-		show_email_nudge = user is not None and get_user_email(user_id, observability_tables) is None
+		if user is not None:
+			onboarding_nudge_state = get_onboarding_progress(
+				user_id, observability_tables
+			).nudge_state
+			show_email_nudge = (
+				onboarding_nudge_state is None
+				and get_user_email(user_id, observability_tables) is None
+			)
+		else:
+			onboarding_nudge_state = None
+			show_email_nudge = False
 		return render_template(
 			"home.html",
 			chats=chats,
@@ -388,6 +408,8 @@ def create_app(
 			new_chat_url=url_for("simple_chat", chat_id=new_rag_id()),
 			show_home_intro=not bool(session.get(HOME_INTRO_DISMISSED_SESSION_KEY)),
 			show_email_nudge=show_email_nudge,
+			onboarding_nudge_state=onboarding_nudge_state,
+			onboarding_saved=bool(request.args.get("onboarding_saved")),
 		)
 
 	@app.post("/home/intro-dismiss")
@@ -396,6 +418,63 @@ def create_app(
 		session[HOME_INTRO_DISMISSED_SESSION_KEY] = True
 		if request.is_json:
 			return jsonify({"status": "ok", "show_home_intro": False})
+		return redirect(url_for("home"), code=303)
+
+	@app.route("/onboarding", methods=["GET", "POST"])
+	@login_required
+	def onboarding():
+		user = current_user()
+		# Onboarding captures patient context; admin accounts have no patient profile.
+		if user is not None and user.role == "admin":
+			return redirect(url_for("admin_dashboard"), code=303)
+		error: str | None = None
+		if request.method == "POST":
+			if user is None:
+				error = "Authentication is required."
+			else:
+				form_data = (
+					request.get_json(silent=True) if request.is_json else request.form
+				)
+				try:
+					answers = parse_onboarding_answers(form_data or {})
+					save_onboarding_answers(user.user_id, answers, observability_tables)
+				except OnboardingInputError as exc:
+					error = str(exc)
+				if error is None:
+					if request.is_json:
+						progress = get_onboarding_progress(
+							user.user_id, observability_tables
+						)
+						return jsonify(
+							{
+								"status": "ok",
+								"onboarding_nudge_state": progress.nudge_state,
+							}
+						)
+					return redirect(url_for("home", onboarding_saved=1), code=303)
+				if request.is_json:
+					return jsonify({"error": error}), 400
+		return render_template(
+			"onboarding.html",
+			error=error,
+		)
+
+	@app.post("/onboarding/dismiss")
+	@login_required
+	def dismiss_onboarding():
+		user = current_user()
+		if user is None:
+			if request.is_json:
+				return jsonify({"error": "Authentication is required."}), 400
+			return redirect(url_for("home"), code=303)
+		# Only patient accounts onboard; ignore the action for admins.
+		if user.role == "user":
+			try:
+				dismiss_onboarding_optional(user.user_id, observability_tables)
+			except OnboardingInputError:
+				pass
+		if request.is_json:
+			return jsonify({"status": "ok"})
 		return redirect(url_for("home"), code=303)
 
 	@app.route("/account", methods=["GET", "POST"])

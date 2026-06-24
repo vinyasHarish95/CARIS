@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Welcome - CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
+	<script type="module">
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
+	</script>
+</head>
+<body>
+	{% include "_navbar.html" %}
+	<main class="shell shell-narrow">
+		<h1>Welcome to CARIS</h1>
+		{% if error %}
+			<p class="notice notice-error">{{ error }}</p>
+		{% endif %}
+		<section class="panel">
+			<p class="onboarding-intro">
+				A few quick questions help CARIS support you better. Everything here is
+				optional: skip anything you'd rather not share, update it later, or just
+				tell CARIS in a chat. See our
+				<a href="{{ url_for('privacy') }}" target="_blank" rel="noopener">Privacy Policy</a>.
+			</p>
+			<p class="onboarding-note">
+				Anything you fill in is saved to CARIS's memory. Leaving a field blank
+				keeps whatever you've set before.
+			</p>
+			<form id="onboarding-form" class="onboarding-form account-form" method="post" action="{{ url_for('onboarding') }}">
+				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+				<fieldset class="onboarding-group">
+					<legend>Are you the patient or a caregiver?</legend>
+					<label class="radio-row">
+						<md-radio name="role" value="patient"></md-radio>
+						<span>I am the patient</span>
+					</label>
+					<label class="radio-row">
+						<md-radio name="role" value="caregiver"></md-radio>
+						<span>I am a caregiver for the patient</span>
+					</label>
+				</fieldset>
+
+				<div class="onboarding-group">
+					<md-outlined-text-field id="patient-name-field" name="patient_name" label="Your name" maxlength="100" autocomplete="name"></md-outlined-text-field>
+					<div id="caregiver-name-section" hidden>
+						<md-outlined-text-field id="caregiver-name-field" name="caregiver_name" label="Your name (caregiver)" maxlength="100" autocomplete="name" disabled></md-outlined-text-field>
+					</div>
+				</div>
+
+				<fieldset class="onboarding-group">
+					<legend>Who is usually at home during recovery?</legend>
+					<label class="radio-row">
+						<md-radio name="living_situation" value="alone"></md-radio>
+						<span>The patient lives alone</span>
+					</label>
+					<label class="radio-row">
+						<md-radio name="living_situation" value="occasional"></md-radio>
+						<span>Lives alone, but someone visits occasionally</span>
+					</label>
+					<label class="radio-row">
+						<md-radio name="living_situation" value="family"></md-radio>
+						<span>Lives with family, or someone is usually home</span>
+					</label>
+				</fieldset>
+
+				<fieldset class="onboarding-group">
+					<legend>Which surgery is it?</legend>
+					<label class="radio-row">
+						<md-radio name="surgery_joint" value="hip"></md-radio>
+						<span>Hip replacement</span>
+					</label>
+					<label class="radio-row">
+						<md-radio name="surgery_joint" value="knee"></md-radio>
+						<span>Knee replacement</span>
+					</label>
+				</fieldset>
+
+				<fieldset class="onboarding-group">
+					<legend>One joint or both?</legend>
+					<label class="radio-row">
+						<md-radio name="surgery_count" value="one"></md-radio>
+						<span>One</span>
+					</label>
+					<label class="radio-row">
+						<md-radio name="surgery_count" value="both"></md-radio>
+						<span>Both</span>
+					</label>
+				</fieldset>
+
+				<fieldset class="onboarding-group" id="side-section" hidden>
+					<legend>Which side?</legend>
+					<label class="radio-row">
+						<md-radio name="surgery_side" value="left" disabled></md-radio>
+						<span>Left</span>
+					</label>
+					<label class="radio-row">
+						<md-radio name="surgery_side" value="right" disabled></md-radio>
+						<span>Right</span>
+					</label>
+				</fieldset>
+
+				<div class="onboarding-group">
+					<span class="onboarding-label">Where is the surgery?</span>
+					<p class="onboarding-readonly">Women's College Hospital</p>
+				</div>
+
+				<div class="onboarding-group">
+					<md-outlined-text-field name="surgery_date" label="Planned surgery date" type="date" maxlength="10"></md-outlined-text-field>
+				</div>
+
+				<div class="onboarding-actions">
+					<md-filled-button type="submit">
+						<md-icon slot="icon">check</md-icon>
+						Save
+					</md-filled-button>
+					<md-text-button href="{{ url_for('home') }}">Skip for now</md-text-button>
+				</div>
+			</form>
+		</section>
+	</main>
+	{% include "_footer.html" %}
+	<script>
+		function selectedRadioValue(name) {
+			for (const radio of document.querySelectorAll(`md-radio[name="${name}"]`)) {
+				if (radio.checked) {
+					return radio.value;
+				}
+			}
+			return null;
+		}
+
+		function applyRole(role) {
+			const isCaregiver = role === "caregiver";
+			const patientField = document.getElementById("patient-name-field");
+			const caregiverSection = document.getElementById("caregiver-name-section");
+			const caregiverField = document.getElementById("caregiver-name-field");
+			caregiverSection.hidden = !isCaregiver;
+			caregiverField.disabled = !isCaregiver;
+			if (isCaregiver) {
+				patientField.label = "Patient's name";
+			} else {
+				patientField.label = "Your name";
+			}
+		}
+
+		function applyCount(count) {
+			const isOne = count === "one";
+			const sideSection = document.getElementById("side-section");
+			sideSection.hidden = !isOne;
+			for (const radio of document.querySelectorAll('md-radio[name="surgery_side"]')) {
+				radio.disabled = !isOne;
+				if (!isOne) {
+					radio.checked = false;
+				}
+			}
+		}
+
+		function initOnboarding() {
+			for (const radio of document.querySelectorAll('md-radio[name="role"]')) {
+				radio.addEventListener("change", () => applyRole(selectedRadioValue("role")));
+			}
+			for (const radio of document.querySelectorAll('md-radio[name="surgery_count"]')) {
+				radio.addEventListener("change", () => applyCount(selectedRadioValue("surgery_count")));
+			}
+			applyRole(selectedRadioValue("role"));
+			applyCount(selectedRadioValue("surgery_count"));
+		}
+
+		Promise.all([
+			customElements.whenDefined("md-radio"),
+			customElements.whenDefined("md-outlined-text-field"),
+		]).then(initOnboarding);
+	</script>
+</body>
+</html>

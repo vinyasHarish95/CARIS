@@ -1,6 +1,6 @@
 # CARIS Terms of Service
 
-**Effective:** June 11, 2026
+**Effective:** June 23, 2026
 
 Thank you for using CARIS (Connections and Adaptive Responses Information
 System).
@@ -27,6 +27,12 @@ after surgery.
 Subject to your compliance with these Terms, you may access and use our Services.
 In using our Services, you must comply with all applicable laws, as well as any
 other documentation, guidelines, or policies we make available to you.
+
+You may use our Services either as a patient or as a caregiver acting on behalf
+of a patient. If you use the Services as a caregiver, you represent that you are
+authorized to act on the patient's behalf and to provide us with their
+information, and references to "you" in these Terms include, as applicable, the
+patient you support.
 
 You may not use our Services for any illegal, harmful, or abusive activity. For
 example, you may not:

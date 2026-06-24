@@ -25,6 +25,12 @@ from backend.auth import (
 )
 from backend.entrypoint import create_app
 from backend.llm import LLMStructuredResponse, LLMUsage
+from backend.memory import (
+	ANCHORED_MEMORY_TOMBSTONE,
+	GlobalMemoryUpdate,
+	PostgresGlobalMemoryStore,
+	PostgresPersonalMemoryStore,
+)
 from backend.observability import write_chat_turn_observation
 from backend.rag import (
 	ObservabilityTableNames,
@@ -869,6 +875,153 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 			"correct horse battery staple",
 			TEST_OBSERVABILITY_TABLES,
 		) == load_user(row[0], TEST_OBSERVABILITY_TABLES)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_account_memory_page_allows_edit_and_delete_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		global_store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+		personal_store = PostgresPersonalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+		global_store.apply_updates(
+			user.user_id,
+			(
+				GlobalMemoryUpdate(
+					memory_id="11111111",
+					operation="new",
+					content="The patient is preparing for a left knee replacement.",
+				),
+				GlobalMemoryUpdate(
+					memory_id="22222222",
+					operation="new",
+					content="Anchored account-memory test detail.",
+					deletable=False,
+				),
+			),
+		)
+		personal_store.apply_updates(
+			user.user_id,
+			(
+				GlobalMemoryUpdate(
+					memory_id="33333333",
+					operation="new",
+					content="The user likes morning check-ins.",
+				),
+			),
+		)
+		app = create_app(
+			auth_enabled=True,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		with app.test_client() as client:
+			login_page = client.get("/login")
+			login_csrf_token = _extract_csrf_token(login_page.data)
+			login_response = client.post(
+				"/login",
+				json={
+					"username": "patient",
+					"password": "correct horse battery staple",
+				},
+				headers={"X-CSRF-Token": login_csrf_token},
+			)
+			account_page = client.get("/account")
+			memory_page = client.get("/account/memory")
+			memory_csrf_token = _extract_csrf_token(memory_page.data)
+			edit_response = client.post(
+				"/account/memory",
+				data={
+					"csrf_token": memory_csrf_token,
+					"action": "edit",
+					"memory_surface": "global",
+					"memory_id": "11111111",
+					"content": "The patient is preparing for a right hip replacement.",
+				},
+			)
+			edited_page = client.get(edit_response.headers["Location"])
+			delete_personal_response = client.post(
+				"/account/memory",
+				data={
+					"csrf_token": _extract_csrf_token(edited_page.data),
+					"action": "delete",
+					"memory_surface": "personal",
+					"memory_id": "33333333",
+				},
+			)
+			after_personal_delete = client.get(
+				delete_personal_response.headers["Location"]
+			)
+			delete_anchored_response = client.post(
+				"/account/memory",
+				data={
+					"csrf_token": _extract_csrf_token(after_personal_delete.data),
+					"action": "delete",
+					"memory_surface": "global",
+					"memory_id": "22222222",
+				},
+			)
+			after_anchored_delete = client.get(
+				delete_anchored_response.headers["Location"]
+			)
+			blank_edit_response = client.post(
+				"/account/memory",
+				data={
+					"csrf_token": _extract_csrf_token(after_anchored_delete.data),
+					"action": "edit",
+					"memory_surface": "global",
+					"memory_id": "11111111",
+					"content": "   ",
+				},
+			)
+
+		global_items = global_store.load(user.user_id)
+		personal_items = personal_store.load(user.user_id)
+		assert login_response.status_code == 200
+		assert account_page.status_code == 200
+		assert b"Saved CARIS memory" in account_page.data
+		assert b"/account/memory" in account_page.data
+		assert memory_page.status_code == 200
+		assert b"Care and recovery memory" in memory_page.data
+		assert b"Personal context memory" in memory_page.data
+		assert b"left knee replacement" in memory_page.data
+		assert b"morning check-ins" in memory_page.data
+		assert edit_response.status_code == 303
+		assert edit_response.headers["Location"] == "/account/memory?updated=1"
+		assert b"Memory saved." in edited_page.data
+		assert b"right hip replacement" in edited_page.data
+		assert delete_personal_response.status_code == 303
+		assert (
+			delete_personal_response.headers["Location"]
+			== "/account/memory?deleted=1"
+		)
+		assert b"Memory deleted." in after_personal_delete.data
+		assert b"morning check-ins" not in after_personal_delete.data
+		assert delete_anchored_response.status_code == 303
+		assert b"Anchored account-memory test detail." not in after_anchored_delete.data
+		assert b"This detail was removed" not in after_anchored_delete.data
+		assert blank_edit_response.status_code == 200
+		assert b"Memory text is required." in blank_edit_response.data
+		global_items_by_id = {item.memory_id: item for item in global_items}
+		assert set(global_items_by_id) == {"11111111", "22222222"}
+		assert global_items_by_id["11111111"].content == (
+			"The patient is preparing for a right hip replacement."
+		)
+		assert global_items_by_id["11111111"].deletable is True
+		assert global_items_by_id["22222222"].content == ANCHORED_MEMORY_TOMBSTONE
+		assert global_items_by_id["22222222"].deletable is False
+		assert personal_items == []
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

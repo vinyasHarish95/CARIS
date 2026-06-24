@@ -200,16 +200,18 @@ most one of the two at a time.
 
 **Storage and editing.** Answers are seeded directly into per-user GlobalMemory
 (see `design_docs/memory.md`) so they shape every future chat turn; there is no
-structured copy of the answers. Editing is therefore conversational -- the user
+structured copy of the answers. Editing can happen conversationally -- the user
 tells CARIS ("my surgery moved to ...") and normal memory maintenance updates it
--- or they re-open the form from the account page, which updates the same memory
-items in place. Each field's `memory_id` is tracked in `user_onboarding`, so
-re-saving never duplicates items and leaving a field blank leaves it untouched.
-The form opens blank rather than reading free-text memory back into structured
-controls; it is a write/update surface, not a full profile editor. Onboarding
-memory items are anchored so chat-requested deletion redacts the row in place
-rather than removing the `memory_id` that `user_onboarding` needs for future
-form re-submits. For caregiver accounts the seeded memory makes clear that the
+-- or through account surfaces: re-opening the onboarding form updates the same
+onboarding memory items in place, and `/account/memory` lets the user review,
+edit, or delete the current CARIS-maintained memory entries. Each field's
+`memory_id` is tracked in `user_onboarding`, so re-saving never duplicates items
+and leaving a field blank leaves it untouched. The form opens blank rather than
+reading free-text memory back into structured controls; it is a write/update
+surface, not a full profile editor. Onboarding memory items are anchored so
+chat-requested or account-page deletion redacts the row in place rather than
+removing the `memory_id` that `user_onboarding` needs for future form
+re-submits. For caregiver accounts the seeded memory makes clear that the
 account holder is the caregiver and records the patient's name separately, so
 CARIS addresses the caregiver appropriately. The survey parsing, memory seeding,
 and nudge-state logic live in `backend/onboarding.py`; the routes are in

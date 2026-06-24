@@ -456,6 +456,69 @@ md-checkbox {
 	margin: 0;
 }
 
+.account-memory-section {
+	display: grid;
+	gap: 16px;
+}
+
+.account-memory-heading {
+	display: grid;
+	gap: 6px;
+}
+
+.account-memory-heading p {
+	color: var(--caris-muted);
+	margin: 0;
+}
+
+.account-memory-list {
+	border-top: 1px solid var(--caris-border);
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.account-memory-item {
+	border-bottom: 1px solid var(--caris-border);
+	display: grid;
+	gap: 10px;
+	padding: 16px 0;
+}
+
+.account-memory-edit-form {
+	display: grid;
+	gap: 10px;
+}
+
+.account-memory-field {
+	width: 100%;
+}
+
+.account-memory-row-footer {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	justify-content: space-between;
+}
+
+.account-memory-meta {
+	color: var(--caris-muted);
+	font-size: 0.82rem;
+}
+
+.account-memory-delete-form {
+	display: inline-flex;
+	margin: 0;
+}
+
+.account-memory-delete-button {
+	--md-outlined-button-label-text-color: #b3261e;
+	--md-outlined-button-icon-color: #b3261e;
+	--md-outlined-button-outline-color: #e7c3c3;
+	justify-self: start;
+}
+
 .hero-shell {
 	max-width: 1280px;
 	padding: 28px 20px 48px;

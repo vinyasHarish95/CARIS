@@ -68,6 +68,19 @@ Each memory row carries a `deletable` flag. Ordinary CARIS-authored memory uses
 removed-detail sentinel, preserving the `memory_id`. Account deletion still
 deletes all memory rows through the `users` cascade.
 
+## User review and correction
+
+Patient accounts can review and correct the two current memory surfaces from
+the account area. The `/account/memory` page lists GlobalMemory and
+PersonalContextMemory separately and lets the user edit or delete existing
+items. The page does not create arbitrary new memory entries; CARIS and
+onboarding remain the writers that decide which details are useful to remember.
+
+Manual edits and deletions use the same validated update path as chat memory
+maintenance. Deleting an ordinary item removes its row. Deleting an anchored
+item redacts the row in place and hides it from the account memory page while
+preserving the `memory_id` needed by onboarding re-submits.
+
 ## Integration
 
 Memory maintenance is a responsibility and contract of every `response_to_user`

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Saved CARIS Memory - CARIS</title>
+	<link rel="icon" href="{{ url_for('static', filename='caris-logo-v1.1.png') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='caris.css') }}">
+	<script type="module">
+		import "https://cdn.jsdelivr.net/npm/@material/web@2.4.1/all.js/+esm";
+	</script>
+</head>
+<body>
+	{% include "_navbar.html" %}
+	<main class="shell shell-narrow">
+		<div class="topbar">
+			<h1>Saved CARIS memory</h1>
+			<md-outlined-button href="{{ url_for('account') }}">
+				<md-icon slot="icon">arrow_back</md-icon>
+				Account
+			</md-outlined-button>
+		</div>
+		{% if error %}
+			<p class="notice notice-error">{{ error }}</p>
+		{% endif %}
+		{% if success %}
+			<p class="notice notice-success">{{ success }}</p>
+		{% endif %}
+		{% for section in memory_sections %}
+			<section class="panel account-memory-section" aria-label="{{ section.title }}">
+				<div class="account-memory-heading">
+					<h2>{{ section.title }}</h2>
+					<p>{{ section.description }}</p>
+				</div>
+				{% if section.memories %}
+					<ul class="account-memory-list">
+						{% for item in section.memories %}
+							<li class="account-memory-item">
+								<form class="account-memory-edit-form" method="post" action="{{ url_for('account_memory') }}">
+									<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+									<input type="hidden" name="action" value="edit">
+									<input type="hidden" name="memory_surface" value="{{ section.key }}">
+									<input type="hidden" name="memory_id" value="{{ item.memory_id }}">
+									<md-outlined-text-field
+										class="account-memory-field"
+										name="content"
+										label="Memory"
+										type="textarea"
+										rows="3"
+										value="{{ item.content }}"
+										required>
+									</md-outlined-text-field>
+									<div class="account-memory-row-footer">
+										<div class="account-memory-meta">
+											Updated <time datetime="{{ item.updated_iso }}">{{ item.updated_label }}</time>
+										</div>
+										<md-filled-button type="submit">
+											<md-icon slot="icon">save</md-icon>
+											Save
+										</md-filled-button>
+									</div>
+								</form>
+								<form class="account-memory-delete-form" method="post" action="{{ url_for('account_memory') }}" data-memory-delete-form>
+									<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+									<input type="hidden" name="action" value="delete">
+									<input type="hidden" name="memory_surface" value="{{ section.key }}">
+									<input type="hidden" name="memory_id" value="{{ item.memory_id }}">
+									<md-outlined-button class="account-memory-delete-button" type="submit">
+										<md-icon slot="icon">delete</md-icon>
+										Delete
+									</md-outlined-button>
+								</form>
+							</li>
+						{% endfor %}
+					</ul>
+				{% else %}
+					<div class="empty-state">No saved memory in this list.</div>
+				{% endif %}
+			</section>
+		{% endfor %}
+	</main>
+	{% include "_footer.html" %}
+	<script>
+		for (const form of document.querySelectorAll("[data-memory-delete-form]")) {
+			form.addEventListener("submit", (event) => {
+				if (!window.confirm("Delete this saved memory?")) {
+					event.preventDefault();
+				}
+			});
+		}
+	</script>
+</body>
+</html>

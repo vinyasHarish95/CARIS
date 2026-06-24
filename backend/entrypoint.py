@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 import logging
@@ -50,7 +51,18 @@ from backend.rag import (
 	run_rag_transaction,
 	try_write_rag_log,
 )
-from backend.memory import PostgresGlobalMemoryStore, PostgresPersonalMemoryStore
+from backend.memory import (
+	ANCHORED_MEMORY_TOMBSTONE,
+	GLOBAL_MEMORY_TIME_ZONE,
+	GlobalMemoryError,
+	GlobalMemoryItem,
+	GlobalMemoryUpdate,
+	PostgresGlobalMemoryStore,
+	PostgresPersonalMemoryStore,
+	parse_global_memory_updates,
+	parse_personal_memory_updates,
+	validate_memory_updates_against_items,
+)
 from backend.onboarding import (
 	OnboardingInputError,
 	backfill_fixed_hospital_onboarding_memory,
@@ -571,6 +583,57 @@ def create_app(
 			success=success,
 		)
 
+	@app.route("/account/memory", methods=["GET", "POST"])
+	@login_required
+	def account_memory():
+		user = current_user()
+		if user is None:
+			if request.is_json:
+				return jsonify({"error": "Authentication is required."}), 400
+			return redirect(url_for("login"), code=303)
+		if user.role != "user":
+			return redirect(url_for("account"), code=303)
+
+		service = app.config["SIMPLE_CHAT_SERVICE"]
+		error: str | None = None
+		success: str | None = _account_memory_success_message()
+
+		if request.method == "POST":
+			success = None
+			form_data = request.get_json(silent=True) if request.is_json else request.form
+			form_data = form_data or {}
+			if not hasattr(form_data, "get"):
+				form_data = {}
+			action = form_data.get("action", "")
+			memory_surface = form_data.get("memory_surface", "")
+			memory_id = form_data.get("memory_id", "")
+			content = form_data.get("content", "")
+			try:
+				_apply_account_memory_action(
+					user.user_id,
+					service,
+					action=action,
+					memory_surface=memory_surface,
+					memory_id=memory_id,
+					content=content,
+				)
+			except GlobalMemoryError as exc:
+				error = str(exc)
+			else:
+				if request.is_json:
+					return jsonify({"status": "ok"})
+				query_arg = "deleted" if action == "delete" else "updated"
+				return redirect(url_for("account_memory", **{query_arg: 1}), code=303)
+			if request.is_json:
+				return jsonify({"error": error}), 400
+
+		return render_template(
+			"account_memory.html",
+			error=error,
+			success=success,
+			memory_sections=_account_memory_sections(user.user_id, service),
+		)
+
 	@app.post("/account/delete")
 	@login_required
 	def delete_account():
@@ -635,6 +698,147 @@ def _prefers_html() -> bool:
 		accept.accept_html
 		and accept["text/html"] >= accept["application/json"]
 	)
+
+
+def _account_memory_success_message() -> str | None:
+	if request.args.get("updated"):
+		return "Memory saved."
+	if request.args.get("deleted"):
+		return "Memory deleted."
+	return None
+
+
+def _account_memory_sections(user_id: str, service: SimpleChatService) -> list[dict]:
+	return [
+		{
+			"key": "global",
+			"title": "Care and recovery memory",
+			"description": (
+				"Durable details CARIS uses to personalize future recovery chats."
+			),
+			"memories": _account_memory_items(service.memory_store.load(user_id)),
+		},
+		{
+			"key": "personal",
+			"title": "Personal context memory",
+			"description": (
+				"Low-stakes details CARIS uses for conversational continuity."
+			),
+			"memories": _account_memory_items(
+				service.personal_memory_store.load(user_id)
+			),
+		},
+	]
+
+
+def _account_memory_items(items: list[GlobalMemoryItem]) -> list[dict[str, object]]:
+	return [
+		{
+			"memory_id": item.memory_id,
+			"content": item.content,
+			"updated_iso": item.updated_at.isoformat(),
+			"updated_label": item.updated_at.astimezone(
+				GLOBAL_MEMORY_TIME_ZONE
+			).strftime("%Y-%m-%d %H:%M %Z"),
+		}
+		for item in items
+		if item.content != ANCHORED_MEMORY_TOMBSTONE
+	]
+
+
+def _apply_account_memory_action(
+	user_id: str,
+	service: SimpleChatService,
+	*,
+	action: object,
+	memory_surface: object,
+	memory_id: object,
+	content: object,
+) -> None:
+	if action not in {"edit", "delete"}:
+		raise GlobalMemoryError("Choose a memory action.")
+	if memory_surface == "global":
+		store = service.memory_store
+		parser = parse_global_memory_updates
+		memory_label = "care and recovery memory"
+	elif memory_surface == "personal":
+		store = service.personal_memory_store
+		parser = parse_personal_memory_updates
+		memory_label = "personal context memory"
+	else:
+		raise GlobalMemoryError("Choose a valid memory list.")
+
+	if isinstance(store, PostgresGlobalMemoryStore):
+		def _apply(conn) -> None:
+			items = [
+				GlobalMemoryItem(
+					memory_id=row[0],
+					content=row[1],
+					updated_at=row[2],
+					deletable=row[3],
+				)
+				for row in store.load_in_transaction(conn, user_id)
+			]
+			updates = _account_memory_validated_updates(
+				action=action,
+				memory_id=memory_id,
+				content=content,
+				items=items,
+				parser=parser,
+				memory_label=memory_label,
+			)
+			store.apply_updates_in_transaction(conn, user_id, updates)
+
+		run_rag_transaction(_apply)
+		return
+
+	items = store.load(user_id)
+	updates = _account_memory_validated_updates(
+		action=action,
+		memory_id=memory_id,
+		content=content,
+		items=items,
+		parser=parser,
+		memory_label=memory_label,
+	)
+	store.apply_updates(user_id, updates)
+
+
+def _account_memory_validated_updates(
+	*,
+	action: object,
+	memory_id: object,
+	content: object,
+	items: list[GlobalMemoryItem],
+	parser: Callable[[object], tuple[GlobalMemoryUpdate, ...]],
+	memory_label: str,
+) -> tuple[GlobalMemoryUpdate, ...]:
+	if not isinstance(memory_id, str):
+		raise GlobalMemoryError("Memory item not found.")
+
+	visible_ids = {
+		item.memory_id
+		for item in items
+		if item.content != ANCHORED_MEMORY_TOMBSTONE
+	}
+	if memory_id not in visible_ids:
+		raise GlobalMemoryError("Memory item not found.")
+
+	operation = "upd" if action == "edit" else "del"
+	update_key = f"{memory_id}__{operation}"
+	if action == "edit":
+		if not isinstance(content, str) or not " ".join(content.split()).strip():
+			raise GlobalMemoryError("Memory text is required.")
+		update_payload = {update_key: content}
+	else:
+		update_payload = {update_key: ""}
+	updates = parser(update_payload)
+	validate_memory_updates_against_items(
+		updates,
+		items,
+		memory_label=memory_label,
+	)
+	return updates
 
 
 def _read_legal_document(filename: str) -> str:

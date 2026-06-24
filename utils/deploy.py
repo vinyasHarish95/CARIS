@@ -47,6 +47,9 @@ DEFAULT_COMMAND_TIMEOUT_SECONDS = 60
 LONG_COMMAND_TIMEOUT_SECONDS = 15 * 60
 STOP_TIMEOUT_SECONDS = 45
 START_VERIFY_SECONDS = 10
+REBOOT_REQUEST_TIMEOUT_SECONDS = 10
+REBOOT_WAIT_TIMEOUT_SECONDS = 5 * 60
+REBOOT_RETRY_SECONDS = 10
 MAX_CAPTURE_BYTES = 4 * 1024 * 1024
 
 
@@ -765,6 +768,24 @@ def check_status(ssh):
         print("Status: STOPPED")
 
 
+def read_remote_boot_id(ssh):
+    try:
+        result = run_remote(
+            ssh,
+            root_shell_command("cat /proc/sys/kernel/random/boot_id"),
+            timeout=5,
+            max_capture_bytes=1024,
+        )
+    except (EOFError, OSError, socket.error, paramiko.SSHException):
+        return None
+
+    if not result.ok:
+        return None
+
+    boot_id = result.stdout.strip()
+    return boot_id or None
+
+
 def start_server(ssh):
     print("Starting Flask server...")
 
@@ -863,6 +884,106 @@ def restart_server(ssh):
     if stop_server(ssh):
         return start_server(ssh)
     return False
+
+
+def request_vm_reboot(ssh):
+    print("Rebooting VM...")
+
+    reboot_cmd = """
+sync
+nohup sh -c 'sleep 1; systemctl reboot || reboot' >/dev/null 2>&1 &
+"""
+    command, input_data = _root_command_for_context(reboot_cmd)
+
+    try:
+        result = run_remote(
+            ssh,
+            command,
+            timeout=REBOOT_REQUEST_TIMEOUT_SECONDS,
+            input_data=input_data,
+        )
+    except (EOFError, OSError, socket.error, paramiko.SSHException) as exc:
+        print(f"SSH disconnected while requesting reboot: {exc}")
+        return True
+
+    if result.ok:
+        print("Reboot requested.")
+        return True
+
+    status = -1 if result.status is None else result.status
+    if result.timed_out:
+        print("Timed out while requesting reboot.")
+    else:
+        print(f"Reboot request failed with status {status}.")
+
+    if result.stdout:
+        print(f"Output:\n{result.stdout}")
+    if result.stderr:
+        print(f"Error output:\n{result.stderr}")
+
+    return False
+
+
+def wait_for_ssh_after_reboot(host, user, password, previous_boot_id):
+    print(
+        "Waiting for SSH to come back online "
+        f"(up to {REBOOT_WAIT_TIMEOUT_SECONDS // 60} minutes)."
+    )
+
+    deadline = time.monotonic() + REBOOT_WAIT_TIMEOUT_SECONDS
+    attempt = 1
+    last_error = None
+
+    time.sleep(REBOOT_RETRY_SECONDS)
+
+    while time.monotonic() <= deadline:
+        print(f"SSH probe {attempt}: trying to log in...")
+
+        try:
+            ssh = connect_ssh(host, user, password)
+        except (OSError, socket.error, paramiko.SSHException) as exc:
+            last_error = exc
+            print(f"SSH is not ready yet: {exc}")
+        else:
+            boot_id = read_remote_boot_id(ssh)
+            # The reboot command is scheduled asynchronously; checking boot_id
+            # avoids racing ahead on the pre-reboot SSH daemon.
+            if previous_boot_id is not None and boot_id == previous_boot_id:
+                print("SSH is still on the old boot; waiting for reboot to complete.")
+                ssh.close()
+            else:
+                print("SSH login succeeded after reboot.")
+                return ssh
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+
+        time.sleep(min(REBOOT_RETRY_SECONDS, remaining))
+        attempt += 1
+
+    print(
+        "Timed out waiting for SSH after reboot. "
+        "Manual recovery may be required before deploying."
+    )
+    if last_error is not None:
+        print(f"Last SSH error: {last_error}")
+
+    return None
+
+
+def reboot_and_reconnect(ssh, host, user, password):
+    previous_boot_id = read_remote_boot_id(ssh)
+
+    if not request_vm_reboot(ssh):
+        return None
+
+    try:
+        ssh.close()
+    except Exception:
+        pass
+
+    return wait_for_ssh_after_reboot(host, user, password, previous_boot_id)
 
 
 def view_logs(ssh):
@@ -1402,25 +1523,35 @@ fi
     return success
 
 
-def full_deploy(ssh):
+def full_deploy(ssh, host, user, password):
+    if not stop_server(ssh):
+        return False, ssh
+
+    ssh = reboot_and_reconnect(ssh, host, user, password)
+    if ssh is None:
+        return False, None
+
+    if not preflight(ssh):
+        return False, ssh
+
     zip_path = prompt_deploy_zip_path()
     if zip_path is None:
-        return False
+        print("No valid deploy zip selected; attempting to restart the existing release.")
+        start_server(ssh)
+        return False, ssh
 
     stage_name = stage_deploy_zip(ssh, zip_path)
     if stage_name is None:
-        return False
-
-    backup_name = None
-
-    if not stop_server(ssh):
-        remove_remote_deploy_dir(ssh, stage_name)
-        return False
+        print("Upload/staging failed; attempting to restart the existing release.")
+        start_server(ssh)
+        return False, ssh
 
     backup_name = promote_staged_release(ssh, stage_name)
     if backup_name is None:
         remove_remote_deploy_dir(ssh, stage_name)
-        return False
+        print("Promotion failed; attempting to restart the existing release.")
+        start_server(ssh)
+        return False, ssh
 
     deploy_ok = False
 
@@ -1429,7 +1560,7 @@ def full_deploy(ssh):
 
     if deploy_ok:
         print(f"Full deploy complete. Previous release backup: {backup_name}")
-        return True
+        return True, ssh
 
     print("Full deploy failed after promotion; attempting rollback.")
 
@@ -1439,7 +1570,7 @@ def full_deploy(ssh):
     else:
         print("Rollback failed. Manual recovery is required.")
 
-    return False
+    return False, ssh
 
 
 def connect_ssh(host, user, password):
@@ -1505,7 +1636,7 @@ def main():
             print("7. Ensure uv Installed")
             print("8. Clean Directory")
             print("9. Upload, Validate & Promote Zip")
-            print("10. Full Deploy (Validate, Stage, Stop, Promote, Start)")
+            print("10. Full Deploy (Stop, Reboot, Upload, Promote, Start)")
             print("11. Live Tail Logs")
             print("12. Exit")
 
@@ -1539,7 +1670,11 @@ def main():
                 upload_and_extract(ssh)
                 pause_for_menu()
             elif choice == "10":
-                full_deploy(ssh)
+                _, ssh = full_deploy(ssh, host, user, password)
+                if ssh is None:
+                    print("SSH connection is unavailable; exiting management menu.")
+                    pause_for_menu()
+                    break
                 pause_for_menu()
             elif choice == "11":
                 live_tail_logs(ssh)

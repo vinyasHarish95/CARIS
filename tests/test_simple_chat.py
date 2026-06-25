@@ -420,6 +420,10 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "do not treat ordinary loneliness" in SYSTEM_PROMPT
 	assert "Do not include crisis-service reminders merely" in SYSTEM_PROMPT
 	assert "User-facing interaction and style guide" in SYSTEM_PROMPT
+	assert "Prefer Markdown when it makes the answer easier to scan" in SYSTEM_PROMPT
+	assert "Use bold or italics sparingly" in SYSTEM_PROMPT
+	assert "Emoji are allowed only when they materially improve comprehension" in SYSTEM_PROMPT
+	assert "grade-12 reading level" in SYSTEM_PROMPT
 	assert "stored memory" in SYSTEM_PROMPT
 	assert "## Global Memory" in SYSTEM_PROMPT
 	assert "primary store for durable user context" in SYSTEM_PROMPT

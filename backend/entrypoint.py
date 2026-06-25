@@ -30,6 +30,7 @@ from backend.auth import (
 	get_user_email,
 	get_user_profile,
 	login_required,
+	refresh_authenticated_session,
 	register_auth_routes,
 	set_fast_track_user_password,
 	set_user_email,
@@ -533,19 +534,27 @@ def create_app(
 					else:
 						try:
 							if password_needs_set:
-								set_fast_track_user_password(
+								new_session_generation = set_fast_track_user_password(
 									user.user_id,
 									new_password,
 									observability_tables,
 								)
+								refresh_authenticated_session(
+									user,
+									new_session_generation,
+								)
 								success = "Password set."
 							else:
 								current_password = form_data.get("current_password", "")
-								change_user_password(
+								new_session_generation = change_user_password(
 									user.user_id,
 									current_password if isinstance(current_password, str) else "",
 									new_password,
 									observability_tables,
+								)
+								refresh_authenticated_session(
+									user,
+									new_session_generation,
 								)
 								success = "Password changed."
 						except AuthInputError as exc:

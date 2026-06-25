@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import re
 
 import pytest
 from psycopg import OperationalError, sql
@@ -716,6 +717,78 @@ def test_admin_dashboard_preferences_migration_narrows_legacy_views() -> None:
 		)
 
 
+def test_users_migration_adds_session_generation() -> None:
+	migrate_tables = ObservabilityTableNames(users="test_migrate_session_users")
+	user_id = "e" * 64
+
+	def _create_legacy(conn) -> None:
+		conn.execute("DROP TABLE IF EXISTS test_migrate_session_users")
+		conn.execute(
+			"""
+			CREATE TABLE test_migrate_session_users (
+				user_id char(64) PRIMARY KEY,
+				username text NOT NULL,
+				password_hash text NOT NULL,
+				role text NOT NULL
+			)
+			"""
+		)
+		conn.execute(
+			"""
+			INSERT INTO test_migrate_session_users (
+				user_id, username, password_hash, role
+			)
+			VALUES (%s, 'patient', '$argon2id$fake', 'user')
+			""",
+			(user_id,),
+		)
+
+	def _migrate(conn) -> None:
+		for statement in rag_db._migrate_users_table_sql(migrate_tables):
+			conn.execute(statement)
+
+	def _verify(conn) -> None:
+		column = conn.execute(
+			"""
+			SELECT is_nullable
+			FROM information_schema.columns
+			WHERE table_name = 'test_migrate_session_users'
+			AND column_name = 'session_generation'
+			"""
+		).fetchone()
+		assert column == ("NO",)
+		row = conn.execute(
+			"""
+			SELECT session_generation
+			FROM test_migrate_session_users
+			WHERE user_id = %s
+			""",
+			(user_id,),
+		).fetchone()
+		assert row is not None
+		assert re.fullmatch(r"[0-9a-f]{64}", row[0])
+		check_def = conn.execute(
+			"""
+			SELECT pg_get_constraintdef(oid)
+			FROM pg_constraint
+			WHERE conrelid = 'test_migrate_session_users'::regclass
+			AND contype = 'c'
+			AND conname = 'test_migrate_session_users_session_generation_check'
+			"""
+		).fetchone()[0]
+		assert "session_generation" in check_def
+
+	try:
+		run_rag_transaction(_create_legacy)
+		run_rag_transaction(_migrate)
+		run_rag_transaction(_verify)
+		run_rag_transaction(_migrate)
+	finally:
+		run_rag_transaction(
+			lambda conn: conn.execute("DROP TABLE IF EXISTS test_migrate_session_users")
+		)
+
+
 def test_admin_dashboard_preferences_migration_tightens_existing_type_filter_column() -> None:
 	migrate_tables = ObservabilityTableNames(
 		users="test_migrate_partial_admin_pref_users",
@@ -835,11 +908,17 @@ def test_observability_schema_preserves_turn_when_user_deleted() -> None:
 				conn.execute(
 					sql.SQL(
 						"""
-						INSERT INTO {} (user_id, username, password_hash, role)
-						VALUES (%s, %s, %s, %s)
+						INSERT INTO {} (
+							user_id,
+							username,
+							password_hash,
+							role,
+							session_generation
+						)
+						VALUES (%s, %s, %s, %s, %s)
 						"""
 					).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.users)),
-					(user_id, "patient", "$argon2id$fake", "user"),
+					(user_id, "patient", "$argon2id$fake", "user", "c" * 64),
 				)
 				conn.execute(
 					sql.SQL(

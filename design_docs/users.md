@@ -25,11 +25,18 @@ CREATE TABLE users (
 		AND username !~ '^_|_$|__'
 	),
 	password_hash text NOT NULL CHECK (password_hash LIKE '$argon2%'),
-	role text NOT NULL CHECK (role IN ('user', 'admin'))
+	role text NOT NULL CHECK (role IN ('user', 'admin')),
+	session_generation char(64) NOT NULL CHECK (
+		session_generation ~ '^[0-9a-f]{64}$'
+	)
 );
 ```
 
 `password_hash` stores Argon2 hashes only. Plaintext passwords are never stored.
+`session_generation` is a random server-side session invalidation value. Login
+sessions store the value they were issued with; changing or setting a password
+rotates it so all other existing sessions for that account are rejected on their
+next request.
 
 ### user_profiles
 
@@ -242,6 +249,13 @@ session CSRF token via form field or `X-CSRF-Token`.
 The Flask signing key is loaded from repo-root `.secret_key`. If the file does
 not exist, the server creates it once and reuses it on future starts so routine
 server restarts do not invalidate existing session cookies.
+
+Each authenticated session also carries the account's current
+`users.session_generation`. Every request compares the session value with the
+database row. If the account's password is changed or a fast-track account sets
+its password for the first time, CARIS rotates `session_generation`, updates the
+current browser session to the new value, and invalidates every other existing
+session for that user.
 
 ---
 

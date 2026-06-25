@@ -879,7 +879,13 @@ def _observability_required_columns(
 	tables: ObservabilityTableNames,
 ) -> dict[str, tuple[str, ...]]:
 	return {
-		tables.users: ("user_id", "username", "password_hash", "role"),
+		tables.users: (
+			"user_id",
+			"username",
+			"password_hash",
+			"role",
+			"session_generation",
+		),
 		tables.user_profiles: (
 			"user_id",
 			"first_name",
@@ -1282,7 +1288,10 @@ def _create_users_table_sql(tables: ObservabilityTableNames) -> sql.Composed:
 				AND username !~ '^_|_$|__'
 			),
 			password_hash text NOT NULL CHECK (password_hash LIKE '$argon2%'),
-			role text NOT NULL CHECK (role IN ('user', 'admin'))
+			role text NOT NULL CHECK (role IN ('user', 'admin')),
+			session_generation char(64) NOT NULL CHECK (
+				session_generation ~ '^[0-9a-f]{{64}}$'
+			)
 		)
 		"""
 	).format(sql.Identifier(tables.users))
@@ -1292,7 +1301,55 @@ def _migrate_users_table_sql(
 	tables: ObservabilityTableNames,
 ) -> tuple[sql.Composed, ...]:
 	constraint_name = f"{tables.users}_username_policy_check"
+	session_generation_constraint = _postgres_identifier(
+		f"{tables.users}_session_generation_check"
+	)
 	return (
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD COLUMN IF NOT EXISTS session_generation char(64)
+			"""
+		).format(sql.Identifier(tables.users)),
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET session_generation =
+				lower(
+					md5(random()::text || clock_timestamp()::text || user_id)
+					|| md5(random()::text || clock_timestamp()::text || user_id)
+				)
+			WHERE session_generation IS NULL
+			"""
+		).format(sql.Identifier(tables.users)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ALTER COLUMN session_generation SET NOT NULL
+			"""
+		).format(sql.Identifier(tables.users)),
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND conname = {}
+				) THEN
+					ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+						session_generation ~ '^[0-9a-f]{{64}}$'
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.users),
+			sql.Literal(session_generation_constraint),
+			sql.Identifier(tables.users),
+			sql.Identifier(session_generation_constraint),
+		),
 		sql.SQL(
 			"""
 			DO $$

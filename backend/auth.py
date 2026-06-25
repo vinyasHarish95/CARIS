@@ -85,6 +85,7 @@ _USERNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|_(?!_)){1,62}[a-z0-9]$")
 _EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 _MAX_EMAIL_LENGTH = 320
 _CSRF_SESSION_KEY = "csrf_token"
+_SESSION_GENERATION_SESSION_KEY = "session_generation"
 _CSRF_FIELD_NAME = "csrf_token"
 _AGREE_FIELD_NAME = "agree"
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -126,6 +127,7 @@ class _StoredUser:
 	username: str
 	password_hash: str
 	role: UserRole
+	session_generation: str
 
 	def public(self) -> User:
 		return User(user_id=self.user_id, username=self.username, role=self.role)
@@ -142,17 +144,30 @@ def create_user(
 	_validate_password(password, clean_username)
 	clean_role = _validate_role(role)
 	password_hash = _hash_password(password)
+	session_generation = _new_session_generation()
 	user_id = new_rag_id()
 
 	def _insert(conn) -> None:
 		conn.execute(
 			sql.SQL(
 				"""
-				INSERT INTO {} (user_id, username, password_hash, role)
-				VALUES (%s, %s, %s, %s)
+				INSERT INTO {} (
+					user_id,
+					username,
+					password_hash,
+					role,
+					session_generation
+				)
+				VALUES (%s, %s, %s, %s, %s)
 				"""
 			).format(sql.Identifier(tables.users)),
-			(user_id, clean_username, password_hash, clean_role),
+			(
+				user_id,
+				clean_username,
+				password_hash,
+				clean_role,
+				session_generation,
+			),
 		)
 
 	run_rag_transaction(_insert)
@@ -172,18 +187,25 @@ def create_fast_track_user(
 		except AuthInputError:
 			continue
 		password_hash = _hash_password(password)
+		session_generation = _new_session_generation()
 		user_id = new_rag_id()
 		def _insert(conn) -> bool:
 			row = conn.execute(
 				sql.SQL(
 					"""
-					INSERT INTO {} (user_id, username, password_hash, role)
-					VALUES (%s, %s, %s, %s)
+					INSERT INTO {} (
+						user_id,
+						username,
+						password_hash,
+						role,
+						session_generation
+					)
+					VALUES (%s, %s, %s, %s, %s)
 					ON CONFLICT DO NOTHING
 					RETURNING user_id
 					"""
 				).format(sql.Identifier(tables.users)),
-				(user_id, username, password_hash, "user"),
+				(user_id, username, password_hash, "user", session_generation),
 			).fetchone()
 			if row is None:
 				return False
@@ -206,6 +228,15 @@ def authenticate_user(
 	password: str,
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
 ) -> User | None:
+	stored_user = _authenticate_stored_user(username, password, tables)
+	return stored_user.public() if stored_user is not None else None
+
+
+def _authenticate_stored_user(
+	username: str,
+	password: str,
+	tables: ObservabilityTableNames,
+) -> _StoredUser | None:
 	tables.validate()
 	try:
 		clean_username = _validate_username(username)
@@ -223,8 +254,17 @@ def authenticate_user(
 	if not valid_password:
 		return None
 	if needs_rehash:
-		_update_password_hash(stored_user.user_id, _hash_password(password), tables)
-	return stored_user.public()
+		# Rehashing is opportunistic maintenance after successful verification.
+		# Compare against the verified hash so this maintenance write cannot
+		# overwrite a password change that committed between verification and
+		# the rehash update.
+		_update_password_hash_if_current(
+			stored_user.user_id,
+			stored_user.password_hash,
+			_hash_password(password),
+			tables,
+		)
+	return stored_user
 
 
 def load_user(
@@ -461,7 +501,7 @@ def change_user_password(
 	current_password: str,
 	new_password: str,
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
-) -> None:
+) -> str:
 	tables.validate()
 	if not isinstance(current_password, str) or not current_password:
 		raise AuthInputError("Current password is required.")
@@ -472,14 +512,21 @@ def change_user_password(
 	if not valid_password:
 		raise AuthInputError("Current password is incorrect.")
 	_validate_password(new_password, stored_user.username)
-	_update_password_hash(stored_user.user_id, _hash_password(new_password), tables)
+	new_session_generation = _new_session_generation()
+	_update_password_hash_and_session_generation(
+		stored_user.user_id,
+		_hash_password(new_password),
+		new_session_generation,
+		tables,
+	)
+	return new_session_generation
 
 
 def set_fast_track_user_password(
 	user_id: str,
 	new_password: str,
 	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
-) -> None:
+) -> str:
 	tables.validate()
 	stored_user = _load_stored_user_by_id(user_id, tables)
 	if stored_user is None:
@@ -488,17 +535,19 @@ def set_fast_track_user_password(
 		raise AuthInputError("This account already has a password set.")
 	_validate_password(new_password, stored_user.username)
 	password_hash = _hash_password(new_password)
+	new_session_generation = _new_session_generation()
 
 	def _set(conn) -> None:
 		row = conn.execute(
 			sql.SQL(
 				"""
 				UPDATE {}
-				SET password_hash = %s
+				SET password_hash = %s,
+					session_generation = %s
 				WHERE user_id = %s
 				"""
 			).format(sql.Identifier(tables.users)),
-			(password_hash, user_id),
+			(password_hash, new_session_generation, user_id),
 		)
 		if row.rowcount != 1:
 			raise AuthInputError("User not found.")
@@ -518,6 +567,7 @@ def set_fast_track_user_password(
 			raise AuthInputError("This account already has a password set.")
 
 	run_rag_transaction(_set)
+	return new_session_generation
 
 
 def current_user() -> User | None:
@@ -599,16 +649,15 @@ def register_auth_routes(
 		if request.method == "POST":
 			username, password = _request_credentials()
 			try:
-				user = authenticate_user(username, password, tables)
+				stored_user = _authenticate_stored_user(username, password, tables)
 			except AuthInputError:
-				user = None
-			if user is None:
+				stored_user = None
+			if stored_user is None:
 				error = "Invalid username or password."
 			else:
+				user = stored_user.public()
 				_clear_session_preserving_csrf()
-				session.permanent = True
-				session["user_id"] = user.user_id
-				session["role"] = user.role
+				refresh_authenticated_session(user, stored_user.session_generation)
 				if request.is_json:
 					return jsonify(_auth_json_payload(user, tables))
 				return redirect(_post_auth_redirect_url(user, next_path, tables), code=303)
@@ -636,10 +685,7 @@ def register_auth_routes(
 				except AuthInputError as exc:
 					error = str(exc)
 				else:
-					_clear_session_preserving_csrf()
-					session.permanent = True
-					session["user_id"] = user.user_id
-					session["role"] = user.role
+					_start_authenticated_session(user, tables)
 					if request.is_json:
 						return (
 							jsonify(_auth_json_payload(user, tables)),
@@ -664,10 +710,7 @@ def register_auth_routes(
 			except AuthError as exc:
 				error = str(exc)
 			else:
-				_clear_session_preserving_csrf()
-				session.permanent = True
-				session["user_id"] = user.user_id
-				session["role"] = user.role
+				_start_authenticated_session(user, tables)
 				if request.is_json:
 					return (
 						jsonify(_auth_json_payload(user, tables)),
@@ -881,10 +924,26 @@ def _load_session_user() -> User | None:
 	raw_user_id = session.get("user_id")
 	if not isinstance(raw_user_id, str):
 		return None
-	user = load_user(raw_user_id, _current_observability_tables())
-	if user is None:
-		session.clear()
-	return user
+	raw_session_generation = session.get(_SESSION_GENERATION_SESSION_KEY)
+	if not isinstance(raw_session_generation, str) or not _is_hex_id(
+		raw_session_generation
+	):
+		_clear_session_preserving_csrf()
+		return None
+	stored_user = _load_stored_user_by_id(
+		raw_user_id,
+		_current_observability_tables(),
+	)
+	if stored_user is None:
+		_clear_session_preserving_csrf()
+		return None
+	if not secrets.compare_digest(
+		stored_user.session_generation,
+		raw_session_generation,
+	):
+		_clear_session_preserving_csrf()
+		return None
+	return stored_user.public()
 
 
 def csrf_token() -> str:
@@ -900,6 +959,16 @@ def _clear_session_preserving_csrf() -> None:
 	session.clear()
 	if isinstance(token, str) and token:
 		session[_CSRF_SESSION_KEY] = token
+
+
+def refresh_authenticated_session(user: User, session_generation: str) -> None:
+	if not _is_hex_id(session_generation):
+		raise AuthInputError("Invalid session generation.")
+	session.permanent = True
+	session["user_id"] = user.user_id
+	session["role"] = user.role
+	session[_SESSION_GENERATION_SESSION_KEY] = session_generation
+	session.modified = True
 
 
 def _validate_csrf_request() -> None:
@@ -972,6 +1041,17 @@ def _auth_json_payload(
 	if agreement_required:
 		payload["agree_url"] = url_for("agree")
 	return payload
+
+
+def _start_authenticated_session(
+	user: User,
+	tables: ObservabilityTableNames,
+) -> None:
+	session_generation = _load_user_session_generation(user.user_id, tables)
+	if session_generation is None:
+		raise AuthInputError("User not found.")
+	_clear_session_preserving_csrf()
+	refresh_authenticated_session(user, session_generation)
 
 
 def _agreement_next_path(raw_next: str | None, user: User) -> str:
@@ -1067,7 +1147,7 @@ def _load_stored_user_by_username(
 		return conn.execute(
 			sql.SQL(
 				"""
-				SELECT user_id, username, password_hash, role
+				SELECT user_id, username, password_hash, role, session_generation
 				FROM {}
 				WHERE lower(username) = lower(%s)
 				"""
@@ -1084,6 +1164,7 @@ def _load_stored_user_by_username(
 		username=row[1],
 		password_hash=row[2],
 		role=role,
+		session_generation=row[4],
 	)
 
 
@@ -1097,7 +1178,7 @@ def _load_stored_user_by_id(
 		return conn.execute(
 			sql.SQL(
 				"""
-				SELECT user_id, username, password_hash, role
+				SELECT user_id, username, password_hash, role, session_generation
 				FROM {}
 				WHERE user_id = %s
 				"""
@@ -1114,11 +1195,37 @@ def _load_stored_user_by_id(
 		username=row[1],
 		password_hash=row[2],
 		role=role,
+		session_generation=row[4],
 	)
 
 
-def _update_password_hash(
+def _load_user_session_generation(
 	user_id: str,
+	tables: ObservabilityTableNames,
+) -> str | None:
+	if not _is_hex_id(user_id):
+		return None
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT session_generation
+				FROM {}
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.users)),
+			(user_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
+	if row is None or not isinstance(row[0], str) or not _is_hex_id(row[0]):
+		return None
+	return row[0]
+
+
+def _update_password_hash_if_current(
+	user_id: str,
+	current_password_hash: str,
 	password_hash: str,
 	tables: ObservabilityTableNames,
 ) -> None:
@@ -1129,9 +1236,32 @@ def _update_password_hash(
 				UPDATE {}
 				SET password_hash = %s
 				WHERE user_id = %s
+				AND password_hash = %s
 				"""
 			).format(sql.Identifier(tables.users)),
-			(password_hash, user_id),
+			(password_hash, user_id, current_password_hash),
+		)
+
+	run_rag_transaction(_update)
+
+
+def _update_password_hash_and_session_generation(
+	user_id: str,
+	password_hash: str,
+	session_generation: str,
+	tables: ObservabilityTableNames,
+) -> None:
+	def _update(conn) -> None:
+		conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {}
+				SET password_hash = %s,
+					session_generation = %s
+				WHERE user_id = %s
+				"""
+			).format(sql.Identifier(tables.users)),
+			(password_hash, session_generation, user_id),
 		)
 
 	run_rag_transaction(_update)
@@ -1193,6 +1323,10 @@ def _verify_password(password_hash: str, password: str) -> tuple[bool, bool]:
 		except (InvalidHashError, VerificationError, VerifyMismatchError):
 			return False, False
 	return valid, needs_rehash
+
+
+def _new_session_generation() -> str:
+	return secrets.token_hex(32)
 
 
 def _validate_role(role: str) -> UserRole:

@@ -109,7 +109,10 @@ CREATE TABLE users (
 		AND username !~ '^_|_$|__'
 	),
 	password_hash text NOT NULL CHECK (password_hash LIKE '$argon2%'),
-	role text NOT NULL CHECK (role IN ('user', 'admin'))
+	role text NOT NULL CHECK (role IN ('user', 'admin')),
+	session_generation char(64) NOT NULL CHECK (
+		session_generation ~ '^[0-9a-f]{64}$'
+	)
 );
 
 CREATE UNIQUE INDEX users_username_lower_idx ON users (lower(username));

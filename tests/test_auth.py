@@ -6,6 +6,7 @@ import time
 import pytest
 from psycopg import sql
 
+import backend.auth as auth_module
 from backend.auth import (
 	AuthInputError,
 	_safe_next_path,
@@ -152,6 +153,76 @@ def test_create_and_authenticate_user_live_tables() -> None:
 			USER_DATA_CONSENT_TEXT,
 			CARIS_VERSION,
 		)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_authenticate_rehash_does_not_overwrite_concurrent_password_change(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		with connect_rag() as conn:
+			with conn.transaction():
+				original_hash = conn.execute(
+					sql.SQL("SELECT password_hash FROM {} WHERE user_id = %s").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.users)
+					),
+					(user.user_id,),
+				).fetchone()[0]
+
+		concurrent_hash = "$argon2id$concurrent-change"
+		rehash_of_old_password = "$argon2id$rehash-of-old-password"
+
+		def fake_verify(password_hash: str, password: str) -> tuple[bool, bool]:
+			assert password_hash == original_hash
+			assert password == "correct horse battery staple"
+			return True, True
+
+		def fake_hash(password: str) -> str:
+			assert password == "correct horse battery staple"
+			with connect_rag() as conn:
+				with conn.transaction():
+					conn.execute(
+						sql.SQL(
+							"""
+							UPDATE {}
+							SET password_hash = %s
+							WHERE user_id = %s
+							"""
+						).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.users)),
+						(concurrent_hash, user.user_id),
+					)
+			return rehash_of_old_password
+
+		monkeypatch.setattr(auth_module, "_verify_password", fake_verify)
+		monkeypatch.setattr(auth_module, "_hash_password", fake_hash)
+
+		assert authenticate_user(
+			user.username,
+			"correct horse battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		) == user
+
+		with connect_rag() as conn:
+			with conn.transaction():
+				stored_hash = conn.execute(
+					sql.SQL("SELECT password_hash FROM {} WHERE user_id = %s").format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.users)
+					),
+					(user.user_id,),
+				).fetchone()[0]
+
+		assert stored_hash == concurrent_hash
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
@@ -1124,6 +1195,94 @@ def test_account_change_password_requires_current_password() -> None:
 			"another correct battery staple",
 			TEST_OBSERVABILITY_TABLES,
 		) == user
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_account_change_password_invalidates_other_sessions() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		app = create_app(
+			auth_enabled=True,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		primary = app.test_client()
+		secondary = app.test_client()
+		primary_login_page = primary.get("/login")
+		primary_login_csrf = _extract_csrf_token(primary_login_page.data)
+		primary_login_response = primary.post(
+			"/login",
+			json={
+				"username": "patient",
+				"password": "correct horse battery staple",
+			},
+			headers={"X-CSRF-Token": primary_login_csrf},
+		)
+		secondary_login_page = secondary.get("/login")
+		secondary_login_csrf = _extract_csrf_token(secondary_login_page.data)
+		secondary_login_response = secondary.post(
+			"/login",
+			json={
+				"username": "patient",
+				"password": "correct horse battery staple",
+			},
+			headers={"X-CSRF-Token": secondary_login_csrf},
+		)
+
+		account_page = primary.get("/account")
+		account_csrf = _extract_csrf_token(account_page.data)
+		change_response = primary.post(
+			"/account",
+			data={
+				"current_password": "correct horse battery staple",
+				"new_password": "another correct battery staple",
+				"confirm_password": "another correct battery staple",
+				"csrf_token": account_csrf,
+			},
+		)
+		current_session_response = primary.get("/account")
+		stale_session_response = secondary.get("/account")
+		relogin_page = secondary.get("/login")
+		relogin_csrf = _extract_csrf_token(relogin_page.data)
+		old_password_response = secondary.post(
+			"/login",
+			json={
+				"username": "patient",
+				"password": "correct horse battery staple",
+			},
+			headers={"X-CSRF-Token": relogin_csrf},
+		)
+		new_password_response = secondary.post(
+			"/login",
+			json={
+				"username": "patient",
+				"password": "another correct battery staple",
+			},
+			headers={"X-CSRF-Token": relogin_csrf},
+		)
+
+		assert primary_login_response.status_code == 200
+		assert secondary_login_response.status_code == 200
+		assert change_response.status_code == 200
+		assert b"Password changed." in change_response.data
+		assert current_session_response.status_code == 200
+		assert b"Change password" in current_session_response.data
+		assert stale_session_response.status_code == 303
+		assert stale_session_response.headers["Location"].startswith("/login?next=")
+		assert old_password_response.status_code == 401
+		assert new_password_response.status_code == 200
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

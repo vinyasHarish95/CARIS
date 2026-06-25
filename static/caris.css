@@ -817,6 +817,11 @@ md-checkbox {
 	color: var(--caris-primary);
 }
 
+.chat-icon-button:disabled {
+	cursor: default;
+	opacity: 0.55;
+}
+
 .chat-icon-button md-icon {
 	font-size: 20px;
 	height: 20px;
@@ -1369,11 +1374,14 @@ md-checkbox {
 
 .message-actions {
 	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
 	justify-content: flex-start;
 	margin-top: 10px;
 }
 
-.tts-button {
+.tts-button,
+.message-action-button {
 	align-items: center;
 	background: transparent;
 	border: 1px solid var(--caris-border);
@@ -1388,21 +1396,25 @@ md-checkbox {
 	padding: 6px 14px;
 }
 
-.tts-button:hover {
+.tts-button:hover,
+.message-action-button:hover {
 	background: var(--caris-surface-container);
 }
 
-.tts-button:focus-visible {
+.tts-button:focus-visible,
+.message-action-button:focus-visible {
 	outline: 2px solid var(--caris-primary);
 	outline-offset: 2px;
 }
 
-.tts-button:disabled {
+.tts-button:disabled,
+.message-action-button:disabled {
 	cursor: default;
 	opacity: 0.7;
 }
 
-.tts-button .tts-button-icon {
+.tts-button .tts-button-icon,
+.message-action-button .message-action-icon {
 	font-size: 18px;
 	height: 18px;
 	width: 18px;
@@ -1427,6 +1439,130 @@ md-checkbox {
 @media (prefers-reduced-motion: reduce) {
 	.tts-button.is-loading .tts-button-icon {
 		animation: none;
+	}
+}
+
+.print-surface {
+	display: none;
+}
+
+@media print {
+	body {
+		background: #ffffff;
+		color: #000000;
+	}
+
+	.caris-navbar,
+	.header-actions,
+	.chat-heading-actions,
+	.composer,
+	.message-actions,
+	.chat-nudge,
+	.reference-viewer-dialog,
+	.stt-dialog,
+	.caris-footer {
+		display: none !important;
+	}
+
+	.shell,
+	.chat-shell,
+	.viewer-shell {
+		max-width: none;
+		padding: 0;
+	}
+
+	.chat-toolbar {
+		display: block;
+		margin-bottom: 18px;
+	}
+
+	.message-list {
+		gap: 12px;
+		margin: 0;
+	}
+
+	.message {
+		background: #ffffff;
+		border: 1px solid #d0d0d0;
+		break-inside: avoid;
+		box-shadow: none;
+		color: #000000;
+		margin-left: 0;
+		margin-right: 0;
+		page-break-inside: avoid;
+	}
+
+	.references,
+	.references-list {
+		break-inside: avoid;
+		page-break-inside: avoid;
+	}
+
+	html[data-print-scope] body > *:not(.print-surface) {
+		display: none !important;
+	}
+
+	html[data-print-scope] .print-surface {
+		display: block;
+	}
+
+	.print-document {
+		font-family: var(--caris-font-family);
+		line-height: 1.5;
+		padding: 0;
+	}
+
+	.print-header {
+		border-bottom: 1px solid #d0d0d0;
+		margin-bottom: 18px;
+		padding-bottom: 10px;
+	}
+
+	.print-header h1 {
+		font-size: 1.35rem;
+		margin: 0 0 6px;
+	}
+
+	.print-header p {
+		color: #444444;
+		margin: 0;
+	}
+
+	.print-message {
+		border: 1px solid #d0d0d0;
+		break-inside: avoid;
+		margin-bottom: 12px;
+		page-break-inside: avoid;
+		padding: 12px;
+	}
+
+	.print-message-role {
+		color: #444444;
+		font-size: 0.75rem;
+		font-weight: 700;
+		margin-bottom: 6px;
+		text-transform: uppercase;
+	}
+
+	.print-message-body > :first-child {
+		margin-top: 0;
+	}
+
+	.print-message-body > :last-child {
+		margin-bottom: 0;
+	}
+
+	.print-references {
+		border-top: 1px solid #d0d0d0;
+		break-inside: avoid;
+		margin-top: 12px;
+		page-break-inside: avoid;
+		padding-top: 8px;
+	}
+
+	.print-references h3 {
+		font-size: 0.9rem;
+		margin: 0 0 6px;
 	}
 }
 

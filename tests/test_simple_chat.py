@@ -3100,6 +3100,7 @@ def test_simple_chat_route_uses_injected_service_without_network() -> None:
 		response = client.post("/simple_chat/test-chat", json={"message": "Hi"})
 		job_response = _wait_for_job(client, response.get_json()["poll_url"])
 		home_response = client.get("/home")
+		chat_page_response = client.get("/simple_chat/test-chat")
 
 	assert response.status_code == 202
 	assert response.get_json()["status_message"] == "Queued."
@@ -3112,6 +3113,13 @@ def test_simple_chat_route_uses_injected_service_without_network() -> None:
 	assert home_response.status_code == 200
 	assert b"test-chat" in home_response.data
 	assert b"Enter" in home_response.data
+	assert chat_page_response.status_code == 200
+	assert b"data-chat-copy" in chat_page_response.data
+	assert b"data-chat-print" in chat_page_response.data
+	assert b"data-chat-export" in chat_page_response.data
+	assert b'data-message-action="copy"' in chat_page_response.data
+	assert b'data-message-action="print"' in chat_page_response.data
+	assert b'data-message-action="export"' in chat_page_response.data
 
 
 def test_simple_chat_job_publishes_validated_partial_response() -> None:
@@ -3802,7 +3810,19 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b'event.key !== "Enter"' in response.data
 	assert b"form.requestSubmit" in response.data
 	assert b"chatTurnInProgress" in response.data
+	assert b"syncResponseActionButtonsForChatTurnState" in response.data
+	assert b"Transcript actions are available after CARIS finishes answering." in response.data
 	assert b"Listen is available after CARIS finishes answering." in response.data
+	assert b'data-print-surface aria-hidden="true"' in response.data
+	assert b"function markdownText" in response.data
+	assert b"function transcriptTextForExport" in response.data
+	assert b"function responseTextForExport" in response.data
+	assert b"function copyTextToClipboard" in response.data
+	assert b"function downloadTextFile" in response.data
+	assert b"function printChatTranscript" in response.data
+	assert b"function printSingleResponse" in response.data
+	assert b"renderAssistantActions" in response.data
+	assert b"renderMessageActionButton" in response.data
 	submit_handler_idx = html.index(
 		'document.querySelector(".composer")?.addEventListener("submit"'
 	)

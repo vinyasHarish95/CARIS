@@ -22,6 +22,30 @@
 						<button
 							class="chat-icon-button"
 							type="button"
+							title="Copy chat"
+							aria-label="Copy chat"
+							data-chat-copy>
+							<md-icon>content_copy</md-icon>
+						</button>
+						<button
+							class="chat-icon-button"
+							type="button"
+							title="Print chat"
+							aria-label="Print chat"
+							data-chat-print>
+							<md-icon>print</md-icon>
+						</button>
+						<button
+							class="chat-icon-button"
+							type="button"
+							title="Export chat"
+							aria-label="Export chat"
+							data-chat-export>
+							<md-icon>download</md-icon>
+						</button>
+						<button
+							class="chat-icon-button"
+							type="button"
 							title="Rename chat"
 							aria-label="Rename chat"
 							data-chat-rename
@@ -98,6 +122,18 @@
 							<button type="button" class="tts-button" data-message-idx="{{ loop.index0 }}" aria-label="Read aloud">
 								<md-icon class="tts-button-icon" aria-hidden="true">volume_up</md-icon>
 								<span class="tts-button-label">Listen</span>
+							</button>
+							<button type="button" class="message-action-button" data-message-action="copy" data-message-idx="{{ loop.index0 }}" aria-label="Copy response">
+								<md-icon class="message-action-icon" aria-hidden="true">content_copy</md-icon>
+								<span class="message-action-label">Copy</span>
+							</button>
+							<button type="button" class="message-action-button" data-message-action="print" data-message-idx="{{ loop.index0 }}" aria-label="Print response">
+								<md-icon class="message-action-icon" aria-hidden="true">print</md-icon>
+								<span class="message-action-label">Print</span>
+							</button>
+							<button type="button" class="message-action-button" data-message-action="export" data-message-idx="{{ loop.index0 }}" aria-label="Export response">
+								<md-icon class="message-action-icon" aria-hidden="true">download</md-icon>
+								<span class="message-action-label">Export</span>
 							</button>
 						</div>
 					{% endif %}
@@ -192,6 +228,7 @@
 			</md-filled-button>
 		</div>
 	</dialog>
+	<section class="print-surface" data-print-surface aria-hidden="true"></section>
 	<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.2/dist/purify.min.js"></script>
 	<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/16.3.0/lib/marked.umd.min.js"></script>
 	<script>
@@ -207,6 +244,7 @@
 		const POLL_RETRY_INTERVAL_MS = 1000;
 		const MAX_CONSECUTIVE_POLL_ERRORS = 5;
 		const NEW_CHAT_URL = {{ new_chat_url|tojson }};
+		const INITIAL_CHAT_TITLE = {{ chat_title|tojson }};
 		const initialRenderedMessages = [
 			{% for message in messages %}
 				{
@@ -231,7 +269,7 @@
 
 		let chatTurnInProgress = document.querySelector(".composer")?.dataset.busy === "true";
 
-		function syncTtsButtonsForChatTurnState() {
+		function syncResponseActionButtonsForChatTurnState() {
 			for (const button of document.querySelectorAll(".tts-button")) {
 				const loading = button.dataset.ttsState === "loading";
 				button.disabled = chatTurnInProgress || loading;
@@ -241,11 +279,25 @@
 					button.removeAttribute("title");
 				}
 			}
+			for (const button of document.querySelectorAll(".message-action-button, [data-chat-copy], [data-chat-print], [data-chat-export]")) {
+				const preservesIdleTitle = button.matches("[data-chat-copy], [data-chat-print], [data-chat-export]");
+				if (preservesIdleTitle && !button.dataset.idleTitle && button.hasAttribute("title")) {
+					button.dataset.idleTitle = button.getAttribute("title");
+				}
+				button.disabled = chatTurnInProgress;
+				if (chatTurnInProgress) {
+					button.title = "Transcript actions are available after CARIS finishes answering.";
+				} else if (button.dataset.idleTitle) {
+					button.title = button.dataset.idleTitle;
+				} else {
+					button.removeAttribute("title");
+				}
+			}
 		}
 
 		function setChatTurnInProgress(inProgress) {
 			chatTurnInProgress = Boolean(inProgress);
-			syncTtsButtonsForChatTurnState();
+			syncResponseActionButtonsForChatTurnState();
 		}
 
 		function escapeHtml(value) {
@@ -473,8 +525,6 @@
 		}
 
 		function renderTtsButton(messageIdx) {
-			const actions = document.createElement("div");
-			actions.className = "message-actions";
 			const button = document.createElement("button");
 			button.type = "button";
 			button.className = "tts-button";
@@ -490,7 +540,36 @@
 			label.className = "tts-button-label";
 			label.textContent = "Listen";
 			button.append(icon, label);
-			actions.appendChild(button);
+			return button;
+		}
+
+		function renderMessageActionButton(messageIdx, action, iconName, labelText) {
+			const button = document.createElement("button");
+			button.type = "button";
+			button.className = "message-action-button";
+			button.dataset.messageAction = action;
+			button.dataset.messageIdx = String(messageIdx);
+			button.setAttribute("aria-label", `${labelText} response`);
+			const icon = document.createElement("md-icon");
+			icon.className = "message-action-icon";
+			icon.setAttribute("aria-hidden", "true");
+			icon.textContent = iconName;
+			const label = document.createElement("span");
+			label.className = "message-action-label";
+			label.textContent = labelText;
+			button.append(icon, label);
+			return button;
+		}
+
+		function renderAssistantActions(messageIdx) {
+			const actions = document.createElement("div");
+			actions.className = "message-actions";
+			actions.append(
+				renderTtsButton(messageIdx),
+				renderMessageActionButton(messageIdx, "copy", "content_copy", "Copy"),
+				renderMessageActionButton(messageIdx, "print", "print", "Print"),
+				renderMessageActionButton(messageIdx, "export", "download", "Export")
+			);
 			return actions;
 		}
 
@@ -506,7 +585,7 @@
 			body.innerHTML = renderMarkdownMessage(payload) + renderReferences(payload);
 			article.append(roleElement, body);
 			if (role === "assistant" && Number.isInteger(messageIdx)) {
-				article.appendChild(renderTtsButton(messageIdx));
+				article.appendChild(renderAssistantActions(messageIdx));
 			}
 			return article;
 		}
@@ -583,7 +662,7 @@
 			renderedMessages.forEach((message, index) => {
 				appendRenderedMessage(list, message, index);
 			});
-			syncTtsButtonsForChatTurnState();
+			syncResponseActionButtonsForChatTurnState();
 		}
 
 		function syncRenderedMessages(renderedMessages) {
@@ -634,6 +713,275 @@
 			document.title = `${title} - CARIS`;
 			for (const button of document.querySelectorAll("[data-chat-rename]")) {
 				button.dataset.currentTitle = title;
+			}
+		}
+
+		function currentChatTitle() {
+			const heading = document.querySelector(".chat-heading h1");
+			return heading?.textContent?.trim() || INITIAL_CHAT_TITLE || "CARIS chat";
+		}
+
+		function exportTimestamp() {
+			return new Date().toLocaleString();
+		}
+
+		function roleExportLabel(role) {
+			return role === "assistant" ? "CARIS" : "You";
+		}
+
+		function markdownText(value) {
+			return String(value || "")
+				.replace(/\s+/g, " ")
+				.trim()
+				.replace(/([\\`*_{}\[\]<>()#+\-.!|])/g, "\\$1");
+		}
+
+		function normalizedExportContent(value) {
+			return String(value || "")
+				.replace(/<br\s*\/?>/gi, "\n")
+				.replace(/\n{3,}/g, "\n\n")
+				.trim();
+		}
+
+		function sortedAvailableReferences(payload) {
+			return Object.values(payload?.citations || {})
+				.filter((part) => part && part.available)
+				.sort((left, right) => Number(left.number) - Number(right.number));
+		}
+
+		function exportCitationMarker(payload, refId) {
+			const part = payload?.citations?.[refId];
+			return part && part.available ? `[${part.number}]` : "[citation unavailable]";
+		}
+
+		function exportImageMarker(payload, refId) {
+			const part = payload?.images?.[refId];
+			const label = part && part.available
+				? (part.name || part.label || refId)
+				: (part?.label || refId || "unknown");
+			return `\n\n[Image: ${markdownText(label)}]\n\n`;
+		}
+
+		function messageContentForExport(payload) {
+			const content = String(payload?.content || "").replace(/\$(cite|image)\{([^}]+)\}/g, (match, type, refId) => {
+				if (type === "cite") {
+					return exportCitationMarker(payload, refId);
+				}
+				return exportImageMarker(payload, refId);
+			});
+			return normalizedExportContent(content);
+		}
+
+		function referencesForExport(payload) {
+			const references = sortedAvailableReferences(payload);
+			if (!references.length) {
+				return "";
+			}
+			const lines = references.map((part) => `[${part.number}] ${markdownText(part.title)}`);
+			return `References:\n${lines.join("\n")}`;
+		}
+
+		function renderedMessageTextForExport(message, index) {
+			const role = roleExportLabel(message?.role);
+			const content = messageContentForExport(message?.payload);
+			const references = referencesForExport(message?.payload);
+			const sections = [`## ${role}`];
+			if (content) {
+				sections.push(content);
+			}
+			if (references) {
+				sections.push(references);
+			}
+			return sections.join("\n\n");
+		}
+
+		function transcriptTextForExport(messages) {
+			const exportableMessages = (messages || []).filter((message) => (
+				message && (message.role === "user" || message.role === "assistant")
+			));
+			if (!exportableMessages.length) {
+				return "";
+			}
+			const sections = [
+				`# ${markdownText(currentChatTitle())}`,
+				`Exported from CARIS on ${exportTimestamp()}`,
+				...exportableMessages.map(renderedMessageTextForExport)
+			];
+			return `${sections.join("\n\n")}\n`;
+		}
+
+		function responseTextForExport(message, index) {
+			if (!message || message.role !== "assistant") {
+				return "";
+			}
+			const sections = [
+				`# CARIS response from ${markdownText(currentChatTitle())}`,
+				`Exported from CARIS on ${exportTimestamp()}`,
+				renderedMessageTextForExport(message, index)
+			];
+			return `${sections.join("\n\n")}\n`;
+		}
+
+		function safeFilenamePart(value) {
+			const clean = String(value || "")
+				.trim()
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, "-")
+				.replace(/^-+|-+$/g, "")
+				.slice(0, 80);
+			return clean || "caris-chat";
+		}
+
+		function downloadTextFile(filename, text) {
+			const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+			const url = URL.createObjectURL(blob);
+			const link = document.createElement("a");
+			link.href = url;
+			link.download = filename;
+			link.style.display = "none";
+			document.body.appendChild(link);
+			link.click();
+			link.remove();
+			setTimeout(() => URL.revokeObjectURL(url), 0);
+		}
+
+		async function copyTextToClipboard(text) {
+			if (navigator.clipboard && window.isSecureContext) {
+				try {
+					await navigator.clipboard.writeText(text);
+					return;
+				} catch (error) {
+					// Some browsers expose the Clipboard API but still deny a
+					// given write; the synchronous fallback can still succeed
+					// from the original button click.
+				}
+			}
+			const textarea = document.createElement("textarea");
+			textarea.value = text;
+			textarea.setAttribute("readonly", "");
+			textarea.style.position = "fixed";
+			textarea.style.inset = "0 auto auto 0";
+			textarea.style.opacity = "0";
+			document.body.appendChild(textarea);
+			textarea.focus();
+			textarea.select();
+			let copied = false;
+			try {
+				copied = document.execCommand("copy");
+			} finally {
+				textarea.remove();
+			}
+			if (!copied) {
+				throw new Error("Copy failed.");
+			}
+		}
+
+		function showActionButtonFeedback(button, text) {
+			if (!button) {
+				return;
+			}
+			const label = button.querySelector(".message-action-label");
+			const originalLabel = label?.textContent || "";
+			const originalTitle = button.getAttribute("title");
+			const originalAria = button.getAttribute("aria-label");
+			if (label) {
+				label.textContent = text;
+			}
+			button.setAttribute("aria-label", text);
+			button.setAttribute("title", text);
+			setTimeout(() => {
+				if (label) {
+					label.textContent = originalLabel;
+				}
+				if (originalAria) {
+					button.setAttribute("aria-label", originalAria);
+				} else {
+					button.removeAttribute("aria-label");
+				}
+				if (originalTitle) {
+					button.setAttribute("title", originalTitle);
+				} else {
+					button.removeAttribute("title");
+				}
+				syncResponseActionButtonsForChatTurnState();
+			}, 1600);
+		}
+
+		function absoluteHref(href) {
+			try {
+				return new URL(href, window.location.origin).href;
+			} catch (error) {
+				return href || "";
+			}
+		}
+
+		function renderPrintReferences(payload) {
+			const references = sortedAvailableReferences(payload);
+			if (!references.length) {
+				return "";
+			}
+			const items = references.map((part) => {
+				const href = absoluteHref(part.href);
+				return `<li value="${escapeAttr(part.number)}"><a href="${escapeAttr(href)}">${escapeHtml(part.title)}</a></li>`;
+			}).join("");
+			return `<section class="print-references"><h3>References</h3><ol>${items}</ol></section>`;
+		}
+
+		function renderPrintMessage(message, index) {
+			const role = roleExportLabel(message?.role);
+			const payload = message?.payload || { content: "", citations: {}, images: {} };
+			return [
+				`<article class="print-message print-message-${escapeAttr(message?.role || "message")}">`,
+				`<div class="print-message-role">${escapeHtml(role)}</div>`,
+				`<div class="print-message-body">${renderMarkdownMessage(payload)}${renderPrintReferences(payload)}</div>`,
+				"</article>"
+			].join("");
+		}
+
+		function preparePrintSurface(title, messages) {
+			const surface = document.querySelector("[data-print-surface]");
+			if (!surface) {
+				return false;
+			}
+			const printableMessages = (messages || []).filter((message) => (
+				message && (message.role === "user" || message.role === "assistant")
+			));
+			if (!printableMessages.length) {
+				return false;
+			}
+			surface.innerHTML = [
+				'<div class="print-document">',
+				`<header class="print-header"><h1>${escapeHtml(title)}</h1><p>Printed from CARIS on ${escapeHtml(exportTimestamp())}</p></header>`,
+				printableMessages.map(renderPrintMessage).join(""),
+				"</div>"
+			].join("");
+			surface.setAttribute("aria-hidden", "false");
+			return true;
+		}
+
+		function clearPrintSurface() {
+			const surface = document.querySelector("[data-print-surface]");
+			if (surface) {
+				surface.innerHTML = "";
+				surface.setAttribute("aria-hidden", "true");
+			}
+			delete document.documentElement.dataset.printScope;
+		}
+
+		function printPreparedSurface(scope) {
+			document.documentElement.dataset.printScope = scope;
+			window.print();
+		}
+
+		function printChatTranscript() {
+			if (preparePrintSurface(currentChatTitle(), currentRenderedMessages)) {
+				printPreparedSurface("chat");
+			}
+		}
+
+		function printSingleResponse(message, index) {
+			if (preparePrintSurface(`CARIS response from ${currentChatTitle()}`, [message])) {
+				printPreparedSurface("response");
 			}
 		}
 
@@ -689,7 +1037,7 @@
 		}
 
 		hydrateServerMessages();
-		syncTtsButtonsForChatTurnState();
+		syncResponseActionButtonsForChatTurnState();
 
 		const activeJobId = document.querySelector(".message-list")?.dataset.activeJobId;
 		if (activeJobId) {
@@ -697,6 +1045,86 @@
 				console.error(error);
 			});
 		}
+
+		window.addEventListener("afterprint", clearPrintSurface);
+
+		document.querySelector("[data-chat-copy]")?.addEventListener("click", async (event) => {
+			if (event.currentTarget.disabled) {
+				return;
+			}
+			const button = event.currentTarget;
+			const text = transcriptTextForExport(currentRenderedMessages);
+			if (!text) {
+				showActionButtonFeedback(button, "Nothing to copy");
+				return;
+			}
+			try {
+				await copyTextToClipboard(text);
+				showActionButtonFeedback(button, "Copied");
+			} catch (error) {
+				showActionButtonFeedback(button, "Copy failed");
+			}
+		});
+
+		document.querySelector("[data-chat-print]")?.addEventListener("click", (event) => {
+			if (event.currentTarget.disabled) {
+				return;
+			}
+			if (!currentRenderedMessages.length) {
+				showActionButtonFeedback(event.currentTarget, "Nothing to print");
+				return;
+			}
+			showActionButtonFeedback(event.currentTarget, "Printing");
+			printChatTranscript();
+		});
+
+		document.querySelector("[data-chat-export]")?.addEventListener("click", (event) => {
+			if (event.currentTarget.disabled) {
+				return;
+			}
+			const text = transcriptTextForExport(currentRenderedMessages);
+			if (!text) {
+				showActionButtonFeedback(event.currentTarget, "Nothing to export");
+				return;
+			}
+			const datePart = new Date().toISOString().slice(0, 10);
+			downloadTextFile(`${safeFilenamePart(currentChatTitle())}-${datePart}.md`, text);
+			showActionButtonFeedback(event.currentTarget, "Exported");
+		});
+
+		document.querySelector(".message-list")?.addEventListener("click", async (event) => {
+			const target = event.target instanceof Element ? event.target : null;
+			const button = target?.closest?.(".message-action-button");
+			if (!button) {
+				return;
+			}
+			if (button.disabled) {
+				return;
+			}
+			const messageIdx = Number(button.dataset.messageIdx);
+			const message = currentRenderedMessages[messageIdx];
+			if (!Number.isInteger(messageIdx) || !message || message.role !== "assistant") {
+				return;
+			}
+			const action = button.dataset.messageAction;
+			if (action === "copy") {
+				const text = responseTextForExport(message, messageIdx);
+				try {
+					await copyTextToClipboard(text);
+					showActionButtonFeedback(button, "Copied");
+				} catch (error) {
+					showActionButtonFeedback(button, "Copy failed");
+				}
+			} else if (action === "print") {
+				showActionButtonFeedback(button, "Printing");
+				printSingleResponse(message, messageIdx);
+			} else if (action === "export") {
+				const text = responseTextForExport(message, messageIdx);
+				const datePart = new Date().toISOString().slice(0, 10);
+				downloadTextFile(`${safeFilenamePart(currentChatTitle())}-response-${messageIdx + 1}-${datePart}.md`, text);
+				showActionButtonFeedback(button, "Exported");
+			}
+		});
 
 		document.getElementById("reference-viewer-close")?.addEventListener("click", closeReferenceViewer);
 		document.getElementById("reference-viewer-open-pdf")?.addEventListener("click", openReferenceViewerPdf);

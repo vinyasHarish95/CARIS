@@ -175,6 +175,22 @@ observability with an internal full-fidelity tool payload that preserves full
 IDs, document IDs, neighbor IDs, and exact matched embedding text. Old chats or
 model outputs that still contain full internal IDs remain valid.
 
+## Transcript Actions
+
+SimpleChat lets users copy, print, and export the visible chat transcript from
+the chat header. Completed CARIS responses also have per-response copy, print,
+and export controls next to the Listen button.
+
+These actions operate on `simple_chat_visible_messages`, not model replay,
+reasoning items, memory updates, observability fields, or hidden monitoring
+payloads. Exported/copied text resolves visible `$cite{...}` markers to numbered
+references and visible `$image{...}` markers to image labels. Printing uses a
+print-only transcript surface so navigation, composer controls, audio controls,
+and chat management buttons do not appear in the printed output. The export
+format is Markdown/plain text generated in the browser from the already-rendered
+visible transcript; no new persistent table or server-side export artifact is
+created.
+
 ---
 
 <!-- Keep this System Prompt section synced with backend/simple_chat.py's SYSTEM_PROMPT. -->

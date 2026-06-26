@@ -17,78 +17,78 @@
 		<div class="chat-toolbar">
 			<div class="chat-heading">
 				<h1>{{ chat_title }}</h1>
-				{% if chat %}
-					<div class="chat-heading-actions">
-						<button
-							class="chat-icon-button"
-							type="button"
-							title="Copy chat"
-							aria-label="Copy chat"
-							data-chat-copy>
-							<md-icon>content_copy</md-icon>
-						</button>
-						<button
-							class="chat-icon-button"
-							type="button"
-							title="Print chat"
-							aria-label="Print chat"
-							data-chat-print>
-							<md-icon>print</md-icon>
-						</button>
-						<button
-							class="chat-icon-button"
-							type="button"
-							title="Export chat"
-							aria-label="Export chat"
-							data-chat-export>
-							<md-icon>download</md-icon>
-						</button>
-						<button
-							class="chat-icon-button"
-							type="button"
-							title="Rename chat"
-							aria-label="Rename chat"
-							data-chat-rename
-							data-rename-url="{{ url_for('rename_simple_chat', chat_id=chat.chat_id) }}"
-							data-current-title="{{ chat.display_title }}">
-							<md-icon>edit</md-icon>
-						</button>
-						{% if chat.is_archived %}
-							<form method="post" action="{{ url_for('unarchive_simple_chat', chat_id=chat.chat_id) }}">
+				{% set chat_is_archived = chat.is_archived if chat else false %}
+				{% set chat_is_pinned = chat.is_pinned if chat else false %}
+				<div class="chat-heading-actions" data-chat-heading-actions {% if not chat %}hidden{% endif %}>
+					<button
+						class="chat-icon-button"
+						type="button"
+						title="Copy chat"
+						aria-label="Copy chat"
+						data-chat-copy>
+						<md-icon>content_copy</md-icon>
+					</button>
+					<button
+						class="chat-icon-button"
+						type="button"
+						title="Print chat"
+						aria-label="Print chat"
+						data-chat-print>
+						<md-icon>print</md-icon>
+					</button>
+					<button
+						class="chat-icon-button"
+						type="button"
+						title="Export chat"
+						aria-label="Export chat"
+						data-chat-export>
+						<md-icon>download</md-icon>
+					</button>
+					<button
+						class="chat-icon-button"
+						type="button"
+						title="Rename chat"
+						aria-label="Rename chat"
+						data-chat-rename
+						data-rename-url="{{ url_for('rename_simple_chat', chat_id=chat_id) }}"
+						data-current-title="{{ chat.display_title if chat else chat_title }}">
+						<md-icon>edit</md-icon>
+					</button>
+					{% if chat_is_archived %}
+						<form method="post" action="{{ url_for('unarchive_simple_chat', chat_id=chat_id) }}">
+							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+							<input type="hidden" name="next" value="{{ request.path }}">
+							<button class="chat-icon-button" type="submit" title="Unarchive chat" aria-label="Unarchive chat">
+								<md-icon>unarchive</md-icon>
+							</button>
+						</form>
+					{% else %}
+						{% if chat_is_pinned %}
+							<form method="post" action="{{ url_for('unpin_simple_chat', chat_id=chat_id) }}">
 								<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 								<input type="hidden" name="next" value="{{ request.path }}">
-								<button class="chat-icon-button" type="submit" title="Unarchive chat" aria-label="Unarchive chat">
-									<md-icon>unarchive</md-icon>
+								<button class="chat-icon-button chat-icon-button-active" type="submit" title="Unpin chat" aria-label="Unpin chat">
+									<md-icon>push_pin</md-icon>
 								</button>
 							</form>
 						{% else %}
-							{% if chat.is_pinned %}
-								<form method="post" action="{{ url_for('unpin_simple_chat', chat_id=chat.chat_id) }}">
-									<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-									<input type="hidden" name="next" value="{{ request.path }}">
-									<button class="chat-icon-button chat-icon-button-active" type="submit" title="Unpin chat" aria-label="Unpin chat">
-										<md-icon>push_pin</md-icon>
-									</button>
-								</form>
-							{% else %}
-								<form method="post" action="{{ url_for('pin_simple_chat', chat_id=chat.chat_id) }}">
-									<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-									<input type="hidden" name="next" value="{{ request.path }}">
-									<button class="chat-icon-button" type="submit" title="Pin chat" aria-label="Pin chat">
-										<md-icon>push_pin</md-icon>
-									</button>
-								</form>
-							{% endif %}
-							<form method="post" action="{{ url_for('archive_simple_chat', chat_id=chat.chat_id) }}">
+							<form method="post" action="{{ url_for('pin_simple_chat', chat_id=chat_id) }}">
 								<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 								<input type="hidden" name="next" value="{{ request.path }}">
-								<button class="chat-icon-button" type="submit" title="Archive chat" aria-label="Archive chat">
-									<md-icon>archive</md-icon>
+								<button class="chat-icon-button" type="submit" title="Pin chat" aria-label="Pin chat">
+									<md-icon>push_pin</md-icon>
 								</button>
 							</form>
 						{% endif %}
-					</div>
-				{% endif %}
+						<form method="post" action="{{ url_for('archive_simple_chat', chat_id=chat_id) }}">
+							<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+							<input type="hidden" name="next" value="{{ request.path }}">
+							<button class="chat-icon-button" type="submit" title="Archive chat" aria-label="Archive chat">
+								<md-icon>archive</md-icon>
+							</button>
+						</form>
+					{% endif %}
+				</div>
 			</div>
 			<nav class="header-actions" aria-label="Primary">
 				{% if user and user.role == "admin" %}
@@ -702,6 +702,13 @@
 			}
 		}
 
+		function revealChatHeadingActions() {
+			const actions = document.querySelector("[data-chat-heading-actions]");
+			if (actions) {
+				actions.hidden = false;
+			}
+		}
+
 		function syncChatTitle(title) {
 			if (!title) {
 				return;
@@ -1231,6 +1238,7 @@
 					throw new Error(payload.error || "Message failed.");
 				}
 				jobAccepted = true;
+				revealChatHeadingActions();
 				setJobProgress(payload.status_message, true);
 				await pollJob(payload.poll_url, submitButton);
 			} catch (error) {
@@ -1646,6 +1654,7 @@
 					}
 					pollUrl = payload.poll_url;
 					await pollTranscription(pollUrl);
+					revealChatHeadingActions();
 				} catch (error) {
 					uploading = false;
 					if (recordButton) {

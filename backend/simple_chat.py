@@ -5371,7 +5371,12 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			message = _request_message()
 			browser_time_context = _request_browser_time_context()
 			try:
-				service.get_chat(chat_id, user_id=user_id)
+				if not isinstance(message, str) or not message.strip():
+					raise SimpleChatInputError("message must be a non-empty string")
+				# The browser keeps the first-turn page alive while polling. Create
+				# the durable chat before returning the job so header actions have
+				# valid chat endpoints immediately.
+				service.get_or_create_chat(chat_id, user_id=user_id)
 				job = job_queue.enqueue(
 					chat_id,
 					message,
@@ -5473,7 +5478,9 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			error = "No audio was received. Please try recording again."
 		else:
 			try:
-				service.get_chat(chat_id, user_id=user_id)
+				# Match typed first turns: once a voice job is accepted, the open
+				# page can reveal chat-level actions without waiting for transcription.
+				service.get_or_create_chat(chat_id, user_id=user_id)
 				job = job_queue.enqueue_voice(
 					chat_id,
 					audio_bytes,

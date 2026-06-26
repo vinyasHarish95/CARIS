@@ -3380,6 +3380,46 @@ def test_simple_chat_form_post_uses_post_redirect_get() -> None:
 	assert b"Hello from CARIS." in followed_response.data
 
 
+def test_simple_chat_first_turn_page_shows_chat_actions_while_job_running() -> None:
+	class DelayedStartService(SimpleChatService):
+		def __init__(self) -> None:
+			super().__init__(
+				llm_responder=lambda messages: _response_to_user_json("Hello from CARIS.")
+			)
+			self.started = threading.Event()
+			self.release = threading.Event()
+
+		def handle_user_message(self, *args, **kwargs):
+			self.started.set()
+			if not self.release.wait(5):
+				raise AssertionError("timed out waiting to release delayed chat job")
+			return super().handle_user_message(*args, **kwargs)
+
+	service = DelayedStartService()
+	app = create_app(simple_chat_service=service, auth_enabled=False)
+
+	with app.test_client() as client:
+		initial_response = client.get("/simple_chat/test-chat")
+		response = client.post("/simple_chat/test-chat", data={"message": "Hi"})
+		location = response.headers["Location"]
+		poll_url = "/simple_chat/test-chat/jobs/" + location.rsplit("job=", 1)[1]
+		try:
+			assert service.started.wait(2)
+			running_response = client.get(location)
+		finally:
+			service.release.set()
+		_wait_for_job(client, poll_url)
+
+	assert initial_response.status_code == 200
+	assert b"data-chat-heading-actions hidden" in initial_response.data
+	assert response.status_code == 303
+	assert running_response.status_code == 200
+	assert b"data-chat-copy" in running_response.data
+	assert b"data-chat-print" in running_response.data
+	assert b"data-chat-export" in running_response.data
+	assert b"data-chat-heading-actions hidden" not in running_response.data
+
+
 @pytest.mark.parametrize(
 	"raw_next, expected",
 	[

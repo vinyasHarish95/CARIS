@@ -309,46 +309,6 @@
 		], ["claim_idx", "citation_idx", "support_role"]) }}
 
 		<section class="section">
-			<h2>Themes ({{ detail.themes|length }})</h2>
-			{% if detail.themes %}
-				<div class="theme-chip-row theme-chip-row-detail">
-					{% for theme in detail.themes %}
-						<span
-							class="theme-chip"
-							title="Theme confidence {{ theme.confidence }}%"
-						>
-							{{ theme.theme_label }}{% if theme.subtheme_label %}: {{ theme.subtheme_label }}{% endif %}
-						</span>
-					{% endfor %}
-				</div>
-				{% for theme in detail.themes %}
-					<details class="row-detail">
-						<summary>
-							Theme {{ loop.index }}
-							<span class="summary-part">theme: {{ theme.theme_key }}</span>
-							<span class="summary-part">confidence: {{ theme.confidence }}</span>
-						</summary>
-						{{ field_grid(theme, [
-							"theme_id",
-							"turn_id",
-							"theme_idx",
-							"theme_key",
-							"theme_label",
-							"subtheme_key",
-							"subtheme_label",
-							"confidence",
-							"is_primary",
-							"created_at",
-							"caris_version"
-						]) }}
-					</details>
-				{% endfor %}
-			{% else %}
-				<div class="empty">No rows.</div>
-			{% endif %}
-		</section>
-
-		<section class="section">
 			<h2>Escalations ({{ detail.escalations|length }})</h2>
 			{% if detail.escalations %}
 				{% for escalation in detail.escalations %}

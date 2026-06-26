@@ -694,6 +694,8 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"Selected turn" in turn_detail_response.data
 		assert b"Turn Row" in turn_detail_response.data
 		assert b"Tool Calls" in turn_detail_response.data
+		assert b"Themes (" not in turn_detail_response.data
+		assert b"theme-chip-row-detail" not in turn_detail_response.data
 		assert b'class="review-form"' not in turn_detail_response.data
 		assert b'name="review_status"' not in turn_detail_response.data
 		assert b"Review note" not in turn_detail_response.data

@@ -242,16 +242,23 @@ Polling uses ordinary short HTTP requests, not SSE, WebSockets, or long polling.
 
 ---
 
-## Contact-Request Honesty
+## Escalation Disclosure And Contact Honesty
 
 CARIS cannot actually contact anyone. It must not promise a callback or imply
 guaranteed or timely review.
+
+When CARIS emits a patient-facing escalation (`medical`, `mental`, `social`,
+`contact_request`, or `other`), the user-facing response must plainly say the
+concern has been flagged for human review so the escalation is visible to the
+user as well as to the dashboard. The wording should stay brief and should not
+imply guaranteed or timely attention.
 
 When a user asks for human contact, CARIS may say it flagged the message only if
 it actually emits the corresponding `contact_request` escalation. For urgent or
 possibly urgent situations, CARIS should lead with the direct action the user
 should take, such as contacting the care team or emergency services, and treat
-the dashboard flag as secondary.
+the dashboard flag as secondary. `security` escalations are internal operational
+telemetry and should not be disclosed merely because they were logged.
 
 ---
 

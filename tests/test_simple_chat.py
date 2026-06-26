@@ -480,6 +480,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "score confidence in the answer actually given" in SYSTEM_PROMPT
 	assert "use an empty list; do not use `other: 1.00`" in SYSTEM_PROMPT
 	assert "escalation-priority ladder in the Score calibration section" in SYSTEM_PROMPT
+	assert "Escalation disclosure invariant" in SYSTEM_PROMPT
+	assert "the concern has been flagged for human review" in SYSTEM_PROMPT
+	assert "security` escalations are internal operational telemetry" in SYSTEM_PROMPT
 	assert "fresh, short title" in SYSTEM_PROMPT
 	assert "4-12 plain words" in SYSTEM_PROMPT
 	assert "previous title is outdated" in SYSTEM_PROMPT

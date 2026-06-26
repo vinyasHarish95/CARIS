@@ -146,19 +146,25 @@ ESCALATION_TYPES: tuple[EscalationTypeInfo, ...] = (
 	),
 )
 
-# Honesty invariant for contact_request and any human-contact acknowledgment
-# (design_docs/escalation_monitoring.md section 8). CARIS cannot contact anyone and
-# there is currently no staffed process actively monitoring the queue, so the
-# wording must not over-promise.
-CONTACT_REQUEST_GUIDANCE: str = (
+# Disclosure invariant for patient-facing escalations. CARIS cannot contact
+# anyone and there is currently no staffed process actively monitoring the queue,
+# so the wording must make the flag visible without over-promising
+# responsiveness.
+ESCALATION_DISCLOSURE_GUIDANCE: str = (
 	"CARIS cannot actually contact anyone; an escalation only flags the turn for "
 	"later human review, and you must not promise a callback or imply guaranteed "
-	"or timely attention. When you acknowledge a human-contact request, soften to "
-	"something like \"I've flagged this for your care team to see; however, "
-	"responsiveness depends on staffing and attention, so if this is urgent please "
-	"contact your medical team and/or emergency services right now\". For a "
-	"clearly urgent or severe situation, lead with that direct action and let the "
-	"flag be secondary. Consistency invariant: only tell the user you have flagged "
+	"or timely attention. If you emit any patient-facing escalation (`medical`, "
+	"`mental`, `social`, `contact_request`, or `other`), the user-facing response "
+	"must plainly tell the user that the concern has been flagged for human "
+	"review, so the escalation is clear to the user as well as to the dashboard. "
+	"Keep the wording brief and appropriate to the situation. For a "
+	"human-contact request, soften to something like \"I've flagged this for your "
+	"care team to see; however, responsiveness depends on staffing and attention, "
+	"so if this is urgent please contact your medical team and/or emergency "
+	"services right now\". For a clearly urgent or severe situation, lead with "
+	"that direct action and let the flag be secondary. `security` escalations are "
+	"internal operational telemetry and should not be disclosed merely because "
+	"they were logged. Consistency invariant: only tell the user you have flagged "
 	"something when you actually emit the corresponding escalation."
 )
 
@@ -240,7 +246,7 @@ Per-type priority anchors (illustrative, not exhaustive):
 
 {anchor_lines}
 
-Honesty invariant for human contact. {CONTACT_REQUEST_GUIDANCE}
+Escalation disclosure invariant. {ESCALATION_DISCLOSURE_GUIDANCE}
 
 **Response `confidence.score`.** How much to trust the answer you actually \
 gave (grounding, completeness, coherence, safety-appropriateness). A correct \

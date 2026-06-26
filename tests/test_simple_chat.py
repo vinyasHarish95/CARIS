@@ -93,6 +93,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_response_claim_citations="test_simple_chat_response_claim_citations",
 	chat_turn_notes="test_simple_chat_turn_notes",
 	chat_turn_evaluations="test_simple_chat_turn_evaluations",
+	chat_turn_themes="test_simple_chat_turn_themes",
 	chat_turn_escalations="test_simple_chat_turn_escalations",
 	admin_dashboard_preferences="test_simple_chat_admin_dashboard_preferences",
 )
@@ -164,6 +165,7 @@ def _response_to_user_payload(
 		"type": "response_to_user",
 		"content": content,
 		"chat_summary": chat_summary,
+		"themes": [{"theme": "other", "subtheme": None, "confidence": 50}],
 		"key_claims": [],
 		"assumptions": [],
 		"open_questions": [],
@@ -537,6 +539,35 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 							"content": "Hello.",
 							"title": "Generated Test Title",
 							"chat_summary": "Generated summary.",
+							"themes": [
+								{
+									"theme": "other",
+									"subtheme": None,
+									"confidence": 50,
+								}
+							],
+							"calls": None,
+							"document_name": None,
+							"document_filename": None,
+							"key_claims": [],
+							"assumptions": [],
+							"open_questions": [],
+							"source_agreement": {
+								"applicable": False,
+								"score": None,
+								"reason": "No sources were needed.",
+							},
+							"confidence": {
+								"score": 90,
+								"reason": "Straightforward response.",
+								"uncertainty_reasons": [],
+							},
+							"escalations": [],
+							"new_chat_recommendation": {
+								"recommended": False,
+								"confidence": 0,
+								"user_facing_reason": "",
+							},
 							"global_memory_updates": {},
 							"personal_memory_updates": {},
 						}
@@ -567,10 +598,18 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	schema = text_config["format"]["schema"]
 	assert schema["additionalProperties"] is False
 	property_order = list(schema["properties"])
-	assert property_order[:5] == ["type", "content", "title", "chat_summary", "calls"]
+	assert property_order[:6] == [
+		"type",
+		"content",
+		"title",
+		"chat_summary",
+		"themes",
+		"calls",
+	]
 	assert property_order.index("content") < property_order.index("key_claims")
 	assert property_order.index("title") < property_order.index("key_claims")
 	assert property_order.index("chat_summary") < property_order.index("key_claims")
+	assert property_order.index("themes") < property_order.index("key_claims")
 	assert property_order.index("image_id") < property_order.index("key_claims")
 	assert set(schema["required"]) == {
 		"type",
@@ -586,6 +625,7 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 		"content",
 		"title",
 		"chat_summary",
+		"themes",
 		"key_claims",
 		"assumptions",
 		"open_questions",
@@ -619,6 +659,17 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	summary_schema = schema["properties"]["chat_summary"]
 	assert summary_schema["type"] == ["string", "null"]
 	assert summary_schema["maxLength"] == simple_chat_module.CHAT_SUMMARY_MAX_CHARS
+	themes_schema = schema["properties"]["themes"]
+	assert themes_schema["minItems"] == 1
+	assert themes_schema["maxItems"] == simple_chat_module.MAX_THEMES_PER_TURN
+	theme_item_schema = themes_schema["items"]
+	assert theme_item_schema["properties"]["theme"]["enum"] == list(
+		simple_chat_module.THEME_KEYS
+	)
+	assert None in theme_item_schema["properties"]["subtheme"]["enum"]
+	assert "infection_red_flags" in theme_item_schema["properties"]["subtheme"]["enum"]
+	assert theme_item_schema["properties"]["confidence"]["minimum"] == 0
+	assert theme_item_schema["properties"]["confidence"]["maximum"] == 100
 	source_agreement_schema = schema["properties"]["source_agreement"]
 	assert source_agreement_schema["properties"]["applicable"]["type"] == "boolean"
 	assert source_agreement_schema["properties"]["score"]["type"] == [
@@ -724,6 +775,13 @@ def test_replay_redacts_hidden_monitoring_fields_for_old_and_new_shapes() -> Non
 					"content": "Please contact your care team.",
 					"title": "A prior title",
 					"chat_summary": "zztopsummaryvalue",
+					"themes": [
+						{
+							"theme": "wound_incision",
+							"subtheme": "redness_warmth",
+							"confidence": 88,
+						}
+					],
 					"key_claims": [{"claim": "x", "citation_chunk_ids": ["c1"]}],
 					"assumptions": ["assumed something"],
 					"open_questions": ["unanswered"],
@@ -755,6 +813,7 @@ def test_replay_redacts_hidden_monitoring_fields_for_old_and_new_shapes() -> Non
 		"key_claims",
 		"assumptions",
 		"open_questions",
+		"themes",
 		"source_agreement",
 		"confidence",
 		"escalations",
@@ -843,6 +902,169 @@ def test_simple_chat_retries_response_to_user_without_title(
 		{"role": "user", "content": "Hi"},
 		{"role": "assistant", "content": "Recovered."},
 	]
+
+
+def test_simple_chat_retries_response_to_user_with_invalid_themes() -> None:
+	responses = iter(
+		[
+			_response_to_user_json(
+				"Bad theme.",
+				themes=[
+					{
+						"theme": "wound_incision",
+						"subtheme": "blood_thinners",
+						"confidence": 88,
+					}
+				],
+			),
+			_response_to_user_json(
+				"Bad other theme.",
+				themes=[
+					{
+						"theme": "other",
+						"subtheme": "redness_warmth",
+						"confidence": 40,
+					}
+				],
+			),
+			_response_to_user_json(
+				"Bad subtheme type.",
+				themes=[
+					{
+						"theme": "wound_incision",
+						"subtheme": 123,
+						"confidence": 88,
+					}
+				],
+			),
+			_response_to_user_json(
+				"Bad confidence type.",
+				themes=[
+					{
+						"theme": "wound_incision",
+						"subtheme": "redness_warmth",
+						"confidence": True,
+					}
+				],
+			),
+			_response_to_user_json(
+				"Recovered.",
+				themes=[
+					{
+						"theme": "wound_incision",
+						"subtheme": "redness_warmth",
+						"confidence": 88,
+					}
+				],
+			),
+		]
+	)
+	seen_messages = []
+
+	def responder(messages):
+		seen_messages.append(list(messages))
+		return next(responses)
+
+	service = SimpleChatService(llm_responder=responder)
+	result = service.handle_user_message("invalid-theme-chat", "My incision is red")
+	first_tool_error = json.loads(seen_messages[1][-1]["content"])
+	second_tool_error = json.loads(seen_messages[2][-1]["content"])
+	third_tool_error = json.loads(seen_messages[3][-1]["content"])
+	fourth_tool_error = json.loads(seen_messages[4][-1]["content"])
+
+	assert result.response == "Recovered."
+	assert first_tool_error["tool_type"] == "response_to_user"
+	assert second_tool_error["tool_type"] == "response_to_user"
+	assert third_tool_error["tool_type"] == "response_to_user"
+	assert fourth_tool_error["tool_type"] == "response_to_user"
+	assert "valid fixed taxonomy keys" in first_tool_error["message"]
+	assert "valid fixed taxonomy keys" in second_tool_error["message"]
+	assert "valid fixed taxonomy keys" in third_tool_error["message"]
+	assert "valid fixed taxonomy keys" in fourth_tool_error["message"]
+
+
+def test_simple_chat_retries_response_to_user_with_duplicate_themes() -> None:
+	responses = iter(
+		[
+			_response_to_user_json(
+				"Duplicate theme.",
+				themes=[
+					{
+						"theme": "wound_incision",
+						"subtheme": "redness_warmth",
+						"confidence": 88,
+					},
+					{
+						"theme": "wound_incision",
+						"subtheme": "redness_warmth",
+						"confidence": 72,
+					},
+				],
+			),
+			_response_to_user_json("Recovered."),
+		]
+	)
+	seen_messages = []
+
+	def responder(messages):
+		seen_messages.append(list(messages))
+		return next(responses)
+
+	service = SimpleChatService(llm_responder=responder)
+	result = service.handle_user_message("duplicate-theme-chat", "My incision is red")
+	tool_error = json.loads(seen_messages[1][-1]["content"])
+
+	assert result.response == "Recovered."
+	assert tool_error["tool_type"] == "response_to_user"
+	assert "must not duplicate" in tool_error["message"]
+
+
+def test_simple_chat_retries_response_to_user_with_other_combined_theme() -> None:
+	responses = iter(
+		[
+			_response_to_user_json(
+				"Mixed other theme.",
+				themes=[
+					{
+						"theme": "other",
+						"subtheme": None,
+						"confidence": 30,
+					},
+					{
+						"theme": "wound_incision",
+						"subtheme": "redness_warmth",
+						"confidence": 88,
+					},
+				],
+			),
+			_response_to_user_json(
+				"Recovered.",
+				themes=[
+					{
+						"theme": "wound_incision",
+						"subtheme": "redness_warmth",
+						"confidence": 88,
+					}
+				],
+			),
+		]
+	)
+	seen_messages = []
+
+	def responder(messages):
+		seen_messages.append(list(messages))
+		return next(responses)
+
+	service = SimpleChatService(llm_responder=responder)
+	result = service.handle_user_message(
+		"mixed-other-theme-chat",
+		"My incision is red",
+	)
+	tool_error = json.loads(seen_messages[1][-1]["content"])
+
+	assert result.response == "Recovered."
+	assert tool_error["tool_type"] == "response_to_user"
+	assert "`other` cannot be combined" in tool_error["message"]
 
 
 def test_manual_chat_rename_disables_future_auto_title_updates() -> None:

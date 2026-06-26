@@ -75,6 +75,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_response_claim_citations="test_auth_chat_response_claim_citations",
 	chat_turn_notes="test_auth_chat_turn_notes",
 	chat_turn_evaluations="test_auth_chat_turn_evaluations",
+	chat_turn_themes="test_auth_chat_turn_themes",
 	chat_turn_escalations="test_auth_chat_turn_escalations",
 	admin_dashboard_preferences="test_auth_admin_dashboard_preferences",
 )
@@ -484,6 +485,9 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 						"content": "Hello from CARIS.",
 						"title": "Greeting Response",
 						"chat_summary": "User received a greeting response.",
+						"themes": [
+							{"theme": "other", "subtheme": None, "confidence": 50}
+						],
 						"key_claims": [],
 						"assumptions": [],
 						"open_questions": [],

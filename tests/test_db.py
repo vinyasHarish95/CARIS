@@ -3,7 +3,7 @@ import re
 
 import pytest
 from psycopg import OperationalError, sql
-from psycopg.errors import SerializationFailure
+from psycopg.errors import CheckViolation, SerializationFailure
 
 import backend.rag.db as rag_db
 from backend.rag import (
@@ -53,6 +53,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_response_claim_citations="test_chat_response_claim_citations",
 	chat_turn_notes="test_chat_turn_notes",
 	chat_turn_evaluations="test_chat_turn_evaluations",
+	chat_turn_themes="test_chat_turn_themes",
 	chat_turn_escalations="test_chat_turn_escalations",
 	admin_dashboard_preferences="test_admin_dashboard_preferences",
 )
@@ -431,6 +432,10 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_notes}_type_hash_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_evaluations}_confidence_score_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_evaluations}_source_agreement_score_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_themes}_turn_id_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_themes}_theme_key_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_themes}_primary_theme_idx",
+			f"{TEST_OBSERVABILITY_TABLES.chat_turn_themes}_turn_theme_subtheme_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_turn_id_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_type_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_review_status_idx",
@@ -452,6 +457,121 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 				).fetchall()
 
 		assert {row[0] for row in rows} == expected_indexes
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_chat_turn_themes_enforces_fixed_taxonomy_constraints() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		turn_id = "t" * 64
+		other_turn_id = "o" * 64
+
+		def _insert_turn(conn, target_turn_id: str, chat_hash: str) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						turn_id,
+						chat_id_hash,
+						turn_idx,
+						status,
+						user_message_hash,
+						user_message_chars,
+						user_message_logging_mode,
+						caris_version
+					)
+					VALUES (%s, %s, 0, 'finished', %s, 12, 'sha3_256', %s)
+					"""
+				).format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_observations)
+				),
+				(target_turn_id, chat_hash, "u" * 64, CARIS_VERSION),
+			)
+
+		def _insert_theme(
+			conn,
+			target_turn_id: str,
+			theme_id: str,
+			theme_idx: int,
+			theme_key: str,
+			subtheme_key: str | None,
+		) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						theme_id,
+						turn_id,
+						theme_idx,
+						theme_key,
+						subtheme_key,
+						confidence,
+						is_primary,
+						caris_version
+					)
+					VALUES (%s, %s, %s, %s, %s, 80, %s, %s)
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_themes)),
+				(
+					theme_id,
+					target_turn_id,
+					theme_idx,
+					theme_key,
+					subtheme_key,
+					theme_idx == 0,
+					CARIS_VERSION,
+				),
+			)
+
+		run_rag_transaction(lambda conn: _insert_turn(conn, turn_id, "c" * 64))
+		run_rag_transaction(lambda conn: _insert_turn(conn, other_turn_id, "d" * 64))
+		run_rag_transaction(
+			lambda conn: _insert_theme(
+				conn,
+				turn_id,
+				"a" * 64,
+				0,
+				"wound_incision",
+				"redness_warmth",
+			)
+		)
+		run_rag_transaction(
+			lambda conn: _insert_theme(
+				conn,
+				other_turn_id,
+				"b" * 64,
+				0,
+				"other",
+				None,
+			)
+		)
+
+		with pytest.raises(CheckViolation):
+			run_rag_transaction(
+				lambda conn: _insert_theme(
+					conn,
+					turn_id,
+					"c" * 64,
+					1,
+					"wound_incision",
+					"blood_thinners",
+				)
+			)
+		with pytest.raises(CheckViolation):
+			run_rag_transaction(
+				lambda conn: _insert_theme(
+					conn,
+					other_turn_id,
+					"d" * 64,
+					1,
+					"other",
+					"redness_warmth",
+				)
+			)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

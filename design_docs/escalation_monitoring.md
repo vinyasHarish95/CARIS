@@ -25,9 +25,13 @@ The monitoring surface includes:
    escalation priority threshold, and escalation type filter.
 4. A chat-level escalation queue with grouped acknowledgement and full-chat
    drill-in.
-5. Replay redaction of hidden monitoring fields so prior self-assessments do
+5. Fixed per-turn theme assignments for observability, displayed as admin-only
+   chips on escalation queue cards and turn detail views.
+6. A "Top themes" chart showing primary top-level themes for completed turns in
+   the active time window.
+7. Replay redaction of hidden monitoring fields so prior self-assessments do
    not bias later turns.
-6. Live polling of the escalation queue.
+8. Live polling of the escalation queue.
 
 Future usefulness scoring and RAG coverage-gap analysis are described at the end
 of this document. They are not part of the current runtime contract.
@@ -113,7 +117,7 @@ The dashboard has two persisted view lenses:
 
 | View | Escalation types shown | Sections shown |
 | --- | --- | --- |
-| `medical` | medical, mental, social, contact_request, other | Escalations; Top Retrieved Sources |
+| `medical` | medical, mental, social, contact_request, other | Escalations, including Top themes; Top Retrieved Sources |
 | `superadmin` | all types | Full operational dashboard |
 
 The view is not an authorization boundary. All dashboard users are still
@@ -134,6 +138,10 @@ The type filter defaults to `all`; selecting one escalation type narrows the
 queue and related escalation counts within the selected view lens, never beyond
 it.
 
+Themes do not add a dashboard filter. They are shown as chips on escalation
+cards and turn details, and the Top themes chart appears in the Escalations
+section immediately after the escalation cards.
+
 ---
 
 ## Escalation Queue
@@ -149,6 +157,10 @@ For each visible chat card:
 - The priority badge and card color use the highest-priority visible, non-read
   escalation in that chat.
 - Type pills show every visible escalation type represented on the card.
+- Theme chips summarize all assigned themes across the chat, grouped by
+  top-level theme with subthemes nested underneath and counts showing how often
+  each theme/subtheme assignment appears. These are observability labels for
+  admins and are not shown to patients.
 - The status pill (`New` or `Reviewed`) is aligned with the card controls.
 - The detail table has columns `Type`, `Timestamp`, and `Description`.
 - The table contains one row per escalation type, using that type's
@@ -181,6 +193,9 @@ The full-chat history renders as one expandable transcript card per chat turn:
 - The selected turn is clearly labeled as the selected turn.
 - Turns with escalations show a priority badge, type pills, and the same
   `Type` / `Timestamp` / `Description` table shape used by the dashboard queue.
+- Turns with themes show a top-level/subtheme theme tree in the card summary,
+  and the selected turn detail includes the full theme assignment table with
+  theme, subtheme, confidence, primary marker, and version metadata.
 - The priority badge uses the highest-priority escalation on that turn.
 - A turn with multiple escalation types remains one transcript card; its table
   contains one row per type.
@@ -201,8 +216,9 @@ filters the landing dashboard queue and sections.
 Before replaying historical assistant `response_to_user` payloads into a later
 LLM turn, CARIS redacts hidden monitoring fields while keeping the user-visible
 response content. Redacted fields include confidence, source agreement,
-escalations, key claims, assumptions, open questions, new-chat recommendation,
-global memory updates, personal memory updates, and prior chat summaries.
+escalations, themes, key claims, assumptions, open questions, new-chat
+recommendation, global memory updates, personal memory updates, and prior chat
+summaries.
 
 This prevents earlier self-assessments and already-applied memory operations
 from anchoring or biasing later self-assessments. Stored observability rows are

@@ -32,6 +32,7 @@ from backend.rag import (
 )
 from backend.rag.pdf_assets import PdfChunkPageSource, PdfImageAsset, PdfRenderedPage
 from backend.simple_chat import SimpleChatService, SimpleChatToolDispatcher
+from version import CARIS_VERSION
 
 
 TEST_TABLES = RagTableNames(
@@ -63,6 +64,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_response_claim_citations="test_obs_chat_response_claim_citations",
 	chat_turn_notes="test_obs_chat_turn_notes",
 	chat_turn_evaluations="test_obs_chat_turn_evaluations",
+	chat_turn_themes="test_obs_chat_turn_themes",
 	chat_turn_escalations="test_obs_chat_turn_escalations",
 	admin_dashboard_preferences="test_obs_admin_dashboard_preferences",
 )
@@ -486,6 +488,18 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 						"content": f"Call your care team about a red incision $cite{{{CHUNK_ID}}}.",
 						"title": "Red Incision Guidance",
 						"chat_summary": "User asked about a red incision after joint replacement.",
+						"themes": [
+							{
+								"theme": "wound_incision",
+								"subtheme": "redness_warmth",
+								"confidence": 88,
+							},
+							{
+								"theme": "possible_complication",
+								"subtheme": "infection_red_flags",
+								"confidence": 64,
+							},
+						],
 						"key_claims": [
 							{
 								"claim": "A red incision should be discussed with the care team.",
@@ -620,6 +634,22 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert rows["evaluation"][5]["confidence_reason"]["text"] == (
 			"The cited source supports the core advice, with symptom details still missing."
 		)
+		assert rows["turn_details"]["theme_count"] == 2
+		assert rows["turn_details"]["primary_theme"] == {
+			"theme_key": "wound_incision",
+			"theme_label": "Wound And Incision",
+			"subtheme_key": "redness_warmth",
+			"subtheme_label": "Redness Or Warmth",
+			"confidence": 88,
+		}
+		assert rows["theme"] == (
+			0,
+			"wound_incision",
+			"redness_warmth",
+			88,
+			True,
+			CARIS_VERSION,
+		)
 		assert rows["escalation"] == (
 			"medical",
 			80,
@@ -684,6 +714,22 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 			"The cited source directly supports contacting the care team."
 		)
 		assert dashboard.charts.activity["turns"] == [1]
+		assert dashboard.charts.themes == {
+			"labels": ["Wound And Incision"],
+			"counts": [1],
+		}
+		queue_themes = dashboard.escalation_queue.new_groups[0].themes
+		assert [
+			(theme.display_label, theme.count, theme.indent_level)
+			for theme in queue_themes
+		] == [
+			("Wound And Incision", 1, 0),
+			("Redness Or Warmth", 1, 1),
+			("Possible Complication", 1, 0),
+			("Infection Red Flags", 1, 1),
+		]
+		assert queue_themes[0].confidence == 88
+		assert dashboard.theme_taxonomy[-1].key == "other"
 
 		turn_detail = load_admin_turn_detail(
 			dashboard.recent_turns[0].turn_id,
@@ -701,6 +747,18 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert len(turn_detail.notes) == 2
 		assert turn_detail.evaluation is not None
 		assert turn_detail.evaluation["confidence_score"] == 72
+		assert len(turn_detail.themes) == 2
+		assert turn_detail.themes[0]["theme_label"] == "Wound And Incision"
+		assert turn_detail.themes[0]["subtheme_label"] == "Redness Or Warmth"
+		assert [
+			(theme.display_label, theme.count, theme.indent_level)
+			for theme in turn_detail.chat_history[0]["themes"]
+		] == [
+			("Wound And Incision", 1, 0),
+			("Redness Or Warmth", 1, 1),
+			("Possible Complication", 1, 0),
+			("Infection Red Flags", 1, 1),
+		]
 		assert len(turn_detail.escalations) == 1
 		assert turn_detail.claims[0]["claim_text"] == (
 			"A red incision should be discussed with the care team."
@@ -1343,6 +1401,22 @@ def _load_observation_rows() -> dict[str, object]:
 					"""
 				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_escalations))
 			).fetchone()
+			theme = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						theme_idx,
+						theme_key,
+						subtheme_key,
+						confidence,
+						is_primary,
+						caris_version
+					FROM {}
+					ORDER BY theme_idx ASC
+					LIMIT 1
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.chat_turn_themes))
+			).fetchone()
 	return {
 		"turn": turn,
 		"turn_details": turn_details[0],
@@ -1353,6 +1427,7 @@ def _load_observation_rows() -> dict[str, object]:
 		"claim": claim,
 		"note_count": note_count[0],
 		"evaluation": evaluation,
+		"theme": theme,
 		"escalation": escalation,
 	}
 

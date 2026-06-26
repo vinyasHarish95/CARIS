@@ -1,7 +1,6 @@
-{# Shared admin macros, imported by templates/admin_dashboard.html and the
-   live-polling partial templates/_escalation_queue.html so the escalation queue
-   has a single HTML-rendering source of truth (no duplicate client-side
-   rendering). #}
+{# Shared admin macros, imported by the dashboard, its live-polling queue
+   partial, and the turn-detail page so repeated admin review UI keeps one
+   HTML-rendering source of truth. #}
 
 {% macro user_label(username, user_id) -%}
 	{%- if username -%}
@@ -31,6 +30,27 @@
 	{%- elif priority >= 41 -%}moderate
 	{%- else -%}low
 	{%- endif -%}
+{%- endmacro %}
+
+{% macro theme_tree(themes) -%}
+	{% if themes %}
+		<div class="theme-tree">
+			<strong>Themes</strong>
+			<ul class="theme-tree-list">
+				{% for theme in themes %}
+					<li class="theme-tree-item{{ ' theme-tree-item-child' if theme.indent_level else '' }}">
+						<span
+							class="theme-chip"
+							title="Average theme confidence {{ theme.confidence }}%"
+						>
+							{{ theme.display_label }}
+							<span class="theme-chip-count">&times;{{ theme.count }}</span>
+						</span>
+					</li>
+				{% endfor %}
+			</ul>
+		</div>
+	{% endif %}
 {%- endmacro %}
 
 {# Renders one escalation review card per chat. The priority badge shows the
@@ -82,6 +102,7 @@
 					<div class="escalation-card-meta">
 						{{ user_label(group.username, group.user_id) }}
 					</div>
+					{{ theme_tree(group.themes) }}
 					<div class="escalation-card-actions">
 						<md-outlined-button
 							href="{{ url_for('admin_turn_detail', turn_id=group.representative_turn_id) }}"

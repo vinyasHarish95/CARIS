@@ -32,6 +32,7 @@ from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
 
 from backend.rag.preparation import PreparedRagDocument, validate_prepared_rag_document
+from backend.themes import MAX_THEMES_PER_TURN, THEME_DEFINITIONS, THEME_KEYS
 from config import (
 	POSTGRES_POOL_MAX_SIZE_DEFAULT,
 	POSTGRES_POOL_MAX_SIZE_ENV,
@@ -111,6 +112,7 @@ class ObservabilityTableNames:
 	chat_response_claim_citations: str = "chat_response_claim_citations"
 	chat_turn_notes: str = "chat_turn_notes"
 	chat_turn_evaluations: str = "chat_turn_evaluations"
+	chat_turn_themes: str = "chat_turn_themes"
 	chat_turn_escalations: str = "chat_turn_escalations"
 	admin_dashboard_preferences: str = "admin_dashboard_preferences"
 
@@ -137,6 +139,7 @@ class ObservabilityTableNames:
 			self.chat_response_claim_citations,
 			self.chat_turn_notes,
 			self.chat_turn_evaluations,
+			self.chat_turn_themes,
 			self.chat_turn_escalations,
 			self.admin_dashboard_preferences,
 		):
@@ -459,6 +462,7 @@ def initialize_observability_schema(
 		conn.execute(_create_chat_response_claim_citations_table_sql(tables))
 		conn.execute(_create_chat_turn_notes_table_sql(tables))
 		conn.execute(_create_chat_turn_evaluations_table_sql(tables))
+		conn.execute(_create_chat_turn_themes_table_sql(tables))
 		conn.execute(_create_chat_turn_escalations_table_sql(tables))
 		for migration_sql in _migrate_chat_turn_escalations_sql(tables):
 			conn.execute(migration_sql)
@@ -677,6 +681,7 @@ def drop_observability_schema(
 			tables.admin_dashboard_preferences,
 			tables.chat_response_claim_citations,
 			tables.chat_turn_escalations,
+			tables.chat_turn_themes,
 			tables.chat_turn_evaluations,
 			tables.chat_turn_notes,
 			tables.chat_response_claims,
@@ -760,6 +765,7 @@ def observability_schema_exists(
 		tables.chat_response_claim_citations,
 		tables.chat_turn_notes,
 		tables.chat_turn_evaluations,
+		tables.chat_turn_themes,
 		tables.chat_turn_escalations,
 		tables.admin_dashboard_preferences,
 	)
@@ -1104,6 +1110,17 @@ def _observability_required_columns(
 			"confidence_score",
 			"uncertainty_reasons",
 			"details",
+			"caris_version",
+		),
+		tables.chat_turn_themes: (
+			"theme_id",
+			"turn_id",
+			"theme_idx",
+			"theme_key",
+			"subtheme_key",
+			"confidence",
+			"is_primary",
+			"created_at",
 			"caris_version",
 		),
 		tables.chat_turn_escalations: (
@@ -2242,6 +2259,62 @@ def _create_chat_turn_evaluations_table_sql(
 	)
 
 
+def _sql_literal_list(values: Sequence[str]) -> sql.Composed:
+	return sql.SQL(", ").join(sql.Literal(value) for value in values)
+
+
+def _theme_subtheme_check_sql() -> sql.Composed:
+	conditions: list[sql.Composable] = []
+	for theme in THEME_DEFINITIONS:
+		if not theme.subthemes:
+			continue
+		conditions.append(
+			sql.SQL("(theme_key = {} AND subtheme_key IN ({}))").format(
+				sql.Literal(theme.key),
+				_sql_literal_list(tuple(subtheme.key for subtheme in theme.subthemes)),
+			)
+		)
+	if not conditions:
+		return sql.SQL("subtheme_key IS NULL")
+	return sql.SQL("subtheme_key IS NULL OR ({})").format(
+		sql.SQL(" OR ").join(conditions)
+	)
+
+
+def _create_chat_turn_themes_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	# Themes are fixed research/observability vocabulary, not user-facing
+	# labels. Keep the database strict so analysis exports remain comparable
+	# across code versions and a prompt drift cannot introduce ad hoc tags.
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			theme_id char(64) PRIMARY KEY,
+			turn_id char(64) NOT NULL REFERENCES {}(turn_id) ON DELETE CASCADE,
+			theme_idx integer NOT NULL CHECK (
+				theme_idx BETWEEN 0 AND {}
+			),
+			theme_key text NOT NULL CHECK (theme_key IN ({})),
+			subtheme_key text,
+			confidence smallint NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+			is_primary boolean NOT NULL DEFAULT false,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK ({}),
+			CHECK (is_primary = false OR theme_idx = 0),
+			UNIQUE (turn_id, theme_idx)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.chat_turn_themes),
+		sql.Identifier(tables.chat_turn_observations),
+		sql.Literal(MAX_THEMES_PER_TURN - 1),
+		_sql_literal_list(THEME_KEYS),
+		_theme_subtheme_check_sql(),
+	)
+
+
 def _create_chat_turn_escalations_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
@@ -3020,6 +3093,25 @@ def _create_observability_index_sql(
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (source_agreement_score)").format(
 			sql.Identifier(f"{tables.chat_turn_evaluations}_source_agreement_score_idx"),
 			sql.Identifier(tables.chat_turn_evaluations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (turn_id)").format(
+			sql.Identifier(f"{tables.chat_turn_themes}_turn_id_idx"),
+			sql.Identifier(tables.chat_turn_themes),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (theme_key)").format(
+			sql.Identifier(f"{tables.chat_turn_themes}_theme_key_idx"),
+			sql.Identifier(tables.chat_turn_themes),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (is_primary, theme_key)").format(
+			sql.Identifier(f"{tables.chat_turn_themes}_primary_theme_idx"),
+			sql.Identifier(tables.chat_turn_themes),
+		),
+		sql.SQL(
+			"CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} "
+			"(turn_id, theme_key, COALESCE(subtheme_key, ''))"
+		).format(
+			sql.Identifier(f"{tables.chat_turn_themes}_turn_theme_subtheme_idx"),
+			sql.Identifier(tables.chat_turn_themes),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (turn_id)").format(
 			sql.Identifier(f"{tables.chat_turn_escalations}_turn_id_idx"),

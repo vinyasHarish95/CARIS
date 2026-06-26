@@ -293,6 +293,37 @@
 			{% with queue = dashboard.escalation_queue %}
 				{% include "_escalation_queue.html" %}
 			{% endwith %}
+			<div class="theme-chart-block">
+				<h3>Top themes</h3>
+				{% if dashboard.charts.themes.labels %}
+					<div class="chart-wrap chart-wrap-sm"><canvas id="themeChart"></canvas></div>
+				{% else %}
+					<div class="empty">No theme rows yet.</div>
+				{% endif %}
+				<details class="theme-taxonomy">
+					<summary>Theme taxonomy</summary>
+					<div class="theme-taxonomy-list">
+						{% for theme in dashboard.theme_taxonomy %}
+							<div class="theme-taxonomy-item">
+								<strong>{{ theme.label }}</strong>
+								<span class="mono">{{ theme.key }}</span>
+								<div class="theme-taxonomy-description">{{ theme.description }}</div>
+								{% if theme.subthemes %}
+									<ul>
+										{% for subtheme in theme.subthemes %}
+											<li>
+												<strong>{{ subtheme.label }}</strong>
+												<span class="mono">{{ subtheme.key }}</span>
+												<div class="theme-taxonomy-description">{{ subtheme.description }}</div>
+											</li>
+										{% endfor %}
+									</ul>
+								{% endif %}
+							</div>
+						{% endfor %}
+					</div>
+				</details>
+			</div>
 		</section>
 		{% endif %}
 
@@ -668,6 +699,7 @@
 		const qualityData = {{ dashboard.charts.quality|tojson }};
 		const toolData = {{ dashboard.charts.tool_usage|tojson }};
 		const escalationData = {{ dashboard.charts.escalations|tojson }};
+		const themeData = {{ dashboard.charts.themes|tojson }};
 		const retrievalScoreData = {{ dashboard.charts.retrieval_scores|tojson }};
 		const modelData = {{ dashboard.charts.model_usage|tojson }};
 
@@ -1084,6 +1116,26 @@
 					}
 				})
 			}, escalationDisplayLabels, [{ data: escalationCounts }]);
+
+			chartOrEmpty("themeChart", {
+				type: "bar",
+				data: {
+					labels: themeData.labels,
+					datasets: [
+						{ label: "Turns", data: themeData.counts, backgroundColor: "#0b5cad" }
+					]
+				},
+				options: commonOptions({
+					indexAxis: "y",
+					scales: {
+						x: { beginAtZero: true, ticks: { precision: 0 } },
+						y: {
+							grid: { display: false },
+							ticks: { autoSkip: false }
+						}
+					}
+				})
+			}, themeData.labels, [{ data: themeData.counts }]);
 
 			chartOrEmpty("modelChart", {
 				type: "line",

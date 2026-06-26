@@ -29,7 +29,10 @@ but the schema is defined around the single-turn unit.
 6. open questions: any questions whose answer could materially change the response, if any
 7. generated chat-summary and memory-update counts, stored as operational counts
    rather than replaying the summary or memory operations in turn details
-8. token and cost accounting for every generative LLM call in the turn:
+8. fixed turn-level theme assignments from `response_to_user.themes`, ordered by
+   applicability, with the first assignment treated as the primary theme for
+   aggregate charts
+9. token and cost accounting for every generative LLM call in the turn:
 
    - input tokens, cached input tokens when reported, output tokens, and total tokens
    - model name used by each call
@@ -72,6 +75,12 @@ but the schema is defined around the single-turn unit.
    `backend/calibration.py`, rendered into both the SimpleChat prompt and the
    admin dashboard calibration guide. See
    `design_docs/escalation_monitoring.md` for the calibration design.
+
+4. turn themes: a fixed taxonomy of 1-5 theme assignments for the latest user
+   turn only, ordered from most to least applicable. Each assignment records the
+   top-level theme key, optional compatible subtheme key, and a 0-100 confidence
+   score for that assignment. Themes are admin/observability metadata, not
+   patient-facing labels.
 
 # Database tables/schemas
 
@@ -413,6 +422,32 @@ CREATE TABLE chat_turn_evaluations (
 	CHECK (source_agreement_reason_logging_mode = 'plaintext' OR source_agreement_reason_text IS NULL)
 );
 
+CREATE TABLE chat_turn_themes (
+	theme_id char(64) PRIMARY KEY,
+	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
+	theme_idx integer NOT NULL CHECK (theme_idx BETWEEN 0 AND 4),
+	theme_key text NOT NULL CHECK (
+		theme_key IN (
+			'surgery_logistics', 'preoperative_preparation',
+			'recovery_expectations', 'activity_mobility', 'pain_management',
+			'medications', 'wound_incision', 'possible_complication',
+			'nutrition_diet', 'home_support_equipment',
+			'coverage_costs_access', 'mental_wellbeing',
+			'communication_accessibility', 'source_grounding_scope',
+			'privacy_security', 'human_contact', 'other'
+		)
+	),
+	subtheme_key text,
+	confidence smallint NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+	is_primary boolean NOT NULL DEFAULT false,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	-- The concrete subtheme compatibility CHECK is generated from
+	-- backend.themes.THEME_DEFINITIONS so it stays aligned with the prompt.
+	CHECK (is_primary = false OR theme_idx = 0),
+	UNIQUE (turn_id, theme_idx)
+);
+
 CREATE TABLE chat_turn_escalations (
 	escalation_id char(64) PRIMARY KEY,
 	turn_id char(64) NOT NULL REFERENCES chat_turn_observations(turn_id) ON DELETE CASCADE,
@@ -436,6 +471,13 @@ CREATE TABLE chat_turn_escalations (
 can be N/A when no sources were used. `details` stores structured evaluation
 metadata that does not justify a dedicated column yet, including
 `source_agreement_applicable` and `confidence_reason`.
+
+`chat_turn_themes` stores the fixed per-turn theme assignments emitted in
+`response_to_user.themes`. `theme_idx = 0` is the primary theme; aggregate "Top
+themes" charts count only primary themes so a multi-theme turn contributes once.
+The runtime schema and database checks enforce the top-level vocabulary,
+`other` having no subtheme, maximum five assignments, confidence bounds, and
+theme-compatible subthemes.
 
 ## admin_dashboard_preferences
 
@@ -499,6 +541,10 @@ CREATE INDEX chat_turn_observations_llm_cost_idx ON chat_turn_observations ((((N
 CREATE INDEX chat_turn_escalations_review_status_created_at_idx ON chat_turn_escalations (review_status, created_at DESC);
 CREATE INDEX chat_turn_escalations_type_status_created_at_idx ON chat_turn_escalations (escalation_type, review_status, created_at DESC);
 CREATE INDEX chat_turn_escalations_turn_id_idx ON chat_turn_escalations (turn_id);
+CREATE INDEX chat_turn_themes_turn_id_idx ON chat_turn_themes (turn_id);
+CREATE INDEX chat_turn_themes_theme_key_idx ON chat_turn_themes (theme_key);
+CREATE INDEX chat_turn_themes_primary_theme_idx ON chat_turn_themes (is_primary, theme_key);
+CREATE UNIQUE INDEX chat_turn_themes_turn_theme_subtheme_idx ON chat_turn_themes (turn_id, theme_key, COALESCE(subtheme_key, ''));
 CREATE INDEX chat_turn_evaluations_confidence_score_idx ON chat_turn_evaluations (confidence_score);
 CREATE INDEX chat_turn_evaluations_source_agreement_score_idx ON chat_turn_evaluations (source_agreement_score);
 CREATE INDEX chat_rag_retrieval_chunks_document_idx ON chat_rag_retrieval_chunks (document_name, filename);
@@ -516,8 +562,9 @@ Using the above collected info, the admin/medical-facing dashboard can show:
 2. retrieval quality metrics, including low-confidence retrievals, source spread, and documents most frequently cited
 3. response grounding metrics, including citation density, unsupported/weakly supported claims, source agreement, and confidence
 4. escalation queues for mental, medical, social, security, contact_request, and other review categories, aggregated per chat by highest visible priority
-5. recent claims, assumptions, and open questions that indicate missing patient context or missing RAG source coverage
-6. model, token, image, and estimated-cost accounting by day, turn, and model
+5. top primary turn themes across completed turns in the active time window
+6. recent claims, assumptions, and open questions that indicate missing patient context or missing RAG source coverage
+7. model, token, image, and estimated-cost accounting by day, turn, and model
 
 # Sources
 

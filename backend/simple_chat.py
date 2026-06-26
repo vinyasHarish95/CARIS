@@ -94,6 +94,14 @@ from backend.text_safety import (
 	replace_nul_chars,
 	sanitize_nul_chars,
 )
+from backend.themes import (
+	MAX_THEMES_PER_TURN,
+	OTHER_THEME_KEY,
+	SUBTHEME_KEYS,
+	THEME_KEYS,
+	normalize_theme_assignment,
+	render_prompt_theme_taxonomy_section,
+)
 from backend.transcription import EmptyTranscriptError, transcribe_audio
 from backend.tts import synthesize_speech
 from config import (
@@ -537,6 +545,13 @@ medical grounding or factual authority. Do not recall the current chat.
 	"content": "<plaintext or Markdown>",
 	"title": "<fresh short chat title, 4-12 words>",
 	"chat_summary": "<one concise paragraph summarizing the latest user-facing chat state>",
+	"themes": [
+		{
+			"theme": "<top-level theme key>",
+			"subtheme": "<subtheme key or null>",
+			"confidence": 0
+		}
+	],
 	"key_claims": [
 		{
 			"claim": "<one important fact, recommendation, reference, safety judgment, etc. from the response>",
@@ -580,8 +595,11 @@ medical grounding or factual authority. Do not recall the current chat.
 
 Every `response_to_user` must include all of the response-monitoring fields shown above. These fields are not visible to the patient; they power the admin/medical dashboard and make the response auditable.
 
+{theme_taxonomy}
+
 - `title`: generate a fresh, short title for the whole chat every time you emit `response_to_user`. Use 4-12 plain words, no quotation marks, no trailing punctuation, and no patient-identifying details. If prior assistant messages contain a `title` value such as `<this previous title is outdated; generate a fresh title in your response>`, ignore that placeholder and generate a new title from the actual user/assistant transcript. Missing or blank titles are invalid.
 - `chat_summary`: generate a fresh one-paragraph summary of the whole user-facing chat state every time you emit `response_to_user`. It should be concise but useful for future chats: include the main topic, stable patient/recovery context that appears in the transcript, important open loops, and the latest answer direction. Do not write a progress report about implementation or internal tools. Missing or blank summaries are invalid.
+- `themes`: assign 1-5 turn-level themes for the latest user turn only, ordered by most applicable first; the first entry is the primary theme. Use the exact top-level theme keys and optional subtheme keys from the taxonomy above. Use `subtheme: null` when no subtheme clearly applies. Use `other` only when no other top-level theme fits, and never give `other` a subtheme. `confidence` is 0-100 confidence that the theme assignment describes the latest user turn. Themes are hidden monitoring metadata; do not mention them to the user and do not alter the user-facing answer just to justify a theme.
 - `key_claims`: list the important factual claims, recommendations, references, safety judgments, etc. that materially shaped the user-facing response. Link each claim to every chunk ID that supports it. Use an empty list only when the response contains no substantive claim beyond conversational glue.
 - `assumptions`: list assumptions that materially shaped the response, including assumptions about patient/source/institution context, timeline, symptoms, role of the asker, etc. Use an empty list when there are none.
 - `open_questions`: list missing facts whose answers could materially change the response, such as institution, surgeon, medication, symptom severity, timing, caregiver availability, etc. Use an empty list when none matter.
@@ -677,6 +695,9 @@ def _build_system_prompt(
 		).replace(
 			"{current_datetime}",
 			_format_current_datetime_for_prompt(browser_time_context),
+		).replace(
+			"{theme_taxonomy}",
+			render_prompt_theme_taxonomy_section(),
 		).replace(
 			# Single source of truth for the anchored 0-100 ladders; rendered
 			# from backend/calibration.py so prompt and dashboard cannot drift.
@@ -807,6 +828,7 @@ _REPLAY_REDACTED_MONITORING_FIELDS: tuple[str, ...] = (
 	"key_claims",
 	"assumptions",
 	"open_questions",
+	"themes",
 	"source_agreement",
 	"confidence",
 	"escalations",
@@ -896,6 +918,19 @@ _RESPONSE_ESCALATION_SCHEMA: dict[str, Any] = {
 	},
 	"required": ["type", "priority", "reason"],
 }
+_RESPONSE_THEME_SCHEMA: dict[str, Any] = {
+	"type": "object",
+	"additionalProperties": False,
+	"properties": {
+		"theme": {"type": "string", "enum": list(THEME_KEYS)},
+		"subtheme": {
+			"type": ["string", "null"],
+			"enum": [*SUBTHEME_KEYS, None],
+		},
+		"confidence": {"type": "integer", "minimum": 0, "maximum": 100},
+	},
+	"required": ["theme", "subtheme", "confidence"],
+}
 _NEW_CHAT_RECOMMENDATION_SCHEMA: dict[str, Any] = {
 	"type": ["object", "null"],
 	"additionalProperties": False,
@@ -975,6 +1010,12 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 			"type": ["string", "null"],
 			"maxLength": CHAT_SUMMARY_MAX_CHARS,
 		},
+		"themes": {
+			"type": ["array", "null"],
+			"items": _RESPONSE_THEME_SCHEMA,
+			"minItems": 1,
+			"maxItems": MAX_THEMES_PER_TURN,
+		},
 		"calls": {
 			"type": ["array", "null"],
 			"items": _BATCH_TOOL_CALL_ITEM_SCHEMA,
@@ -1018,6 +1059,7 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 		"content",
 		"title",
 		"chat_summary",
+		"themes",
 		"calls",
 		"query",
 		"range_start",
@@ -3893,6 +3935,7 @@ class SimpleChatToolDispatcher:
 			raise SimpleChatToolInputError(
 				"response_to_user chat_summary must be a non-empty string"
 			)
+		_validate_response_themes(request_data.get("themes"))
 		try:
 			parse_global_memory_updates(request_data.get("global_memory_updates"))
 			parse_personal_memory_updates(request_data.get("personal_memory_updates"))
@@ -6468,6 +6511,41 @@ def _validate_no_response_nul_chars(request_data: Mapping[str, Any]) -> None:
 		"valid non-NUL Unicode escape when a symbol is needed, and retry "
 		"response_to_user with the same schema."
 	)
+
+
+def _validate_response_themes(value: Any) -> None:
+	if not isinstance(value, list) or not value:
+		raise SimpleChatToolInputError(
+			"response_to_user themes must be a non-empty list with 1-5 items. "
+			"Assign at least one top-level theme for the latest user turn."
+		)
+	if len(value) > MAX_THEMES_PER_TURN:
+		raise SimpleChatToolInputError(
+			f"response_to_user themes must contain at most {MAX_THEMES_PER_TURN} "
+			"items, ordered by most applicable first."
+		)
+	seen: set[tuple[str, str | None]] = set()
+	for idx, item in enumerate(value):
+		normalized = normalize_theme_assignment(item)
+		if normalized is None:
+			raise SimpleChatToolInputError(
+				"response_to_user themes must use valid fixed taxonomy keys, "
+				"`subtheme: null` when no subtheme applies, and confidence 0-100. "
+				f"Invalid item index: {idx}."
+			)
+		theme_key, subtheme_key, _confidence = normalized
+		key = (theme_key, subtheme_key)
+		if key in seen:
+			raise SimpleChatToolInputError(
+				"response_to_user themes must not duplicate the same theme/subtheme "
+				f"assignment. Duplicate item index: {idx}."
+			)
+		seen.add(key)
+	if len(seen) > 1 and any(theme_key == OTHER_THEME_KEY for theme_key, _ in seen):
+		raise SimpleChatToolInputError(
+			"response_to_user themes must use `other` only when no other top-level "
+			"theme fits; `other` cannot be combined with another theme."
+		)
 
 
 def _parse_tool_error_payload(exc: Exception) -> dict[str, Any]:

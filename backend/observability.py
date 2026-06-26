@@ -25,6 +25,12 @@ from backend.rag import (
 	should_log_plaintext_user_inputs,
 )
 from backend.text_safety import replace_nul_chars, sanitize_nul_chars
+from backend.themes import (
+	MAX_THEMES_PER_TURN,
+	normalize_theme_assignment,
+	subtheme_label,
+	theme_label,
+)
 from version import CARIS_VERSION
 
 
@@ -200,6 +206,17 @@ class ObservedEvaluation:
 
 
 @dataclass(frozen=True)
+class ObservedTheme:
+	theme_id: str
+	turn_id: str
+	theme_idx: int
+	theme_key: str
+	subtheme_key: str | None
+	confidence: int
+	is_primary: bool
+
+
+@dataclass(frozen=True)
 class ObservedEscalation:
 	escalation_id: str
 	turn_id: str
@@ -231,6 +248,7 @@ class ChatTurnObservation:
 	claims: list[ObservedClaim] = field(default_factory=list)
 	notes: list[ObservedNote] = field(default_factory=list)
 	evaluation: ObservedEvaluation | None = None
+	themes: list[ObservedTheme] = field(default_factory=list)
 	escalations: list[ObservedEscalation] = field(default_factory=list)
 
 
@@ -373,6 +391,7 @@ class TurnObservationBuilder:
 			claims=self._build_claims(response_tool_request),
 			notes=self._build_notes(response_tool_request),
 			evaluation=self._build_evaluation(response_tool_request),
+			themes=self._build_themes(response_tool_request),
 			escalations=self._build_escalations(response_tool_request),
 		)
 
@@ -671,6 +690,37 @@ class TurnObservationBuilder:
 			)
 		return escalations
 
+	def _build_themes(
+		self,
+		response_tool_request: Mapping[str, Any],
+	) -> list[ObservedTheme]:
+		raw_themes = response_tool_request.get("themes")
+		if not isinstance(raw_themes, list):
+			return []
+		themes: list[ObservedTheme] = []
+		seen: set[tuple[str, str | None]] = set()
+		for item in raw_themes[:MAX_THEMES_PER_TURN]:
+			normalized = normalize_theme_assignment(item)
+			if normalized is None:
+				continue
+			theme_key, subtheme_key, confidence = normalized
+			key = (theme_key, subtheme_key)
+			if key in seen:
+				continue
+			seen.add(key)
+			themes.append(
+				ObservedTheme(
+					theme_id=new_rag_id(),
+					turn_id=self.turn_id,
+					theme_idx=len(themes),
+					theme_key=theme_key,
+					subtheme_key=subtheme_key,
+					confidence=confidence,
+					is_primary=len(themes) == 0,
+				)
+			)
+		return themes
+
 	def _resolve_chunk_ref(self, ref: str) -> str:
 		return self._reference_resolver("chunk", ref)
 
@@ -764,6 +814,8 @@ def write_chat_turn_observation(
 			_insert_note(conn, tables, note)
 		if observation.evaluation is not None:
 			_insert_evaluation(conn, tables, observation.evaluation)
+		for theme in observation.themes:
+			_insert_theme(conn, tables, theme)
 		for escalation in observation.escalations:
 			_insert_escalation(conn, tables, escalation)
 
@@ -1227,6 +1279,40 @@ def _insert_evaluation(
 	)
 
 
+def _insert_theme(
+	conn: Connection,
+	tables: ObservabilityTableNames,
+	theme: ObservedTheme,
+) -> None:
+	conn.execute(
+		sql.SQL(
+			"""
+			INSERT INTO {} (
+				theme_id,
+				turn_id,
+				theme_idx,
+				theme_key,
+				subtheme_key,
+				confidence,
+				is_primary,
+				caris_version
+			)
+			VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+			"""
+		).format(sql.Identifier(tables.chat_turn_themes)),
+		(
+			theme.theme_id,
+			theme.turn_id,
+			theme.theme_idx,
+			theme.theme_key,
+			theme.subtheme_key,
+			theme.confidence,
+			theme.is_primary,
+			CARIS_VERSION,
+		),
+	)
+
+
 def _insert_escalation(
 	conn: Connection,
 	tables: ObservabilityTableNames,
@@ -1598,6 +1684,7 @@ def _turn_details(
 		"chat_summary_chars": len(response_tool_request.get("chat_summary"))
 		if isinstance(response_tool_request.get("chat_summary"), str)
 		else None,
+		**_theme_details(response_tool_request.get("themes")),
 		"key_claim_count": _list_count(response_tool_request.get("key_claims")),
 		"assumption_count": _list_count(response_tool_request.get("assumptions")),
 		"open_question_count": _list_count(response_tool_request.get("open_questions")),
@@ -1615,6 +1702,34 @@ def _turn_details(
 	)
 	if new_chat_recommendation is not None:
 		details["new_chat_recommendation"] = new_chat_recommendation
+	return details
+
+
+def _theme_details(value: Any) -> dict[str, Any]:
+	if not isinstance(value, list):
+		return {"theme_count": 0}
+	themes: list[tuple[str, str | None, int]] = []
+	seen: set[tuple[str, str | None]] = set()
+	for item in value[:MAX_THEMES_PER_TURN]:
+		normalized = normalize_theme_assignment(item)
+		if normalized is None:
+			continue
+		theme_key, subtheme_key, confidence = normalized
+		key = (theme_key, subtheme_key)
+		if key in seen:
+			continue
+		seen.add(key)
+		themes.append(normalized)
+	details: dict[str, Any] = {"theme_count": len(themes)}
+	if themes:
+		primary_theme, primary_subtheme, primary_confidence = themes[0]
+		details["primary_theme"] = {
+			"theme_key": primary_theme,
+			"theme_label": theme_label(primary_theme),
+			"subtheme_key": primary_subtheme,
+			"subtheme_label": subtheme_label(primary_theme, primary_subtheme),
+			"confidence": primary_confidence,
+		}
 	return details
 
 

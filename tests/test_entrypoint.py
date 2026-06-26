@@ -67,6 +67,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_response_claim_citations="test_entrypoint_chat_response_claim_citations",
 	chat_turn_notes="test_entrypoint_chat_turn_notes",
 	chat_turn_evaluations="test_entrypoint_chat_turn_evaluations",
+	chat_turn_themes="test_entrypoint_chat_turn_themes",
 	chat_turn_escalations="test_entrypoint_chat_turn_escalations",
 	admin_dashboard_preferences="test_entrypoint_admin_dashboard_preferences",
 )

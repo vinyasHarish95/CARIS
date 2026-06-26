@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 import re
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 from psycopg import sql
 
@@ -16,6 +16,12 @@ from backend.rag import (
 	DEFAULT_OBSERVABILITY_TABLES,
 	ObservabilityTableNames,
 	run_rag_transaction,
+)
+from backend.themes import (
+	THEME_DEFINITIONS,
+	ThemeDefinition,
+	subtheme_label,
+	theme_label,
 )
 from config import (
 	ADMIN_LOW_AGREEMENT_THRESHOLD,
@@ -112,8 +118,9 @@ DASHBOARD_PERSONAS: dict[str, DashboardPersona] = {
 		"medical",
 		"Medical",
 		("medical", "mental", "social", "contact_request", "other"),
-		# A busy clinician sees only the escalation queue and the sources behind
-		# the answers, without unrelated cost/usage/quality dashboards.
+		# A busy clinician sees the escalation review surface, its theme summary,
+		# and the sources behind the answers, without unrelated cost/usage/quality
+		# dashboards.
 		frozenset({"escalations", "top_sources"}),
 	),
 	"superadmin": DashboardPersona(
@@ -474,6 +481,26 @@ class EscalationGroupItem:
 
 
 @dataclass(frozen=True)
+class ThemeChip:
+	theme_key: str
+	theme_label: str
+	subtheme_key: str | None
+	subtheme_label: str | None
+	confidence: int
+	is_primary: bool
+	count: int = 1
+	indent_level: int = 0
+
+	@property
+	def display_label(self) -> str:
+		if self.indent_level > 0 and self.subtheme_label:
+			return self.subtheme_label
+		if self.subtheme_label:
+			return f"{self.theme_label}: {self.subtheme_label}"
+		return self.theme_label
+
+
+@dataclass(frozen=True)
 class EscalationGroupRow:
 	"""One dashboard review card for a chat with visible escalations."""
 
@@ -490,6 +517,7 @@ class EscalationGroupRow:
 	representative_turn_id: str
 	created_at: datetime
 	items: tuple[EscalationGroupItem, ...]
+	themes: tuple[ThemeChip, ...] = ()
 
 	@property
 	def escalation_types(self) -> tuple[str, ...]:
@@ -532,6 +560,13 @@ class TopDocumentRow:
 	chunk_count: int
 	avg_score: float | None
 	low_score_count: int
+
+
+@dataclass(frozen=True)
+class TopThemeRow:
+	theme_key: str
+	label: str
+	turn_count: int
 
 
 @dataclass(frozen=True)
@@ -647,6 +682,7 @@ class AdminCharts:
 	quality: dict[str, Any]
 	tool_usage: dict[str, Any]
 	escalations: dict[str, Any]
+	themes: dict[str, Any]
 	retrieval_scores: dict[str, Any]
 	model_usage: dict[str, Any]
 
@@ -655,6 +691,7 @@ class AdminCharts:
 class AdminDashboard:
 	time_window: AdminTimeWindow
 	summary: AdminSummary
+	theme_taxonomy: tuple[ThemeDefinition, ...]
 	tool_usage: tuple[ToolUsageRow, ...]
 	recent_turns: tuple[RecentTurnRow, ...]
 	escalation_queue: EscalationQueue
@@ -684,6 +721,7 @@ class AdminTurnDetail:
 	claim_citations: tuple[dict[str, Any], ...]
 	notes: tuple[dict[str, Any], ...]
 	evaluation: dict[str, Any] | None
+	themes: tuple[dict[str, Any], ...]
 	escalations: tuple[dict[str, Any], ...]
 	chat_history: tuple[dict[str, Any], ...]
 
@@ -717,6 +755,7 @@ def load_admin_dashboard(
 			_load_recent_turns(conn, tables, resolved_time_window),
 			_load_escalation_queue(conn, tables, escalation_filters),
 			_load_top_documents(conn, tables, resolved_time_window),
+			_load_top_themes(conn, tables, resolved_time_window),
 			_load_activity_days(conn, tables, escalation_filters),
 			_load_score_buckets(conn, tables, "confidence_score", resolved_time_window),
 			_load_score_buckets(
@@ -741,6 +780,7 @@ def load_admin_dashboard(
 		recent_turns,
 		escalation_queue,
 		top_documents,
+		top_themes,
 		activity_days,
 		confidence_buckets,
 		source_agreement_buckets,
@@ -757,6 +797,7 @@ def load_admin_dashboard(
 		activity_days,
 		tool_usage,
 		escalation_queue,
+		top_themes,
 		confidence_buckets,
 		source_agreement_buckets,
 		retrieval_score_buckets,
@@ -765,6 +806,7 @@ def load_admin_dashboard(
 	return AdminDashboard(
 		time_window=resolved_time_window,
 		summary=summary,
+		theme_taxonomy=THEME_DEFINITIONS,
 		tool_usage=tool_usage,
 		recent_turns=recent_turns,
 		escalation_queue=escalation_queue,
@@ -803,6 +845,7 @@ def load_admin_turn_detail(
 			_load_turn_claim_citation_rows(conn, tables, turn_id),
 			_load_turn_note_rows(conn, tables, turn_id),
 			_load_turn_evaluation_row(conn, tables, turn_id),
+			_load_turn_theme_rows(conn, tables, turn_id),
 			_load_turn_escalation_rows(conn, tables, turn_id),
 			_load_chat_history_rows(conn, tables, turn["chat_id_hash"]),
 		)
@@ -820,6 +863,7 @@ def load_admin_turn_detail(
 		claim_citations,
 		notes,
 		evaluation,
+		themes,
 		escalations,
 		chat_history,
 	) = loaded
@@ -833,6 +877,7 @@ def load_admin_turn_detail(
 		claim_citations=claim_citations,
 		notes=notes,
 		evaluation=evaluation,
+		themes=themes,
 		escalations=escalations,
 		chat_history=chat_history,
 	)
@@ -1412,6 +1457,20 @@ def _load_escalation_queue(
 	for groups in (new_groups, read_groups):
 		groups.sort(key=lambda g: g.created_at, reverse=True)
 		groups.sort(key=lambda g: g.priority, reverse=True)
+	theme_chat_hashes = [group.chat_id_hash for group in (*new_groups, *read_groups)]
+	themes_by_chat_hash = _load_theme_tree_by_chat_hashes(
+		conn,
+		tables,
+		theme_chat_hashes,
+	)
+	new_groups = [
+		replace(group, themes=themes_by_chat_hash.get(group.chat_id_hash, ()))
+		for group in new_groups
+	]
+	read_groups = [
+		replace(group, themes=themes_by_chat_hash.get(group.chat_id_hash, ()))
+		for group in read_groups
+	]
 	return EscalationQueue(
 		new_groups=tuple(new_groups),
 		read_groups=tuple(read_groups),
@@ -1457,6 +1516,166 @@ def _escalation_group_item_from_row(row) -> EscalationGroupItem:
 	)
 
 
+def _load_theme_tree_by_chat_hashes(
+	conn,
+	tables: ObservabilityTableNames,
+	chat_id_hashes: list[str],
+) -> dict[str, tuple[ThemeChip, ...]]:
+	unique_chat_hashes = list(dict.fromkeys(chat_id_hashes))
+	if not unique_chat_hashes:
+		return {}
+	rows = _fetch_dicts(
+		conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					t.chat_id_hash,
+					th.theme_key,
+					th.subtheme_key,
+					count(*) AS theme_count,
+					round(avg(th.confidence))::int AS avg_confidence,
+					bool_or(th.is_primary) AS has_primary
+				FROM {} th
+				JOIN {} t ON t.turn_id = th.turn_id
+				WHERE t.chat_id_hash = ANY(%s)
+				GROUP BY t.chat_id_hash, th.theme_key, th.subtheme_key
+				ORDER BY t.chat_id_hash ASC, theme_count DESC, th.theme_key ASC,
+					th.subtheme_key ASC NULLS FIRST
+				"""
+			).format(
+				sql.Identifier(tables.chat_turn_themes),
+				sql.Identifier(tables.chat_turn_observations),
+			),
+			(unique_chat_hashes,),
+		)
+	)
+	grouped: dict[str, list[dict[str, Any]]] = {}
+	for row in rows:
+		chat_id_hash = row.get("chat_id_hash")
+		if not isinstance(chat_id_hash, str):
+			continue
+		grouped.setdefault(chat_id_hash, []).append(row)
+	return {
+		chat_id_hash: _theme_tree_from_theme_rows(rows)
+		for chat_id_hash, rows in grouped.items()
+	}
+
+
+def _theme_tree_from_theme_rows(
+	rows: Sequence[dict[str, Any]],
+	*,
+	preserve_assignment_order: bool = False,
+) -> tuple[ThemeChip, ...]:
+	grouped: dict[str, dict[str, Any]] = {}
+	for fallback_idx, row in enumerate(rows):
+		theme_key = row.get("theme_key")
+		if not isinstance(theme_key, str) or not theme_key:
+			continue
+		count_value = row.get("theme_count", row.get("count", 1))
+		count = max(0, int(count_value or 0))
+		if count == 0:
+			continue
+		confidence_value = row.get("avg_confidence")
+		if confidence_value is None:
+			confidence_value = row.get("confidence")
+		confidence = int(confidence_value or 0)
+		is_primary = bool(row.get("has_primary") or row.get("is_primary"))
+		order_idx = _int_or_none(row.get("theme_idx"))
+		if order_idx is None:
+			order_idx = fallback_idx
+
+		entry = grouped.setdefault(
+			theme_key,
+			{
+				"count": 0,
+				"confidence_total": 0,
+				"has_primary": False,
+				"order_idx": order_idx,
+				"subthemes": {},
+			},
+		)
+		entry["count"] += count
+		entry["confidence_total"] += confidence * count
+		entry["has_primary"] = bool(entry["has_primary"] or is_primary)
+		entry["order_idx"] = min(int(entry["order_idx"]), order_idx)
+
+		subtheme_key = row.get("subtheme_key")
+		if isinstance(subtheme_key, str) and subtheme_key:
+			subthemes = entry["subthemes"]
+			subtheme_entry = subthemes.setdefault(
+				subtheme_key,
+				{
+					"count": 0,
+					"confidence_total": 0,
+					"has_primary": False,
+					"order_idx": order_idx,
+				},
+			)
+			subtheme_entry["count"] += count
+			subtheme_entry["confidence_total"] += confidence * count
+			subtheme_entry["has_primary"] = bool(
+				subtheme_entry["has_primary"] or is_primary
+			)
+			subtheme_entry["order_idx"] = min(
+				int(subtheme_entry["order_idx"]),
+				order_idx,
+			)
+
+	def parent_sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, str]:
+		theme_key, entry = item
+		if preserve_assignment_order:
+			return (int(entry["order_idx"]), 0, theme_key)
+		return (int(not bool(entry["has_primary"])), -int(entry["count"]), theme_key)
+
+	def child_sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, str]:
+		subtheme_key, entry = item
+		if preserve_assignment_order:
+			return (int(entry["order_idx"]), 0, subtheme_key)
+		return (
+			int(not bool(entry["has_primary"])),
+			-int(entry["count"]),
+			subtheme_key,
+		)
+
+	chips: list[ThemeChip] = []
+	for theme_key, entry in sorted(grouped.items(), key=parent_sort_key):
+		count = int(entry["count"])
+		avg_confidence = round(float(entry["confidence_total"]) / count)
+		chips.append(
+			ThemeChip(
+				theme_key=theme_key,
+				theme_label=theme_label(theme_key),
+				subtheme_key=None,
+				subtheme_label=None,
+				confidence=avg_confidence,
+				is_primary=bool(entry["has_primary"]),
+				count=count,
+				indent_level=0,
+			)
+		)
+		for subtheme_key, subtheme_entry in sorted(
+			entry["subthemes"].items(),
+			key=child_sort_key,
+		):
+			subtheme_count = int(subtheme_entry["count"])
+			subtheme_confidence = round(
+				float(subtheme_entry["confidence_total"]) / subtheme_count
+			)
+			chips.append(
+				ThemeChip(
+					theme_key=theme_key,
+					theme_label=theme_label(theme_key),
+					subtheme_key=subtheme_key,
+					subtheme_label=subtheme_label(theme_key, subtheme_key),
+					confidence=subtheme_confidence,
+					is_primary=bool(subtheme_entry["has_primary"]),
+					count=subtheme_count,
+					indent_level=1,
+				)
+			)
+	return tuple(chips)
+
+
 def _load_top_documents(
 	conn,
 	tables: ObservabilityTableNames,
@@ -1497,6 +1716,42 @@ def _load_top_documents(
 			chunk_count=int(row[2]),
 			avg_score=_float_or_none(row[3]),
 			low_score_count=int(row[4]),
+		)
+		for row in rows
+	)
+
+
+def _load_top_themes(
+	conn,
+	tables: ObservabilityTableNames,
+	time_window: AdminTimeWindow,
+) -> tuple[TopThemeRow, ...]:
+	rows = conn.execute(
+		sql.SQL(
+			"""
+			SELECT
+				th.theme_key,
+				count(*) AS turn_count
+			FROM {} th
+			JOIN {} t ON t.turn_id = th.turn_id
+			WHERE {}
+				AND t.status = 'finished'
+				AND th.is_primary = true
+			GROUP BY th.theme_key
+			ORDER BY turn_count DESC, th.theme_key ASC
+			LIMIT 10
+			"""
+		).format(
+			sql.Identifier(tables.chat_turn_themes),
+			sql.Identifier(tables.chat_turn_observations),
+			_time_window_filter(time_window),
+		)
+	).fetchall()
+	return tuple(
+		TopThemeRow(
+			theme_key=row[0],
+			label=theme_label(row[0]),
+			turn_count=int(row[1]),
 		)
 		for row in rows
 	)
@@ -2246,44 +2501,56 @@ def _load_chat_history_rows(
 					t.response_logging_mode,
 					t.response_text,
 					t.response_hash,
-					coalesce(
-						jsonb_agg(
-							jsonb_build_object(
-								'escalation_id', es.escalation_id,
-								'escalation_type', es.escalation_type,
-								'priority', es.priority,
-								'reason_hash', es.reason_hash,
-								'reason_logging_mode', es.reason_logging_mode,
-								'reason_text', es.reason_text,
-								'review_status', es.review_status,
-								'created_at', es.created_at,
-								'created_at_label', to_char(es.created_at, 'YYYY-MM-DD HH24:MI'),
-								'turn_id', es.turn_id
-							)
-							ORDER BY es.priority DESC, es.created_at DESC,
-								es.escalation_type ASC
-						) FILTER (WHERE es.escalation_id IS NOT NULL),
-						'[]'::jsonb
-					) AS escalations
+					coalesce(es.escalations, '[]'::jsonb) AS escalations,
+					coalesce(th.themes, '[]'::jsonb) AS themes
 				FROM {} t
-				LEFT JOIN {} es ON es.turn_id = t.turn_id
+				LEFT JOIN LATERAL (
+					SELECT jsonb_agg(
+						jsonb_build_object(
+							'escalation_id', ordered.escalation_id,
+							'escalation_type', ordered.escalation_type,
+							'priority', ordered.priority,
+							'reason_hash', ordered.reason_hash,
+							'reason_logging_mode', ordered.reason_logging_mode,
+							'reason_text', ordered.reason_text,
+							'review_status', ordered.review_status,
+							'created_at', ordered.created_at,
+							'created_at_label', to_char(ordered.created_at, 'YYYY-MM-DD HH24:MI'),
+							'turn_id', ordered.turn_id
+						)
+					) AS escalations
+					FROM (
+						SELECT *
+						FROM {} es
+						WHERE es.turn_id = t.turn_id
+						ORDER BY es.priority DESC, es.created_at DESC,
+							es.escalation_type ASC
+					) ordered
+				) es ON true
+				LEFT JOIN LATERAL (
+					SELECT jsonb_agg(
+						jsonb_build_object(
+							'theme_idx', ordered.theme_idx,
+							'theme_key', ordered.theme_key,
+							'subtheme_key', ordered.subtheme_key,
+							'confidence', ordered.confidence,
+							'is_primary', ordered.is_primary
+						)
+					) AS themes
+					FROM (
+						SELECT *
+						FROM {} th
+						WHERE th.turn_id = t.turn_id
+						ORDER BY th.theme_idx ASC
+					) ordered
+				) th ON true
 				WHERE t.chat_id_hash = %s
-				GROUP BY
-					t.turn_id,
-					t.turn_idx,
-					t.started_at,
-					t.status,
-					t.user_message_logging_mode,
-					t.user_message_text,
-					t.user_message_hash,
-					t.response_logging_mode,
-					t.response_text,
-					t.response_hash
 				ORDER BY t.turn_idx ASC
 				"""
 			).format(
 				sql.Identifier(tables.chat_turn_observations),
 				sql.Identifier(tables.chat_turn_escalations),
+				sql.Identifier(tables.chat_turn_themes),
 			),
 			(chat_id_hash,),
 		)
@@ -2316,12 +2583,17 @@ def _strip_admin_response_markers(text: str) -> str:
 
 def _chat_history_row_with_escalation_summary(row: dict[str, Any]) -> dict[str, Any]:
 	escalations = _json_list(row.get("escalations"))
+	themes = _json_list(row.get("themes"))
 	priorities = [
 		priority
 		for escalation in escalations
 		if (priority := _int_or_none(escalation.get("priority"))) is not None
 	]
 	row["escalations"] = escalations
+	row["themes"] = _theme_tree_from_theme_rows(
+		themes,
+		preserve_assignment_order=True,
+	)
 	row["highest_priority"] = max(priorities) if priorities else None
 	row["has_new_escalation"] = any(
 		escalation.get("review_status") == "new" for escalation in escalations
@@ -2629,6 +2901,42 @@ def _load_turn_evaluation_row(
 	return rows[0] if rows else None
 
 
+def _load_turn_theme_rows(
+	conn,
+	tables: ObservabilityTableNames,
+	turn_id: str,
+) -> tuple[dict[str, Any], ...]:
+	rows = _fetch_dicts(
+		conn.execute(
+			sql.SQL(
+				"""
+				SELECT
+					theme_id,
+					turn_id,
+					theme_idx,
+					theme_key,
+					subtheme_key,
+					confidence,
+					is_primary,
+					created_at,
+					caris_version
+				FROM {}
+				WHERE turn_id = %s
+				ORDER BY theme_idx ASC
+				"""
+			).format(sql.Identifier(tables.chat_turn_themes)),
+			(turn_id,),
+		)
+	)
+	for row in rows:
+		theme_key = str(row.get("theme_key") or "")
+		subtheme_key = row.get("subtheme_key")
+		subtheme = subtheme_key if isinstance(subtheme_key, str) else None
+		row["theme_label"] = theme_label(theme_key)
+		row["subtheme_label"] = subtheme_label(theme_key, subtheme)
+	return rows
+
+
 def _load_turn_escalation_rows(
 	conn,
 	tables: ObservabilityTableNames,
@@ -2671,6 +2979,7 @@ def _build_charts(
 	activity_days: tuple[ActivityDayRow, ...],
 	tool_usage: tuple[ToolUsageRow, ...],
 	escalation_queue: EscalationQueue,
+	top_themes: tuple[TopThemeRow, ...],
 	confidence_buckets: tuple[ScoreBucketRow, ...],
 	source_agreement_buckets: tuple[ScoreBucketRow, ...],
 	retrieval_score_buckets: tuple[ScoreBucketRow, ...],
@@ -2765,6 +3074,10 @@ def _build_charts(
 			"status_counts": list(escalation_status_counts.values()),
 			"type_labels": list(escalation_type_counts),
 			"type_counts": list(escalation_type_counts.values()),
+		},
+		themes={
+			"labels": [row.label for row in top_themes],
+			"counts": [row.turn_count for row in top_themes],
 		},
 		retrieval_scores={
 			"labels": [row.bucket for row in retrieval_score_buckets],

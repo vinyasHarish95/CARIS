@@ -70,6 +70,7 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_response_claim_citations="test_onboarding_chat_response_claim_citations",
 	chat_turn_notes="test_onboarding_chat_turn_notes",
 	chat_turn_evaluations="test_onboarding_chat_turn_evaluations",
+	chat_turn_themes="test_onboarding_chat_turn_themes",
 	chat_turn_escalations="test_onboarding_chat_turn_escalations",
 	admin_dashboard_preferences="test_onboarding_admin_dashboard_preferences",
 )

@@ -33,7 +33,8 @@ manages the project environment from `pyproject.toml`.
 
 Never install, upgrade, or otherwise modify packages with `pip`. If a Python
 dependency needs to change, update the exact pinned versions in `pyproject.toml`
-as part of an explicitly approved dependency change.
+and the committed `uv.lock` as part of an explicitly approved dependency
+change.
 
 Do not install or upgrade the uv binary itself unless the user explicitly asks
 you to.

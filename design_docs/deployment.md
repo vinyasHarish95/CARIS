@@ -167,9 +167,11 @@ sudo -u postgres psql -d flaskdb -c "SELECT extname, extversion FROM pg_extensio
 
 ## App Runtime
 
-CARIS uses uv-native project dependency management. Dependencies are declared
-with exact pinned versions in `pyproject.toml`; `requirements.txt` is not used.
-`uv.lock` is intentionally ignored for simplicity since all deps are pinned.
+CARIS uses uv-native project dependency management. Direct dependencies are
+declared with exact pinned versions in `pyproject.toml`; `requirements.txt` is
+not used. The committed `uv.lock` records the resolved transitive dependency set
+for reproducible deployments, and should be updated together with
+`pyproject.toml` whenever dependencies change.
 
 Run the app from the deployed project directory as `flaskapp`:
 ```

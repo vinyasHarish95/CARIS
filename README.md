@@ -63,9 +63,9 @@ uv run python -m backend.entrypoint
 ```
 
 CARIS uses uv for Python dependency and environment management. Project
-dependencies live in `pyproject.toml`; CARIS pins exact package versions there
-instead of committing `uv.lock`. `uv run` creates/syncs `.venv` before running
-the command when needed.
+dependencies live in `pyproject.toml` with exact version pins, and the committed
+`uv.lock` records the resolved environment used for reproducible installs.
+`uv run` creates/syncs `.venv` before running the command when needed.
 
 ---
 

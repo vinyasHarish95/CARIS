@@ -147,13 +147,16 @@ Linking flow:
 5. CARIS stores the linked number for that account after the caller number and
    code match a pending verification.
 
-Phone numbers are low-entropy identifiers, so persistent lookup uses a
-server-secret keyed SHA3-256 digest rather than an unsalted plain hash. CARIS
-stores only the keyed digest, a masked display value such as `***-***-1234`,
-verification metadata, timestamps, and `caris_version`. The normalized plaintext
-phone number is kept only transiently inside the request/call flow.
+Persistent phone-number lookup uses a deterministic, unkeyed plain SHA3-256
+digest of the normalized E.164 phone number. The digest intentionally does not
+depend on `.secret_key` or any other deployment secret, so losing or rotating
+Flask session secrets cannot break caller lookup. CARIS stores only
+`sha3_256(<normalized_e164_phone_number>)`, a masked display value such as
+`***-***-1234`, verification metadata, timestamps, and `caris_version`. The
+normalized plaintext phone number is kept only transiently inside the
+request/call flow.
 
-Suggested tables:
+Phone-number tables:
 
 ```sql
 CREATE TABLE user_phone_numbers (
@@ -406,8 +409,8 @@ shows the full user-facing model is needed.
 
 Dynamic CARIS responses use OpenAI TTS, not ACS TextSource or Azure Speech.
 Static prompts may use the same OpenAI TTS path and can be pre-generated at
-startup only if an explicit cache/design exception is later approved; otherwise
-they are synthesized on demand like other voice output.
+startup only under an approved cache-policy exception; otherwise they are
+synthesized on demand like other voice output.
 
 For calls, CARIS requests OpenAI TTS as streaming PCM 24 kHz, 16-bit little-endian
 audio and sends the chunks to ACS over the bidirectional media WebSocket. PCM 24
@@ -419,16 +422,32 @@ Playback behavior:
 
 - CARIS sends a short "one moment" prompt if the chat turn may take noticeable
   time.
+- CARIS may play a quiet waiting sound while SimpleChat is working so the caller
+  is not left in silence. The source asset should be a short WAV file encoded as
+  PCM 24 kHz mono, 16-bit little-endian audio. The media gateway can read that
+  format directly and stream the raw PCM payload to ACS without lossy
+  transcoding. MP3 is acceptable only for static prompts played through ACS call
+  control, not for native media-gateway output.
 - If the caller starts speaking while CARIS is talking, the media gateway sends
   an ACS stop-audio message, cancels the current TTS stream, and returns to
   listening.
+- Interruptions preserve conversational context. The media gateway streams TTS
+  in sentence- or phrase-aligned chunks and tracks the highest character offset
+  that was sent to ACS. When the caller interrupts, CARIS records the full
+  intended spoken response, the delivered prefix, the approximate interruption
+  point, and an explicit marker such as `[interrupted by caller]` in the
+  phone-call replay context. The next SimpleChat turn sees that the caller
+  interrupted during the prior spoken response instead of assuming the whole
+  answer was heard or deleting the answer entirely. This delivered-prefix
+  tracking is approximate because ACS and the PSTN do not provide exact
+  human-heard audio acknowledgements.
 - TTS audio is transient. It is not persisted or cached server-side.
 
 ---
 
 # Data Model
 
-Suggested call-session table:
+Call-session table:
 
 ```sql
 CREATE TABLE voice_call_sessions (
@@ -460,7 +479,7 @@ CREATE TABLE voice_call_sessions (
 );
 ```
 
-Suggested per-turn voice metadata:
+Per-turn voice metadata:
 
 ```sql
 CREATE TABLE voice_call_turns (
@@ -474,12 +493,24 @@ CREATE TABLE voice_call_turns (
 	spoken_response_hash char(64),
 	spoken_response_logging_mode text CHECK (spoken_response_logging_mode IN ('sha3_256', 'plaintext')),
 	spoken_response_text text,
+	spoken_response_interrupted boolean NOT NULL DEFAULT false,
+	spoken_response_delivered_chars integer CHECK (
+		spoken_response_delivered_chars IS NULL OR spoken_response_delivered_chars >= 0
+	),
+	spoken_response_delivered_text text,
 	started_at timestamptz NOT NULL DEFAULT now(),
 	completed_at timestamptz,
 	details jsonb NOT NULL DEFAULT '{}'::jsonb,
 	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
 	CHECK (transcript_logging_mode = 'plaintext' OR transcript_text IS NULL),
-	CHECK (spoken_response_logging_mode = 'plaintext' OR spoken_response_text IS NULL),
+	CHECK (
+		spoken_response_text IS NULL
+		OR spoken_response_logging_mode IS NOT DISTINCT FROM 'plaintext'
+	),
+	CHECK (
+		spoken_response_delivered_text IS NULL
+		OR spoken_response_logging_mode IS NOT DISTINCT FROM 'plaintext'
+	),
 	UNIQUE (voice_call_id, turn_idx)
 );
 ```
@@ -495,7 +526,8 @@ and error codes. Every persistent voice record stores `caris_version`.
 
 Design decisions:
 
-- Phone numbers are stored only as keyed digests plus masked display strings.
+- Phone numbers are stored only as unkeyed deterministic digests plus masked
+  display strings.
 - Raw call audio is never persisted by CARIS.
 - Transient audio buffers are discarded after transcription or failure handling.
 - Call recording is disabled.
@@ -507,8 +539,12 @@ Design decisions:
   consent path.
 - ACS processes call media as the telephony carrier/cloud service. OpenAI
   processes audio and text for STT, LLM gating/adaptation, chat generation, and
-  TTS. The Privacy Policy must describe phone-call audio/transcript processing
-  before production rollout.
+  TTS.
+- Before phone calling is enabled outside internal development, the Terms of
+  Service, Privacy Policy, and user-facing consent text/version metadata must be
+  updated to describe phone-number linking, phone-call audio processing,
+  transcript storage, unlinked-caller behavior, and the additional ACS telephony
+  data flow.
 
 ---
 
@@ -554,8 +590,8 @@ Voice-call observability uses structured persistent events and turn details:
 
 User-specific transcript text is hashed with SHA3-256 by default and stored in
 plaintext only under the explicit plaintext logging toggle and applicable
-consent. Phone numbers are never logged in plaintext; logs use keyed digests and
-masked display strings.
+consent. Phone numbers are never logged in plaintext; logs use deterministic
+digests and masked display strings.
 
 Operational events should use `rag_logs` unless a normalized voice-call table is
 the better durable record. Every persistent log includes `caris_version`, with
@@ -589,7 +625,8 @@ The phone UX must fail plainly and briefly:
 
 Focused coverage should include:
 
-- phone-number normalization, masking, keyed digesting, and verification expiry;
+- phone-number normalization, masking, deterministic digesting, and verification
+  expiry;
 - Event Grid and ACS callback validation using captured sample payloads;
 - WebSocket media token validation and rejection paths;
 - ACS audio metadata/audio/DTMF message parsing;
@@ -598,7 +635,8 @@ Focused coverage should include:
 - final transcript selection and empty-transcript failure handling;
 - spoken-response adapter schema validation and safety-warning preservation;
 - TTS PCM chunk framing into ACS outbound audio messages;
-- barge-in stop-audio behavior;
+- barge-in stop-audio behavior, delivered-prefix tracking, and replay context
+  that includes an interruption marker;
 - persistence of `caris_version` and absence of raw-audio storage;
 - local tunnel configuration for HTTPS and WSS.
 

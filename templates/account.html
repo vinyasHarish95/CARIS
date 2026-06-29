@@ -39,6 +39,18 @@
 				<div class="detail-label">Email</div>
 				<div>{{ email if email else "Not set" }}</div>
 			</div>
+			{% if user and user.role == 'user' %}
+				<div class="detail-row">
+					<div class="detail-label">Phone</div>
+					<div>
+						{% if phone_numbers %}
+							{{ phone_numbers | map(attribute='phone_number_mask') | join(', ') }}
+						{% else %}
+							Not linked
+						{% endif %}
+					</div>
+				</div>
+			{% endif %}
 		</section>
 		{% if user %}
 			<section class="panel" aria-label="Email">
@@ -55,6 +67,35 @@
 				</form>
 			</section>
 			{% if user.role == 'user' %}
+			<section class="panel" aria-label="Phone calling">
+				<h2>Phone calling</h2>
+				<p>Link a Canadian phone number so CARIS can recognize calls from that number.</p>
+				{% if phone_numbers %}
+					<div class="account-phone-list">
+						{% for phone in phone_numbers %}
+							<form class="account-form account-phone-row" method="post" action="{{ url_for('account') }}">
+								<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+								<input type="hidden" name="action" value="phone_delete">
+								<input type="hidden" name="phone_id" value="{{ phone.phone_id }}">
+								<span>{{ phone.phone_number_mask }}</span>
+								<md-outlined-button type="submit">
+									<md-icon slot="icon">link_off</md-icon>
+									Remove
+								</md-outlined-button>
+							</form>
+						{% endfor %}
+					</div>
+				{% endif %}
+				<form class="account-form" method="post" action="{{ url_for('account') }}">
+					<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+					<input type="hidden" name="action" value="phone_link_start">
+					<md-outlined-text-field id="phone_number" name="phone_number" label="Canadian phone number" type="tel" autocomplete="tel" required></md-outlined-text-field>
+					<md-filled-button type="submit">
+						<md-icon slot="icon">phone</md-icon>
+						Link phone number
+					</md-filled-button>
+				</form>
+			</section>
 			<section class="panel" aria-label="Care details">
 				<h2>Your care details</h2>
 				<p>Tell CARIS about your surgery and home situation so it can tailor its support. You can submit updates anytime, or just mention changes in a chat.</p>

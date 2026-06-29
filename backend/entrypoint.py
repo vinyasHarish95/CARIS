@@ -72,6 +72,14 @@ from backend.onboarding import (
 	parse_onboarding_answers,
 	save_onboarding_answers,
 )
+from backend.phone_calls import (
+	PhoneCallService,
+	PhoneInputError,
+	delete_user_phone_number,
+	list_user_phone_numbers,
+	register_phone_call_routes,
+	start_phone_number_link,
+)
 from backend.simple_chat import (
 	PostgresSimpleChatStore,
 	SimpleChatService,
@@ -82,6 +90,7 @@ from backend.simple_chat import (
 from config import (
 	CONTACT_EMAIL,
 	CONTACT_EMAIL_TOKEN,
+	ACS_MEDIA_TOKEN_SECRET_ENV,
 	EMBEDDING_MODEL_SLUG,
 	FAST_TRACK_ENABLED_DEFAULT,
 	FAST_TRACK_ENABLED_ENV,
@@ -93,6 +102,8 @@ from config import (
 	SESSION_REFRESH_DAYS,
 	TERMS_DIR,
 	TERMS_OF_SERVICE_FILENAME,
+	VOICE_ENABLED_DEFAULT,
+	VOICE_ENABLED_ENV,
 	WAITRESS_THREADS_DEFAULT,
 	WAITRESS_THREADS_ENV,
 )
@@ -313,6 +324,10 @@ def create_app(
 		if fast_track_enabled is None
 		else fast_track_enabled
 	)
+	app.config["CARIS_VOICE_ENABLED"] = _read_bool_env(
+		VOICE_ENABLED_ENV,
+		VOICE_ENABLED_DEFAULT,
+	)
 	app.config["CARIS_OBSERVABILITY_TABLES"] = observability_tables
 	app.config["RAG_TABLES"] = rag_tables
 	app.config["SIMPLE_CHAT_SERVICE"] = simple_chat_service or SimpleChatService(
@@ -326,6 +341,13 @@ def create_app(
 		memory_store=PostgresGlobalMemoryStore(tables=observability_tables),
 		personal_memory_store=PostgresPersonalMemoryStore(tables=observability_tables),
 	)
+	app.config["PHONE_CALL_SERVICE"] = PhoneCallService(
+		tables=observability_tables,
+		simple_chat_service=app.config["SIMPLE_CHAT_SERVICE"],
+		voice_enabled=app.config["CARIS_VOICE_ENABLED"],
+		media_token_secret=os.environ.get(ACS_MEDIA_TOKEN_SECRET_ENV, "").strip()
+		or app.secret_key,
+	)
 
 	@app.context_processor
 	def inject_global_template_context():
@@ -333,6 +355,7 @@ def create_app(
 			"user": current_user(),
 			"auth_enabled": app.config["CARIS_AUTH_ENABLED"],
 			"fast_track_enabled": app.config["CARIS_FAST_TRACK_ENABLED"],
+			"voice_enabled": app.config["CARIS_VOICE_ENABLED"],
 			"contact_email": CONTACT_EMAIL,
 		}
 
@@ -522,6 +545,38 @@ def create_app(
 						success = "Email saved."
 					except AuthInputError as exc:
 						error = str(exc)
+				elif action == "phone_link_start" and user.role == "user":
+					phone_value = form_data.get("phone_number", "")
+					if not isinstance(phone_value, str):
+						phone_value = ""
+					try:
+						attempt = start_phone_number_link(
+							user.user_id,
+							phone_value,
+							observability_tables,
+						)
+						success = (
+							f"Verification code: {attempt.verification_code}. "
+							"Call the CARIS phone number from that phone and enter "
+							"this code when prompted."
+						)
+					except PhoneInputError as exc:
+						error = str(exc)
+				elif action == "phone_delete" and user.role == "user":
+					phone_id = form_data.get("phone_id", "")
+					if not isinstance(phone_id, str):
+						phone_id = ""
+					try:
+						if delete_user_phone_number(
+							user.user_id,
+							phone_id,
+							observability_tables,
+						):
+							success = "Phone number removed."
+						else:
+							error = "Phone number not found."
+					except PhoneInputError as exc:
+						error = str(exc)
 				else:
 					new_password = form_data.get("new_password", "")
 					confirm_password = form_data.get("confirm_password", "")
@@ -575,6 +630,21 @@ def create_app(
 							if user
 							else None
 						),
+						"phone_numbers": [
+							{
+								"phone_id": phone.phone_id,
+								"phone_number_mask": phone.phone_number_mask,
+								"verified_at": phone.verified_at.isoformat(),
+							}
+							for phone in (
+								list_user_phone_numbers(
+									user.user_id,
+									observability_tables,
+								)
+								if user and user.role == "user"
+								else ()
+							)
+						],
 					}
 				)
 
@@ -586,6 +656,11 @@ def create_app(
 			"account.html",
 			profile=profile,
 			email=email,
+			phone_numbers=(
+				list_user_phone_numbers(user.user_id, observability_tables)
+				if user and user.role == "user"
+				else ()
+			),
 			password_needs_set=password_needs_set,
 			can_delete_account=can_delete_account,
 			error=error,
@@ -697,6 +772,7 @@ def create_app(
 
 	register_auth_routes(app, observability_tables)
 	register_simple_chat_routes(app, app.config["SIMPLE_CHAT_SERVICE"])
+	register_phone_call_routes(app, app.config["PHONE_CALL_SERVICE"])
 
 	return app
 

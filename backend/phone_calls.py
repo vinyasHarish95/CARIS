@@ -1,0 +1,2003 @@
+"""ACS phone-call integration for CARIS.
+
+This module owns account phone-number linking, ACS call-control webhooks, and
+the reusable media-gateway helpers. ACS is transport/control only; OpenAI-backed
+CARIS STT, LLM gating/adaptation, SimpleChat, and TTS remain canonical.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections.abc import Callable, Iterable, Mapping
+import contextlib
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+import hashlib
+import hmac
+import io
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import threading
+import time
+from typing import Any, Literal
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+import wave
+
+import jwt
+from jwt import PyJWKClient
+import phonenumbers
+from phonenumbers import PhoneNumberFormat, NumberParseException
+from psycopg import Connection, sql
+from psycopg.types.json import Jsonb
+
+from backend.llm import (
+	LLMStructuredResponse,
+	VOICE_GATE_MAX_OUTPUT_TOKENS,
+	VOICE_RESPONSE_MAX_OUTPUT_TOKENS,
+	generate_structured_llm_response,
+	parse_strict_json_output,
+)
+from backend.rag import (
+	DEFAULT_OBSERVABILITY_TABLES,
+	ObservabilityTableNames,
+	new_rag_id,
+	run_rag_transaction,
+	try_write_rag_log,
+	user_input_log_details,
+)
+from backend.realtime_transcription import (
+	OpenAIRealtimeTranscriptionSession,
+	RealtimeTranscriptionError,
+)
+from backend.simple_chat import PostgresSimpleChatStore, SimpleChatService
+from backend.transcription import (
+	EmptyTranscriptError,
+	TranscriptionError,
+	transcribe_audio,
+)
+from backend.tts import stream_speech_pcm_chunks
+from config import (
+	ACS_CALLBACK_URL_ENV,
+	ACS_CONNECTION_STRING_ENV,
+	ACS_MEDIA_TOKEN_SECRET_ENV,
+	ACS_MEDIA_TOKEN_MAX_AGE_SECONDS,
+	ACS_MEDIA_WS_URL_ENV,
+	ACS_RESOURCE_ID_ENV,
+	REALTIME_TRANSCRIPTION_MODEL,
+	ACS_WEBHOOK_AUTH_REQUIRED_DEFAULT,
+	ACS_WEBHOOK_AUTH_REQUIRED_ENV,
+	ACS_WEBSOCKET_AUTH_REQUIRED_DEFAULT,
+	ACS_WEBSOCKET_AUTH_REQUIRED_ENV,
+	PHONE_LINK_VERIFICATION_MINUTES,
+	PUBLIC_BASE_URL_ENV,
+	TRANSCRIPTION_MODEL,
+	TTS_MODEL,
+	TTS_VOICE,
+	VOICE_CALL_TTS_AUDIO_FORMAT,
+	VOICE_CALL_TTS_CHANNELS,
+	VOICE_CALL_TTS_SAMPLE_RATE_HZ,
+	VOICE_CALL_TTS_SAMPLE_WIDTH_BYTES,
+	VOICE_CALL_WAITING_SOUND_RELATIVE_PATH,
+	VOICE_ENABLED_DEFAULT,
+	VOICE_ENABLED_ENV,
+)
+from version import CARIS_VERSION
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_PHONE_REGION = "CA"
+PHONE_CODE_DIGITS = 6
+ACS_OIDC_ISSUER = "https://acscallautomation.communication.azure.com"
+ACS_OIDC_JWKS_URL = "https://acscallautomation.communication.azure.com/calling/keys"
+ACS_INCOMING_CALL_EVENT_TYPE = "Microsoft.Communication.IncomingCall"
+EVENT_GRID_VALIDATION_EVENT_TYPE = "Microsoft.EventGrid.SubscriptionValidationEvent"
+CALL_AUDIO_FRAME_DURATION_MS = 20
+CALL_AUDIO_FRAME_BYTES = (
+	VOICE_CALL_TTS_SAMPLE_RATE_HZ
+	* VOICE_CALL_TTS_SAMPLE_WIDTH_BYTES
+	* VOICE_CALL_TTS_CHANNELS
+	* CALL_AUDIO_FRAME_DURATION_MS
+	// 1000
+)
+MIN_UTTERANCE_AUDIO_SECONDS = 0.35
+SEMANTIC_GATE_PAUSE_SECONDS = 5.0
+MAX_UTTERANCE_SECONDS = 90.0
+_DTMF_DIGITS = set("0123456789*#")
+_JWT_CLIENT_LOCK = threading.Lock()
+_JWT_CLIENT: PyJWKClient | None = None
+
+
+class PhoneCallError(Exception):
+	"""Base exception for phone-call integration failures."""
+
+
+class PhoneInputError(PhoneCallError):
+	"""Raised when a user-supplied phone input is invalid."""
+
+
+class PhoneConfigurationError(PhoneCallError):
+	"""Raised when phone-call runtime configuration is incomplete."""
+
+
+class PhoneSecurityError(PhoneCallError):
+	"""Raised when an ACS webhook or WebSocket security check fails."""
+
+
+@dataclass(frozen=True)
+class PhoneLinkAttempt:
+	attempt_id: str
+	phone_number_mask: str
+	verification_code: str
+	expires_at: datetime
+
+
+@dataclass(frozen=True)
+class LinkedPhoneNumber:
+	phone_id: str
+	user_id: str
+	phone_number_digest: str
+	phone_number_mask: str
+	verified_at: datetime
+	created_at: datetime
+	updated_at: datetime
+
+
+@dataclass(frozen=True)
+class VoiceCallSession:
+	voice_call_id: str
+	user_id: str | None
+	chat_id: str | None
+	phone_id: str | None
+	caller_phone_digest: str | None
+	caller_phone_mask: str | None
+	status: str
+	link_status: Literal["linked", "unlinked"]
+	consent_status: Literal["account", "spoken", "declined", "pending", "not_required"]
+	details: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class VoiceTurnCompletionDecision:
+	state: Literal["complete", "incomplete", "unclear"]
+	confidence: int
+	reason: str
+	clarifying_prompt: str
+	usage: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class SpokenResponseAdaptation:
+	spoken_text: str
+	preserved_safety_warning: bool
+	omitted_details: tuple[str, ...]
+	needs_followup_prompt: bool
+	usage: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class AcsMediaMessage:
+	kind: str
+	audio: bytes = b""
+	silent: bool = False
+	dtmf_tone: str | None = None
+	raw: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class PlaybackResult:
+	delivered_chars: int
+	interrupted: bool
+	delivered_text: str
+
+
+def normalize_phone_number(raw_phone_number: str, *, region: str = DEFAULT_PHONE_REGION) -> str:
+	"""Normalize a Canadian phone number to E.164."""
+	if not isinstance(raw_phone_number, str) or not raw_phone_number.strip():
+		raise PhoneInputError("Phone number is required.")
+	try:
+		parsed = phonenumbers.parse(raw_phone_number, region)
+	except NumberParseException as exc:
+		raise PhoneInputError("Enter a valid Canadian phone number.") from exc
+	if not phonenumbers.is_valid_number(parsed):
+		raise PhoneInputError("Enter a valid Canadian phone number.")
+	if phonenumbers.region_code_for_number(parsed) != DEFAULT_PHONE_REGION:
+		raise PhoneInputError("Enter a Canadian phone number.")
+	return phonenumbers.format_number(parsed, PhoneNumberFormat.E164)
+
+
+def phone_number_digest(normalized_e164_phone_number: str) -> str:
+	"""Deterministic unkeyed phone lookup digest.
+
+	The digest deliberately does not depend on Flask's secret key, so routine
+	session-key rotation cannot break phone-call personalization.
+	"""
+	if not isinstance(normalized_e164_phone_number, str) or not normalized_e164_phone_number:
+		raise PhoneInputError("Phone number is required.")
+	return hashlib.sha3_256(normalized_e164_phone_number.encode("utf-8")).hexdigest()
+
+
+def mask_phone_number(normalized_e164_phone_number: str) -> str:
+	digits = "".join(ch for ch in normalized_e164_phone_number if ch.isdigit())
+	if len(digits) >= 4:
+		return f"***-***-{digits[-4:]}"
+	return "***"
+
+
+def code_hash(verification_code: str) -> str:
+	clean_code = _clean_verification_code(verification_code)
+	return hashlib.sha3_256(clean_code.encode("utf-8")).hexdigest()
+
+
+def start_phone_number_link(
+	user_id: str,
+	raw_phone_number: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> PhoneLinkAttempt:
+	tables.validate()
+	normalized = normalize_phone_number(raw_phone_number)
+	digest = phone_number_digest(normalized)
+	mask = mask_phone_number(normalized)
+	code = "".join(secrets.choice("0123456789") for _ in range(PHONE_CODE_DIGITS))
+	expires_at = datetime.now(UTC) + timedelta(minutes=PHONE_LINK_VERIFICATION_MINUTES)
+	attempt_id = new_rag_id()
+
+	def _insert(conn: Connection) -> None:
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (
+					attempt_id,
+					user_id,
+					phone_number_digest,
+					phone_number_mask,
+					code_hash,
+					expires_at,
+					caris_version
+				)
+				VALUES (%s, %s, %s, %s, %s, %s, %s)
+				"""
+			).format(sql.Identifier(tables.phone_number_link_attempts)),
+			(attempt_id, user_id, digest, mask, code_hash(code), expires_at, CARIS_VERSION),
+		)
+
+	run_rag_transaction(_insert)
+	_log_phone_event(
+		"INFO",
+		"phone.link_attempt.started",
+		{"user_id": user_id, "phone_number_digest": digest, "phone_number_mask": mask},
+	)
+	return PhoneLinkAttempt(
+		attempt_id=attempt_id,
+		phone_number_mask=mask,
+		verification_code=code,
+		expires_at=expires_at,
+	)
+
+
+def list_user_phone_numbers(
+	user_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> tuple[LinkedPhoneNumber, ...]:
+	tables.validate()
+
+	def _load(conn: Connection) -> tuple[LinkedPhoneNumber, ...]:
+		rows = conn.execute(
+			sql.SQL(
+				"""
+				SELECT phone_id, user_id, phone_number_digest, phone_number_mask,
+					verified_at, created_at, updated_at
+				FROM {}
+				WHERE user_id = %s
+				ORDER BY verified_at DESC, created_at DESC
+				"""
+			).format(sql.Identifier(tables.user_phone_numbers)),
+			(user_id,),
+		).fetchall()
+		return tuple(_linked_phone_from_row(row) for row in rows)
+
+	return run_rag_transaction(_load)
+
+
+def delete_user_phone_number(
+	user_id: str,
+	phone_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> bool:
+	tables.validate()
+	if not _is_hex_id(phone_id):
+		raise PhoneInputError("Invalid phone record.")
+
+	def _delete(conn: Connection) -> bool:
+		row = conn.execute(
+			sql.SQL(
+				"""
+				DELETE FROM {}
+				WHERE user_id = %s
+				AND phone_id = %s
+				RETURNING phone_number_digest
+				"""
+			).format(sql.Identifier(tables.user_phone_numbers)),
+			(user_id, phone_id),
+		).fetchone()
+		return row is not None
+
+	deleted = run_rag_transaction(_delete)
+	if deleted:
+		_log_phone_event(
+			"INFO",
+			"phone.number.deleted",
+			{"user_id": user_id, "phone_id": phone_id},
+		)
+	return deleted
+
+
+def find_linked_phone_number(
+	normalized_e164_phone_number: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> LinkedPhoneNumber | None:
+	tables.validate()
+	digest = phone_number_digest(normalize_phone_number(normalized_e164_phone_number))
+
+	def _load(conn: Connection) -> LinkedPhoneNumber | None:
+		row = conn.execute(
+			sql.SQL(
+				"""
+				SELECT phone_id, user_id, phone_number_digest, phone_number_mask,
+					verified_at, created_at, updated_at
+				FROM {}
+				WHERE phone_number_digest = %s
+				"""
+			).format(sql.Identifier(tables.user_phone_numbers)),
+			(digest,),
+		).fetchone()
+		return _linked_phone_from_row(row) if row is not None else None
+
+	return run_rag_transaction(_load)
+
+
+def verify_phone_link_code(
+	normalized_e164_phone_number: str,
+	verification_code: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> LinkedPhoneNumber | None:
+	normalized = normalize_phone_number(normalized_e164_phone_number)
+	digest = phone_number_digest(normalized)
+	mask = mask_phone_number(normalized)
+	return verify_phone_link_code_by_digest(
+		digest,
+		verification_code,
+		phone_number_mask=mask,
+		tables=tables,
+	)
+
+
+def verify_phone_link_code_by_digest(
+	phone_digest: str,
+	verification_code: str,
+	*,
+	phone_number_mask: str | None = None,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> LinkedPhoneNumber | None:
+	tables.validate()
+	if not re.fullmatch(r"[0-9a-f]{64}", phone_digest):
+		raise PhoneInputError("Invalid phone number digest.")
+	mask = phone_number_mask or "***"
+	clean_code_hash = code_hash(verification_code)
+
+	def _verify(conn: Connection) -> LinkedPhoneNumber | None:
+		attempt = conn.execute(
+			sql.SQL(
+				"""
+				SELECT attempt_id, user_id
+				FROM {}
+				WHERE phone_number_digest = %s
+				AND code_hash = %s
+				AND verified_at IS NULL
+				AND expires_at > now()
+				ORDER BY created_at DESC
+				LIMIT 1
+				"""
+			).format(sql.Identifier(tables.phone_number_link_attempts)),
+			(phone_digest, clean_code_hash),
+		).fetchone()
+		if attempt is None:
+			return None
+		attempt_id, user_id = attempt
+		phone_id = new_rag_id()
+		row = conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (
+					phone_id,
+					user_id,
+					phone_number_digest,
+					phone_number_mask,
+					verified_at,
+					caris_version
+				)
+				VALUES (%s, %s, %s, %s, now(), %s)
+				ON CONFLICT (phone_number_digest)
+				DO UPDATE SET
+					user_id = excluded.user_id,
+					phone_number_mask = excluded.phone_number_mask,
+					verified_at = now(),
+					updated_at = now(),
+					caris_version = excluded.caris_version
+				RETURNING phone_id, user_id, phone_number_digest, phone_number_mask,
+					verified_at, created_at, updated_at
+				"""
+			).format(sql.Identifier(tables.user_phone_numbers)),
+			(phone_id, user_id, phone_digest, mask, CARIS_VERSION),
+		).fetchone()
+		conn.execute(
+			sql.SQL(
+				"""
+				UPDATE {}
+				SET verified_at = now()
+				WHERE attempt_id = %s
+				"""
+			).format(sql.Identifier(tables.phone_number_link_attempts)),
+			(attempt_id,),
+		)
+		return _linked_phone_from_row(row)
+
+	linked = run_rag_transaction(_verify)
+	if linked is not None:
+		_log_phone_event(
+			"INFO",
+			"phone.link_attempt.verified",
+			{
+				"user_id": linked.user_id,
+				"phone_id": linked.phone_id,
+				"phone_number_digest": phone_digest,
+				"phone_number_mask": mask,
+			},
+		)
+	return linked
+
+
+def has_pending_link_attempt(
+	normalized_e164_phone_number: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> bool:
+	tables.validate()
+	digest = phone_number_digest(normalize_phone_number(normalized_e164_phone_number))
+
+	def _exists(conn: Connection) -> bool:
+		row = conn.execute(
+			sql.SQL(
+				"""
+				SELECT 1
+				FROM {}
+				WHERE phone_number_digest = %s
+				AND verified_at IS NULL
+				AND expires_at > now()
+				LIMIT 1
+				"""
+			).format(sql.Identifier(tables.phone_number_link_attempts)),
+			(digest,),
+		).fetchone()
+		return row is not None
+
+	return run_rag_transaction(_exists)
+
+
+def judge_voice_turn_completion(
+	*,
+	partial_transcript: str,
+	pause_duration_seconds: float,
+	utterance_duration_seconds: float,
+	pressed_completion_key: bool,
+) -> VoiceTurnCompletionDecision:
+	response = generate_structured_llm_response(
+		tier="voice_control",
+		instructions=_VOICE_GATE_INSTRUCTIONS,
+		input=json.dumps(
+			{
+				"partial_transcript": partial_transcript,
+				"pause_duration_seconds": round(max(0.0, pause_duration_seconds), 2),
+				"utterance_duration_seconds": round(
+					max(0.0, utterance_duration_seconds),
+					2,
+				),
+				"pressed_completion_key": bool(pressed_completion_key),
+			},
+			ensure_ascii=False,
+		),
+		schema=_VOICE_GATE_SCHEMA,
+		schema_name="voice_turn_completion_gate",
+		max_output_tokens=VOICE_GATE_MAX_OUTPUT_TOKENS,
+	)
+	payload = parse_strict_json_output(response.output_text, context="voice gate")
+	state = payload.get("state")
+	if state not in {"complete", "incomplete", "unclear"}:
+		raise PhoneCallError("voice gate returned invalid state")
+	return VoiceTurnCompletionDecision(
+		state=state,
+		confidence=_bounded_int(payload.get("confidence"), default=0),
+		reason=str(payload.get("reason") or ""),
+		clarifying_prompt=str(payload.get("clarifying_prompt") or ""),
+		usage=_usage_details(response),
+	)
+
+
+def adapt_spoken_response(
+	*,
+	canonical_response: str,
+	final_user_transcript: str,
+	escalation_count: int = 0,
+	citation_count: int = 0,
+) -> SpokenResponseAdaptation:
+	response = generate_structured_llm_response(
+		tier="voice_response",
+		instructions=_VOICE_RESPONSE_INSTRUCTIONS,
+		input=json.dumps(
+			{
+				"canonical_response": canonical_response,
+				"final_user_transcript": final_user_transcript,
+				"escalation_count": escalation_count,
+				"citation_count": citation_count,
+			},
+			ensure_ascii=False,
+		),
+		schema=_VOICE_RESPONSE_SCHEMA,
+		schema_name="voice_spoken_response_adapter",
+		max_output_tokens=VOICE_RESPONSE_MAX_OUTPUT_TOKENS,
+	)
+	payload = parse_strict_json_output(response.output_text, context="voice response")
+	spoken_text = str(payload.get("spoken_text") or "").strip()
+	if not spoken_text:
+		raise PhoneCallError("spoken response adapter returned empty text")
+	omitted = payload.get("omitted_details")
+	if not isinstance(omitted, list):
+		omitted = []
+	return SpokenResponseAdaptation(
+		spoken_text=spoken_text,
+		preserved_safety_warning=bool(payload.get("preserved_safety_warning")),
+		omitted_details=tuple(str(item) for item in omitted if isinstance(item, str)),
+		needs_followup_prompt=bool(payload.get("needs_followup_prompt")),
+		usage=_usage_details(response),
+	)
+
+
+class PhoneCallService:
+	def __init__(
+		self,
+		*,
+		tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+		simple_chat_service: SimpleChatService | None = None,
+		voice_enabled: bool | None = None,
+		media_token_secret: str | None = None,
+		call_automation_client_factory: Callable[[], Any] | None = None,
+	) -> None:
+		self.tables = tables
+		self.tables.validate()
+		self.simple_chat_service = simple_chat_service
+		self.voice_enabled = (
+			_read_bool_env(VOICE_ENABLED_ENV, VOICE_ENABLED_DEFAULT)
+			if voice_enabled is None
+			else voice_enabled
+		)
+		self.media_token_secret = media_token_secret or os.environ.get(
+			ACS_MEDIA_TOKEN_SECRET_ENV,
+			"",
+		)
+		self.call_automation_client_factory = (
+			call_automation_client_factory or self._default_call_automation_client
+		)
+
+	def handle_event_grid_request(self, payload: Any) -> tuple[dict[str, Any], int]:
+		events = _coerce_event_list(payload)
+		for event in events:
+			event_type = _event_type(event)
+			if event_type == EVENT_GRID_VALIDATION_EVENT_TYPE:
+				code = _event_data(event).get("validationCode")
+				return {"validationResponse": code}, 200
+		results: list[dict[str, Any]] = []
+		for event in events:
+			if _event_type(event) != ACS_INCOMING_CALL_EVENT_TYPE:
+				results.append({"status": "ignored", "event_type": _event_type(event)})
+				continue
+			results.append(self.answer_incoming_call(event))
+		return {"status": "ok", "events": results}, 200
+
+	def handle_acs_callback_request(
+		self,
+		payload: Any,
+		*,
+		headers: Mapping[str, str] | None = None,
+	) -> tuple[dict[str, Any], int]:
+		if _read_bool_env(
+			ACS_WEBHOOK_AUTH_REQUIRED_ENV,
+			ACS_WEBHOOK_AUTH_REQUIRED_DEFAULT,
+		):
+			validate_acs_jwt_headers(headers or {})
+		events = _coerce_event_list(payload)
+		for event in events:
+			self._handle_acs_callback_event(event)
+		return {"status": "ok"}, 200
+
+	def answer_incoming_call(self, event: Mapping[str, Any]) -> dict[str, Any]:
+		if not self.voice_enabled:
+			return {"status": "voice_disabled"}
+		data = _event_data(event)
+		incoming_call_context = data.get("incomingCallContext")
+		if not isinstance(incoming_call_context, str) or not incoming_call_context:
+			raise PhoneCallError("IncomingCall event is missing incomingCallContext")
+		caller_e164 = _extract_phone_number(data.get("from") or data.get("caller"))
+		caller_digest = phone_number_digest(caller_e164) if caller_e164 else None
+		caller_mask = mask_phone_number(caller_e164) if caller_e164 else None
+		linked = find_linked_phone_number(caller_e164, self.tables) if caller_e164 else None
+		chat_id = new_rag_id()
+		voice_call_id = new_rag_id()
+		self._ensure_voice_chat(chat_id, user_id=linked.user_id if linked else None)
+		session = self._create_voice_call_session(
+			voice_call_id=voice_call_id,
+			chat_id=chat_id,
+			linked=linked,
+			caller_digest=caller_digest,
+			caller_mask=caller_mask,
+			event=event,
+		)
+		callback_url = _acs_callback_url()
+		media_url = self._media_transport_url(voice_call_id)
+		client = self.call_automation_client_factory()
+		media_options = _build_media_streaming_options(media_url)
+		try:
+			result = client.answer_call(
+				incoming_call_context,
+				callback_url,
+				operation_context=voice_call_id,
+				media_streaming=media_options,
+			)
+		except Exception as exc:
+			self.update_voice_call_session(
+				voice_call_id,
+				status="failed",
+				ended=True,
+				details={
+					"acs_answer_failed": True,
+					"acs_answer_error_type": type(exc).__name__,
+				},
+			)
+			_log_phone_event(
+				"ERROR",
+				"voice_call.answer_failed",
+				{
+					"voice_call_id": voice_call_id,
+					"chat_id": chat_id,
+					"error_type": type(exc).__name__,
+				},
+			)
+			raise
+		acs_ids = _call_connection_ids(result)
+		self.update_voice_call_session(
+			voice_call_id,
+			status="answered",
+			answered=True,
+			acs_server_call_id=acs_ids.get("server_call_id") or data.get("serverCallId"),
+			acs_call_connection_id=acs_ids.get("call_connection_id")
+			or data.get("callConnectionId"),
+			acs_correlation_id=data.get("correlationId") or _event_subject(event),
+			details={
+				"callback_url": callback_url,
+				"media_url_configured": bool(media_url),
+				"acs_answer_result": acs_ids,
+			},
+		)
+		_log_phone_event(
+			"INFO",
+			"voice_call.answered",
+			{
+				"voice_call_id": voice_call_id,
+				"chat_id": chat_id,
+				"link_status": session.link_status,
+				"caller_phone_digest": caller_digest,
+				"caller_phone_mask": caller_mask,
+			},
+		)
+		return {"status": "answered", "voice_call_id": voice_call_id, "chat_id": chat_id}
+
+	def _ensure_voice_chat(self, chat_id: str, *, user_id: str | None) -> None:
+		if self.simple_chat_service is not None:
+			self.simple_chat_service.get_or_create_chat(chat_id, user_id=user_id)
+			return
+		PostgresSimpleChatStore(self.tables).get_or_create(chat_id, user_id=user_id)
+
+	async def handle_media_websocket(
+		self,
+		websocket: Any,
+		*,
+		path: str = "",
+		headers: Mapping[str, str] | None = None,
+	) -> None:
+		if _read_bool_env(
+			ACS_WEBSOCKET_AUTH_REQUIRED_ENV,
+			ACS_WEBSOCKET_AUTH_REQUIRED_DEFAULT,
+		):
+			validate_acs_jwt_headers(headers or {})
+		voice_call_id = validate_media_token_from_path(
+			path,
+			secret=self._require_media_token_secret(),
+		)
+		if self.simple_chat_service is None:
+			raise PhoneConfigurationError("Phone media gateway requires SimpleChatService")
+		session = self.load_voice_call_session(voice_call_id)
+		if session is None:
+			raise PhoneCallError("Unknown voice call session.")
+		media_session = VoiceMediaSession(self, websocket, session)
+		await media_session.run()
+
+	def load_voice_call_session(self, voice_call_id: str) -> VoiceCallSession | None:
+		def _load(conn: Connection) -> VoiceCallSession | None:
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT voice_call_id, user_id, chat_id, phone_id,
+						caller_phone_digest, caller_phone_mask, status, link_status,
+						consent_status, details
+					FROM {}
+					WHERE voice_call_id = %s
+					"""
+				).format(sql.Identifier(self.tables.voice_call_sessions)),
+				(voice_call_id,),
+			).fetchone()
+			return _voice_session_from_row(row) if row is not None else None
+
+		return run_rag_transaction(_load)
+
+	def update_voice_call_session(
+		self,
+		voice_call_id: str,
+		*,
+		status: str | None = None,
+		user_id: str | None = None,
+		phone_id: str | None = None,
+		link_status: str | None = None,
+		consent_status: str | None = None,
+		answered: bool = False,
+		ended: bool = False,
+		acs_server_call_id: str | None = None,
+		acs_call_connection_id: str | None = None,
+		acs_correlation_id: str | None = None,
+		details: Mapping[str, Any] | None = None,
+	) -> None:
+		def _update(conn: Connection) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {}
+					SET status = COALESCE(%s, status),
+						user_id = COALESCE(%s, user_id),
+						phone_id = COALESCE(%s, phone_id),
+						link_status = COALESCE(%s, link_status),
+						consent_status = COALESCE(%s, consent_status),
+						answered_at = CASE WHEN %s THEN COALESCE(answered_at, now()) ELSE answered_at END,
+						ended_at = CASE WHEN %s THEN COALESCE(ended_at, now()) ELSE ended_at END,
+						acs_server_call_id = COALESCE(%s, acs_server_call_id),
+						acs_call_connection_id = COALESCE(%s, acs_call_connection_id),
+						acs_correlation_id = COALESCE(%s, acs_correlation_id),
+						details = details || %s::jsonb,
+						caris_version = %s
+					WHERE voice_call_id = %s
+					"""
+				).format(sql.Identifier(self.tables.voice_call_sessions)),
+				(
+					status,
+					user_id,
+					phone_id,
+					link_status,
+					consent_status,
+					answered,
+					ended,
+					acs_server_call_id,
+					acs_call_connection_id,
+					acs_correlation_id,
+					Jsonb(dict(details or {})),
+					CARIS_VERSION,
+					voice_call_id,
+				),
+			)
+
+		run_rag_transaction(_update)
+
+	def insert_voice_call_turn(
+		self,
+		*,
+		voice_call_id: str,
+		turn_id: str | None,
+		turn_idx: int,
+		transcript: str,
+		spoken_response: str | None,
+		playback: PlaybackResult | None,
+		details: Mapping[str, Any] | None = None,
+	) -> str:
+		voice_turn_id = new_rag_id()
+		transcript_details = user_input_log_details(transcript)
+		spoken_details = user_input_log_details(spoken_response or "")
+		should_store_spoken = spoken_details.get("mode") == "plaintext"
+		delivered_text = playback.delivered_text if playback is not None else None
+		def _insert(conn: Connection) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						voice_turn_id,
+						voice_call_id,
+						turn_id,
+						turn_idx,
+						transcript_hash,
+						transcript_logging_mode,
+						transcript_text,
+						spoken_response_hash,
+						spoken_response_logging_mode,
+						spoken_response_text,
+						spoken_response_interrupted,
+						spoken_response_delivered_chars,
+						spoken_response_delivered_text,
+						completed_at,
+						details,
+						caris_version
+					)
+					VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+						now(), %s, %s)
+					"""
+				).format(sql.Identifier(self.tables.voice_call_turns)),
+				(
+					voice_turn_id,
+					voice_call_id,
+					turn_id,
+					turn_idx,
+					transcript_details["sha3_256"],
+					transcript_details["mode"],
+					transcript_details.get("text"),
+					spoken_details["sha3_256"] if spoken_response else None,
+					spoken_details["mode"] if spoken_response else None,
+					spoken_response if should_store_spoken else None,
+					bool(playback.interrupted) if playback is not None else False,
+					playback.delivered_chars if playback is not None else None,
+					delivered_text if should_store_spoken else None,
+					Jsonb(dict(details or {})),
+					CARIS_VERSION,
+				),
+			)
+
+		run_rag_transaction(_insert)
+		return voice_turn_id
+
+	def _create_voice_call_session(
+		self,
+		*,
+		voice_call_id: str,
+		chat_id: str,
+		linked: LinkedPhoneNumber | None,
+		caller_digest: str | None,
+		caller_mask: str | None,
+		event: Mapping[str, Any],
+	) -> VoiceCallSession:
+		user_id = linked.user_id if linked is not None else None
+		phone_id = linked.phone_id if linked is not None else None
+		link_status = "linked" if linked is not None else "unlinked"
+		consent_status = "account" if linked is not None else "pending"
+		details = {
+			"event_id": _event_id(event),
+			"event_type": _event_type(event),
+			"subject": _event_subject(event),
+		}
+		def _insert(conn: Connection) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						voice_call_id,
+						user_id,
+						chat_id,
+						phone_id,
+						caller_phone_digest,
+						caller_phone_mask,
+						status,
+						link_status,
+						consent_status,
+						details,
+						caris_version
+					)
+					VALUES (%s, %s, %s, %s, %s, %s, 'incoming', %s, %s, %s, %s)
+					"""
+				).format(sql.Identifier(self.tables.voice_call_sessions)),
+				(
+					voice_call_id,
+					user_id,
+					chat_id,
+					phone_id,
+					caller_digest,
+					caller_mask,
+					link_status,
+					consent_status,
+					Jsonb(details),
+					CARIS_VERSION,
+				),
+			)
+
+		run_rag_transaction(_insert)
+		return VoiceCallSession(
+			voice_call_id=voice_call_id,
+			user_id=user_id,
+			chat_id=chat_id,
+			phone_id=phone_id,
+			caller_phone_digest=caller_digest,
+			caller_phone_mask=caller_mask,
+			status="incoming",
+			link_status=link_status,
+			consent_status=consent_status,
+			details=details,
+		)
+
+	def _handle_acs_callback_event(self, event: Mapping[str, Any]) -> None:
+		data = _event_data(event)
+		call_connection_id = data.get("callConnectionId")
+		server_call_id = data.get("serverCallId")
+		correlation_id = data.get("correlationId")
+		event_type = _event_type(event)
+		status = _status_for_acs_callback_event(event_type)
+		if status is None:
+			return
+
+		def _update(conn: Connection) -> None:
+			conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {}
+					SET status = %s,
+						ended_at = CASE WHEN %s THEN COALESCE(ended_at, now()) ELSE ended_at END,
+						details = details || %s::jsonb,
+						caris_version = %s
+					WHERE (%s IS NOT NULL AND acs_call_connection_id = %s)
+					OR (%s IS NOT NULL AND acs_server_call_id = %s)
+					OR (%s IS NOT NULL AND acs_correlation_id = %s)
+					"""
+				).format(sql.Identifier(self.tables.voice_call_sessions)),
+				(
+					status,
+					status == "ended",
+					Jsonb({"last_callback_event_type": event_type, "last_callback_data": data}),
+					CARIS_VERSION,
+					call_connection_id,
+					call_connection_id,
+					server_call_id,
+					server_call_id,
+					correlation_id,
+					correlation_id,
+				),
+			)
+
+		run_rag_transaction(_update)
+
+	def _media_transport_url(self, voice_call_id: str) -> str:
+		media_url = os.environ.get(ACS_MEDIA_WS_URL_ENV, "").strip()
+		if not media_url:
+			raise PhoneConfigurationError(f"{ACS_MEDIA_WS_URL_ENV} is required.")
+		token = sign_media_token(
+			voice_call_id,
+			secret=self._require_media_token_secret(),
+		)
+		return _url_with_query(media_url, {"voice_call_id": voice_call_id, "token": token})
+
+	def _require_media_token_secret(self) -> str:
+		if not self.media_token_secret:
+			raise PhoneConfigurationError(f"{ACS_MEDIA_TOKEN_SECRET_ENV} is required.")
+		return self.media_token_secret
+
+	def _default_call_automation_client(self) -> Any:
+		connection_string = os.environ.get(ACS_CONNECTION_STRING_ENV, "").strip()
+		if not connection_string:
+			raise PhoneConfigurationError("CARIS_ACS_CONNECTION_STRING is required.")
+		from azure.communication.callautomation import CallAutomationClient
+
+		return CallAutomationClient.from_connection_string(connection_string)
+
+
+class VoiceMediaSession:
+	def __init__(
+		self,
+		service: PhoneCallService,
+		websocket: Any,
+		session: VoiceCallSession,
+	) -> None:
+		self.service = service
+		self.websocket = websocket
+		self.session = session
+		self.utterance_audio = bytearray()
+		self.utterance_started_at: float | None = None
+		self.latest_transcript = ""
+		self.turn_idx = 0
+		self.speaking = False
+		self.interrupt_requested = asyncio.Event()
+		self.websocket_send_lock = asyncio.Lock()
+		self.dtmf_digits = ""
+		self.last_interruption_context: str | None = None
+		self.realtime_transcription: OpenAIRealtimeTranscriptionSession | None = None
+		self.realtime_uncommitted_audio_bytes = 0
+
+	async def run(self) -> None:
+		self.service.update_voice_call_session(
+			self.session.voice_call_id,
+			status="media_connected",
+		)
+		message_queue: asyncio.Queue[AcsMediaMessage | None] = asyncio.Queue(
+			maxsize=512
+		)
+		receiver_task = asyncio.create_task(
+			self._receive_media_messages(message_queue)
+		)
+		try:
+			await self._speak(self._initial_greeting())
+			async with contextlib.AsyncExitStack() as stack:
+				try:
+					self.realtime_transcription = await stack.enter_async_context(
+						OpenAIRealtimeTranscriptionSession()
+					)
+				except RealtimeTranscriptionError as exc:
+					self.realtime_transcription = None
+					_log_phone_event(
+						"WARNING",
+						"voice_call.realtime_transcription.unavailable",
+						{
+							"voice_call_id": self.session.voice_call_id,
+							"error_type": type(exc).__name__,
+						},
+					)
+				while True:
+					message = await message_queue.get()
+					if message is None:
+						break
+					await self._handle_media_message(message)
+		finally:
+			receiver_task.cancel()
+			with contextlib.suppress(asyncio.CancelledError):
+				await receiver_task
+			self.service.update_voice_call_session(
+				self.session.voice_call_id,
+				status="ended",
+				ended=True,
+			)
+
+	async def _receive_media_messages(
+		self,
+		message_queue: asyncio.Queue[AcsMediaMessage | None],
+	) -> None:
+		try:
+			async for raw_message in self.websocket:
+				message = parse_acs_media_message(raw_message)
+				await self._maybe_interrupt_playback(message)
+				await message_queue.put(message)
+		finally:
+			_put_queue_sentinel(message_queue)
+
+	async def _handle_media_message(self, message: AcsMediaMessage) -> None:
+		if message.dtmf_tone:
+			await self._handle_dtmf(message.dtmf_tone)
+			return
+		if message.audio:
+			await self._maybe_interrupt_playback(message)
+			self._append_audio(message.audio)
+			await self._feed_realtime_transcription(message.audio)
+		if message.silent:
+			await self._maybe_finalize_utterance(pressed_completion_key=False)
+
+	async def _maybe_interrupt_playback(self, message: AcsMediaMessage) -> None:
+		if (
+			message.audio
+			and self.speaking
+			and not self.interrupt_requested.is_set()
+			and _pcm_energy(message.audio) > 0.012
+		):
+			self.interrupt_requested.set()
+			await self._send_stop_audio()
+
+	async def _handle_dtmf(self, tone: str) -> None:
+		if tone not in _DTMF_DIGITS:
+			return
+		if tone == "#":
+			if (
+				self.session.link_status == "unlinked"
+				and self.session.consent_status == "pending"
+				and self.dtmf_digits == "1"
+			):
+				self.dtmf_digits = ""
+				await self._grant_unlinked_consent({"consent_input": "dtmf_1"})
+				return
+			if self.dtmf_digits and self.session.link_status == "unlinked":
+				await self._try_verify_pending_link(self.dtmf_digits)
+				self.dtmf_digits = ""
+				return
+			await self._maybe_finalize_utterance(pressed_completion_key=True)
+			return
+		self.dtmf_digits += tone
+
+	async def _try_verify_pending_link(self, code: str) -> None:
+		if not self.session.caller_phone_digest:
+			await self._speak("I could not read your caller number, so I cannot link this call.")
+			return
+		linked = await asyncio.to_thread(
+			verify_phone_link_code_by_digest,
+			self.session.caller_phone_digest,
+			code,
+			phone_number_mask=self.session.caller_phone_mask,
+			tables=self.service.tables,
+		)
+		if linked is None:
+			await self._speak("That verification code did not match or has expired.")
+			return
+		self.session = VoiceCallSession(
+			voice_call_id=self.session.voice_call_id,
+			user_id=linked.user_id,
+			chat_id=self.session.chat_id,
+			phone_id=linked.phone_id,
+			caller_phone_digest=self.session.caller_phone_digest,
+			caller_phone_mask=self.session.caller_phone_mask,
+			status=self.session.status,
+			link_status="linked",
+			consent_status="account",
+			details=self.session.details,
+		)
+		self.service.update_voice_call_session(
+			self.session.voice_call_id,
+			user_id=linked.user_id,
+			phone_id=linked.phone_id,
+			link_status="linked",
+			consent_status="account",
+			details={"phone_link_verified_during_call": True},
+		)
+		await self._speak("Your phone number is now linked. This call can use your CARIS account.")
+
+	def _append_audio(self, audio: bytes) -> None:
+		if not self.utterance_audio:
+			self.utterance_started_at = time.monotonic()
+		self.utterance_audio.extend(audio)
+
+	async def _feed_realtime_transcription(self, audio: bytes) -> None:
+		if self.realtime_transcription is None:
+			return
+		try:
+			await self.realtime_transcription.send_audio(audio)
+			self.realtime_uncommitted_audio_bytes += len(audio)
+			await self._drain_realtime_transcription(timeout=0.001)
+		except Exception as exc:
+			self.realtime_transcription = None
+			self.realtime_uncommitted_audio_bytes = 0
+			_log_phone_event(
+				"WARNING",
+				"voice_call.realtime_transcription.failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+				},
+			)
+
+	async def _commit_realtime_transcription(self) -> None:
+		if (
+			self.realtime_transcription is None
+			or self.realtime_uncommitted_audio_bytes <= 0
+		):
+			return
+		try:
+			await self.realtime_transcription.commit_audio()
+			self.realtime_uncommitted_audio_bytes = 0
+			await self._drain_realtime_transcription(timeout=0.4)
+		except Exception as exc:
+			self.realtime_transcription = None
+			self.realtime_uncommitted_audio_bytes = 0
+			_log_phone_event(
+				"WARNING",
+				"voice_call.realtime_transcription.commit_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+				},
+			)
+
+	async def _drain_realtime_transcription(self, *, timeout: float) -> None:
+		if self.realtime_transcription is None:
+			return
+		while True:
+			try:
+				delta = await asyncio.wait_for(
+					self.realtime_transcription.receive_delta(),
+					timeout=timeout,
+				)
+			except TimeoutError:
+				break
+			if delta is None:
+				continue
+			self.latest_transcript = _merge_partial_transcript(
+				self.latest_transcript,
+				delta.text,
+			)
+
+	async def _maybe_finalize_utterance(self, *, pressed_completion_key: bool) -> None:
+		if not self.utterance_audio:
+			return
+		duration = _pcm_duration_seconds(bytes(self.utterance_audio))
+		if duration < MIN_UTTERANCE_AUDIO_SECONDS:
+			return
+		utterance_elapsed = (
+			time.monotonic() - self.utterance_started_at
+			if self.utterance_started_at is not None
+			else duration
+		)
+		if not pressed_completion_key and utterance_elapsed < SEMANTIC_GATE_PAUSE_SECONDS:
+			return
+		if not pressed_completion_key:
+			await self._commit_realtime_transcription()
+		transcript_for_gate = self.latest_transcript.strip()
+		fallback_final_transcript: str | None = None
+		if not transcript_for_gate:
+			fallback_final_transcript = await asyncio.to_thread(
+				_transcribe_phone_pcm,
+				bytes(self.utterance_audio),
+			)
+			transcript_for_gate = fallback_final_transcript
+		if not pressed_completion_key and utterance_elapsed < MAX_UTTERANCE_SECONDS:
+			decision = await asyncio.to_thread(
+				judge_voice_turn_completion,
+				partial_transcript=transcript_for_gate,
+				pause_duration_seconds=SEMANTIC_GATE_PAUSE_SECONDS,
+				utterance_duration_seconds=utterance_elapsed,
+				pressed_completion_key=False,
+			)
+			if decision.state != "complete":
+				prompt = decision.clarifying_prompt.strip() or (
+					"Take your time. You can keep speaking, or press pound when you are done."
+				)
+				await self._speak(prompt)
+				return
+		transcript = (
+			fallback_final_transcript
+			if fallback_final_transcript is not None
+			else await asyncio.to_thread(_transcribe_phone_pcm, bytes(self.utterance_audio))
+		)
+		await self._handle_final_transcript(transcript)
+
+	async def _handle_final_transcript(self, transcript: str) -> None:
+		clean_transcript = transcript.strip()
+		self.utterance_audio.clear()
+		self.utterance_started_at = None
+		self.latest_transcript = ""
+		if not clean_transcript:
+			await self._speak("I did not catch that. Please say it again, or press pound when you are done.")
+			return
+		if (
+			self.session.link_status == "unlinked"
+			and self.session.consent_status == "pending"
+		):
+			await self._handle_unlinked_consent_response(clean_transcript)
+			return
+		if self.session.consent_status == "declined":
+			await self._speak(
+				"This call is not set up to continue. You can link your phone number "
+				"from your CARIS account settings and call again."
+			)
+			return
+		if self.service.simple_chat_service is None or self.session.chat_id is None:
+			await self._speak("I'm sorry, the phone chat is not available right now.")
+			return
+		waiting_task = asyncio.create_task(self._play_waiting_sound())
+		try:
+			result = await asyncio.to_thread(
+				self.service.simple_chat_service.handle_user_message,
+				self.session.chat_id,
+				clean_transcript,
+				user_id=self.session.user_id,
+				via_stt=True,
+				model_context_prefix=self._interruption_context_prefix(),
+			)
+		finally:
+			waiting_task.cancel()
+			with contextlib.suppress(asyncio.CancelledError):
+				await waiting_task
+		adapted = await asyncio.to_thread(
+			adapt_spoken_response,
+			canonical_response=result.response,
+			final_user_transcript=clean_transcript,
+		)
+		playback = await self._speak(adapted.spoken_text)
+		if playback.interrupted:
+			self.last_interruption_context = (
+				"[Phone-call context: CARIS' previous spoken response was interrupted "
+				f"by the caller after approximately this delivered prefix: "
+				f"{playback.delivered_text!r}. Do not assume the caller heard the "
+				"undelivered remainder.]"
+			)
+		self.service.insert_voice_call_turn(
+			voice_call_id=self.session.voice_call_id,
+			turn_id=result.turn_id,
+			turn_idx=self.turn_idx,
+			transcript=clean_transcript,
+			spoken_response=adapted.spoken_text,
+			playback=playback,
+			details={
+				"canonical_response_chars": len(result.response),
+				"tool_iterations": result.tool_iterations,
+				"spoken_adapter_usage": adapted.usage,
+				"realtime_transcription_model": REALTIME_TRANSCRIPTION_MODEL,
+				"transcription_model": TRANSCRIPTION_MODEL,
+				"tts_model": TTS_MODEL,
+				"tts_voice": TTS_VOICE,
+				"tts_format": VOICE_CALL_TTS_AUDIO_FORMAT,
+			},
+		)
+		self.turn_idx += 1
+
+	async def _speak(self, text: str) -> PlaybackResult:
+		self.speaking = True
+		self.interrupt_requested.clear()
+		delivered_chars = 0
+		try:
+			for phrase, phrase_end in _iter_spoken_phrases(text):
+				if self.interrupt_requested.is_set():
+					break
+				async for chunk in _iter_tts_pcm_chunks(phrase):
+					if self.interrupt_requested.is_set():
+						break
+					await self._send_websocket_message(build_acs_audio_message(chunk))
+					await asyncio.sleep(_pcm_duration_seconds(chunk))
+				if not self.interrupt_requested.is_set():
+					delivered_chars = phrase_end
+			interrupted = self.interrupt_requested.is_set()
+			delivered_text = text[:delivered_chars]
+			if interrupted:
+				delivered_text = f"{delivered_text}[interrupted by caller]"
+			return PlaybackResult(
+				delivered_chars=delivered_chars,
+				interrupted=interrupted,
+				delivered_text=delivered_text,
+			)
+		finally:
+			self.speaking = False
+
+	async def _send_stop_audio(self) -> None:
+		await self._send_websocket_message(build_acs_stop_audio_message())
+
+	async def _send_websocket_message(self, message: str) -> None:
+		async with self.websocket_send_lock:
+			await self.websocket.send(message)
+
+	async def _handle_unlinked_consent_response(self, transcript: str) -> None:
+		decision = _classify_unlinked_consent(transcript)
+		if decision == "accept":
+			await self._grant_unlinked_consent({"consent_input": "spoken"})
+			return
+		if decision == "decline":
+			self.session = replace(self.session, consent_status="declined")
+			self.service.update_voice_call_session(
+				self.session.voice_call_id,
+				consent_status="declined",
+				status="ending",
+				details={"unlinked_consent": "declined"},
+			)
+			await self._speak(
+				"Okay. I will not continue an unpersonalized call. You can link your "
+				"phone number from your CARIS account settings and call again."
+			)
+			close = getattr(self.websocket, "close", None)
+			if callable(close):
+				result = close()
+				if hasattr(result, "__await__"):
+					await result
+			return
+		await self._speak(
+			"To continue without personalization, please say yes, I consent. "
+			"You can also enter a verification code followed by pound if you are "
+			"linking this phone number."
+		)
+
+	async def _grant_unlinked_consent(self, details: Mapping[str, Any]) -> None:
+		self.session = replace(self.session, consent_status="spoken")
+		self.service.update_voice_call_session(
+			self.session.voice_call_id,
+			consent_status="spoken",
+			details={"unlinked_consent": "spoken", **dict(details)},
+		)
+		await self._speak(
+			"Thank you. This call will continue without account personalization. "
+			"What would you like to ask CARIS?"
+		)
+
+	async def _play_waiting_sound(self) -> None:
+		audio = load_waiting_sound_pcm()
+		if not audio:
+			return
+		self.speaking = True
+		try:
+			while True:
+				for offset in range(0, len(audio), CALL_AUDIO_FRAME_BYTES):
+					if self.interrupt_requested.is_set():
+						return
+					await self._send_websocket_message(
+						build_acs_audio_message(
+							audio[offset : offset + CALL_AUDIO_FRAME_BYTES]
+						)
+					)
+					await asyncio.sleep(CALL_AUDIO_FRAME_DURATION_MS / 1000)
+		finally:
+			self.speaking = False
+
+	def _initial_greeting(self) -> str:
+		if self.session.link_status == "linked":
+			return (
+				"Hello. Welcome to CARIS. CARIS is informational and is not an "
+				"emergency line. If this is an emergency, hang up and call 911."
+			)
+		return (
+			"Your phone number is not linked to a CARIS account, so this call will "
+			"not be personalized. CARIS is informational and is not an emergency "
+			"line. If this is an emergency, hang up and call 911. To continue "
+			"without personalization, say yes, I consent. If you are linking this "
+			"phone number, enter your verification code followed by pound."
+		)
+
+	def _interruption_context_prefix(self) -> str | None:
+		context = self.last_interruption_context
+		self.last_interruption_context = None
+		return context
+
+
+def parse_acs_media_message(raw_message: str | bytes | Mapping[str, Any]) -> AcsMediaMessage:
+	if isinstance(raw_message, Mapping):
+		payload = dict(raw_message)
+	else:
+		text = raw_message.decode("utf-8") if isinstance(raw_message, bytes) else raw_message
+		payload = json.loads(text)
+	kind = str(payload.get("kind") or payload.get("type") or "")
+	audio_payload = payload.get("audioData") or payload.get("audio") or {}
+	audio_bytes = b""
+	silent = False
+	if isinstance(audio_payload, Mapping):
+		data = audio_payload.get("data")
+		if isinstance(data, str) and data:
+			audio_bytes = base64.b64decode(data)
+		silent = bool(audio_payload.get("silent"))
+	dtmf_payload = payload.get("dtmfData") or payload.get("dtmf") or {}
+	dtmf_tone = None
+	if isinstance(dtmf_payload, Mapping):
+		candidate = dtmf_payload.get("tone") or dtmf_payload.get("digit")
+		dtmf_tone = str(candidate) if candidate is not None else None
+	if dtmf_tone is None and "dtmf" in kind.lower():
+		candidate = payload.get("tone") or payload.get("digit")
+		dtmf_tone = str(candidate) if candidate is not None else None
+	return AcsMediaMessage(
+		kind=kind,
+		audio=audio_bytes,
+		silent=silent,
+		dtmf_tone=dtmf_tone,
+		raw=payload,
+	)
+
+
+def build_acs_audio_message(pcm_audio: bytes) -> str:
+	return json.dumps(
+		{
+			"kind": "AudioData",
+			"audioData": {
+				"data": base64.b64encode(bytes(pcm_audio)).decode("ascii"),
+			},
+		},
+		separators=(",", ":"),
+	)
+
+
+def build_acs_stop_audio_message() -> str:
+	return json.dumps({"kind": "StopAudio"}, separators=(",", ":"))
+
+
+def sign_media_token(
+	voice_call_id: str,
+	*,
+	secret: str,
+	issued_at: int | None = None,
+) -> str:
+	if not secret:
+		raise PhoneConfigurationError("media token secret is required")
+	issued = int(time.time() if issued_at is None else issued_at)
+	payload = f"{voice_call_id}.{issued}"
+	signature = hmac.new(
+		secret.encode("utf-8"),
+		payload.encode("utf-8"),
+		hashlib.sha256,
+	).hexdigest()
+	return base64.urlsafe_b64encode(f"{payload}.{signature}".encode("utf-8")).decode("ascii")
+
+
+def validate_media_token(
+	token: str,
+	*,
+	secret: str,
+	max_age_seconds: int = ACS_MEDIA_TOKEN_MAX_AGE_SECONDS,
+) -> str:
+	try:
+		decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+		voice_call_id, issued_raw, signature = decoded.rsplit(".", 2)
+		issued = int(issued_raw)
+	except Exception as exc:
+		raise PhoneSecurityError("Invalid media token.") from exc
+	if time.time() - issued > max_age_seconds:
+		raise PhoneSecurityError("Media token expired.")
+	expected = hmac.new(
+		secret.encode("utf-8"),
+		f"{voice_call_id}.{issued}".encode("utf-8"),
+		hashlib.sha256,
+	).hexdigest()
+	if not hmac.compare_digest(signature, expected):
+		raise PhoneSecurityError("Invalid media token signature.")
+	if not _is_hex_id(voice_call_id):
+		raise PhoneSecurityError("Invalid voice call id.")
+	return voice_call_id
+
+
+def validate_media_token_from_path(path: str, *, secret: str) -> str:
+	parsed = urlparse(path or "")
+	query = parse_qs(parsed.query)
+	voice_call_id = (query.get("voice_call_id") or [""])[0]
+	token = (query.get("token") or [""])[0]
+	if not voice_call_id or not token:
+		raise PhoneSecurityError("Media token is required.")
+	validated = validate_media_token(token, secret=secret)
+	if not hmac.compare_digest(voice_call_id, validated):
+		raise PhoneSecurityError("Media token does not match call id.")
+	return validated
+
+
+def validate_acs_jwt_headers(headers: Mapping[str, str]) -> dict[str, Any]:
+	auth_header = _header_value(headers, "authorization")
+	if not auth_header.lower().startswith("bearer "):
+		raise PhoneSecurityError("Missing ACS bearer token.")
+	token = auth_header.split(" ", 1)[1].strip()
+	audience = os.environ.get(ACS_RESOURCE_ID_ENV, "").strip()
+	if not audience:
+		raise PhoneConfigurationError("CARIS_ACS_RESOURCE_ID is required for ACS auth.")
+	jwks_client = _acs_jwks_client()
+	signing_key = jwks_client.get_signing_key_from_jwt(token)
+	return jwt.decode(
+		token,
+		signing_key.key,
+		algorithms=["RS256"],
+		audience=audience,
+		issuer=ACS_OIDC_ISSUER,
+		leeway=60,
+	)
+
+
+def load_waiting_sound_pcm(
+	path: str | Path | None = None,
+) -> bytes:
+	wav_path = Path(path) if path is not None else Path(VOICE_CALL_WAITING_SOUND_RELATIVE_PATH)
+	if not wav_path.is_absolute():
+		wav_path = Path(__file__).resolve().parents[1] / wav_path
+	with wave.open(str(wav_path), "rb") as audio:
+		if audio.getnchannels() != VOICE_CALL_TTS_CHANNELS:
+			raise PhoneConfigurationError("waiting sound must be mono")
+		if audio.getframerate() != VOICE_CALL_TTS_SAMPLE_RATE_HZ:
+			raise PhoneConfigurationError("waiting sound must be 24 kHz")
+		if audio.getsampwidth() != VOICE_CALL_TTS_SAMPLE_WIDTH_BYTES:
+			raise PhoneConfigurationError("waiting sound must be 16-bit PCM")
+		return audio.readframes(audio.getnframes())
+
+
+def register_phone_call_routes(app: Any, service: PhoneCallService) -> None:
+	@app.post("/acs/events", endpoint="acs_events")
+	def acs_events():
+		from flask import jsonify, request
+
+		payload = request.get_json(silent=True)
+		body, status = service.handle_event_grid_request(payload)
+		return jsonify(body), status
+
+	@app.post("/acs/callback", endpoint="acs_callback")
+	def acs_callback():
+		from flask import jsonify, request
+
+		payload = request.get_json(silent=True)
+		body, status = service.handle_acs_callback_request(
+			payload,
+			headers=request.headers,
+		)
+		return jsonify(body), status
+
+
+def _linked_phone_from_row(row: Any) -> LinkedPhoneNumber:
+	return LinkedPhoneNumber(
+		phone_id=row[0],
+		user_id=row[1],
+		phone_number_digest=row[2],
+		phone_number_mask=row[3],
+		verified_at=row[4],
+		created_at=row[5],
+		updated_at=row[6],
+	)
+
+
+def _voice_session_from_row(row: Any) -> VoiceCallSession:
+	return VoiceCallSession(
+		voice_call_id=row[0],
+		user_id=row[1],
+		chat_id=row[2],
+		phone_id=row[3],
+		caller_phone_digest=row[4],
+		caller_phone_mask=row[5],
+		status=row[6],
+		link_status=row[7],
+		consent_status=row[8],
+		details=dict(row[9] or {}),
+	)
+
+
+def _clean_verification_code(verification_code: str) -> str:
+	clean_code = "".join(ch for ch in str(verification_code) if ch.isdigit())
+	if len(clean_code) != PHONE_CODE_DIGITS:
+		raise PhoneInputError(f"Verification code must be {PHONE_CODE_DIGITS} digits.")
+	return clean_code
+
+
+def _coerce_event_list(payload: Any) -> list[Mapping[str, Any]]:
+	if isinstance(payload, list):
+		return [event for event in payload if isinstance(event, Mapping)]
+	if isinstance(payload, Mapping):
+		return [payload]
+	return []
+
+
+def _event_type(event: Mapping[str, Any]) -> str:
+	value = event.get("eventType") or event.get("type")
+	return value if isinstance(value, str) else ""
+
+
+def _event_id(event: Mapping[str, Any]) -> str | None:
+	value = event.get("id")
+	return value if isinstance(value, str) else None
+
+
+def _event_subject(event: Mapping[str, Any]) -> str | None:
+	value = event.get("subject")
+	return value if isinstance(value, str) else None
+
+
+def _event_data(event: Mapping[str, Any]) -> Mapping[str, Any]:
+	data = event.get("data")
+	return data if isinstance(data, Mapping) else {}
+
+
+def _extract_phone_number(identifier: Any) -> str | None:
+	if isinstance(identifier, str):
+		try:
+			return normalize_phone_number(identifier)
+		except PhoneInputError:
+			return None
+	if not isinstance(identifier, Mapping):
+		return None
+	for key in ("value", "rawId"):
+		value = identifier.get(key)
+		if isinstance(value, str):
+			try:
+				return normalize_phone_number(value)
+			except PhoneInputError:
+				pass
+	phone = identifier.get("phoneNumber")
+	if isinstance(phone, Mapping):
+		return _extract_phone_number(phone)
+	return None
+
+
+def _build_media_streaming_options(transport_url: str) -> Any:
+	from azure.communication.callautomation import (
+		AudioFormat,
+		MediaStreamingAudioChannelType,
+		MediaStreamingContentType,
+		MediaStreamingOptions,
+		StreamingTransportType,
+	)
+
+	return MediaStreamingOptions(
+		transport_url=transport_url,
+		transport_type=StreamingTransportType.WEBSOCKET,
+		content_type=MediaStreamingContentType.AUDIO,
+		audio_channel_type=MediaStreamingAudioChannelType.MIXED,
+		start_media_streaming=True,
+		enable_bidirectional=True,
+		audio_format=AudioFormat.PCM24_K_MONO,
+		enable_dtmf_tones=True,
+	)
+
+
+def _call_connection_ids(result: Any) -> dict[str, str | None]:
+	return {
+		"call_connection_id": _object_value(result, "call_connection_id")
+		or _object_value(result, "callConnectionId"),
+		"server_call_id": _object_value(result, "server_call_id")
+		or _object_value(result, "serverCallId"),
+	}
+
+
+def _object_value(obj: Any, key: str) -> str | None:
+	if isinstance(obj, Mapping):
+		value = obj.get(key)
+	else:
+		value = getattr(obj, key, None)
+	return value if isinstance(value, str) else None
+
+
+def _acs_callback_url() -> str:
+	override = os.environ.get(ACS_CALLBACK_URL_ENV, "").strip()
+	if override:
+		return override
+	base_url = os.environ.get(PUBLIC_BASE_URL_ENV, "").strip().rstrip("/")
+	if not base_url:
+		raise PhoneConfigurationError(
+			f"{PUBLIC_BASE_URL_ENV} or {ACS_CALLBACK_URL_ENV} is required."
+		)
+	return f"{base_url}/acs/callback"
+
+
+def _status_for_acs_callback_event(event_type: str) -> str | None:
+	normalized = event_type.lower()
+	if "disconnected" in normalized:
+		return "ended"
+	if "connected" in normalized:
+		return "active"
+	if "mediastreamingstarted" in normalized or "media_streaming_started" in normalized:
+		return "media_connected"
+	if "failed" in normalized:
+		return "failed"
+	return None
+
+
+def _url_with_query(url: str, values: Mapping[str, str]) -> str:
+	parsed = urlparse(url)
+	query = parse_qs(parsed.query)
+	for key, value in values.items():
+		query[key] = [value]
+	return urlunparse(parsed._replace(query=urlencode(query, doseq=True)))
+
+
+def _acs_jwks_client() -> PyJWKClient:
+	global _JWT_CLIENT
+	if _JWT_CLIENT is None:
+		with _JWT_CLIENT_LOCK:
+			if _JWT_CLIENT is None:
+				_JWT_CLIENT = PyJWKClient(ACS_OIDC_JWKS_URL)
+	return _JWT_CLIENT
+
+
+def _header_value(headers: Mapping[str, str], name: str) -> str:
+	for key, value in headers.items():
+		if key.lower() == name.lower():
+			return str(value)
+	return ""
+
+
+def _merge_partial_transcript(current: str, delta: str) -> str:
+	clean_current = " ".join(str(current or "").split())
+	clean_delta = " ".join(str(delta or "").split())
+	if not clean_delta:
+		return clean_current
+	if not clean_current:
+		return clean_delta
+	if clean_delta.startswith(clean_current):
+		return clean_delta
+	if clean_current.endswith(clean_delta):
+		return clean_current
+	return f"{clean_current} {clean_delta}".strip()
+
+
+def _put_queue_sentinel(message_queue: asyncio.Queue[AcsMediaMessage | None]) -> None:
+	try:
+		message_queue.put_nowait(None)
+		return
+	except asyncio.QueueFull:
+		pass
+	with contextlib.suppress(asyncio.QueueEmpty):
+		message_queue.get_nowait()
+	with contextlib.suppress(asyncio.QueueFull):
+		message_queue.put_nowait(None)
+
+
+def _classify_unlinked_consent(transcript: str) -> Literal["accept", "decline", "unknown"]:
+	normalized = re.sub(r"[^a-z0-9\s']", " ", transcript.lower())
+	normalized = " ".join(normalized.split())
+	if not normalized:
+		return "unknown"
+	decline_phrases = {
+		"no",
+		"no thanks",
+		"i do not consent",
+		"i don't consent",
+		"do not continue",
+		"don't continue",
+		"stop",
+		"cancel",
+	}
+	if normalized in decline_phrases:
+		return "decline"
+	if normalized.startswith("no ") or " do not consent" in f" {normalized}":
+		return "decline"
+	accept_phrases = {
+		"yes",
+		"yes i consent",
+		"i consent",
+		"i agree",
+		"agree",
+		"okay",
+		"ok",
+		"continue",
+		"go ahead",
+	}
+	if normalized in accept_phrases:
+		return "accept"
+	if normalized.startswith("yes ") or " i consent" in f" {normalized}":
+		return "accept"
+	return "unknown"
+
+
+def _transcribe_phone_pcm(pcm_audio: bytes) -> str:
+	try:
+		return transcribe_audio(
+			_wav_bytes_from_pcm(pcm_audio),
+			filename="phone-call.wav",
+			mime_type="audio/wav",
+		)
+	except EmptyTranscriptError:
+		return ""
+	except TranscriptionError:
+		raise
+
+
+def _wav_bytes_from_pcm(pcm_audio: bytes) -> bytes:
+	buffer = io.BytesIO()
+	with wave.open(buffer, "wb") as wav:
+		wav.setnchannels(VOICE_CALL_TTS_CHANNELS)
+		wav.setsampwidth(VOICE_CALL_TTS_SAMPLE_WIDTH_BYTES)
+		wav.setframerate(VOICE_CALL_TTS_SAMPLE_RATE_HZ)
+		wav.writeframes(pcm_audio)
+	return buffer.getvalue()
+
+
+def _pcm_duration_seconds(pcm_audio: bytes) -> float:
+	frame_bytes = VOICE_CALL_TTS_CHANNELS * VOICE_CALL_TTS_SAMPLE_WIDTH_BYTES
+	if frame_bytes <= 0:
+		return 0.0
+	return len(pcm_audio) / frame_bytes / VOICE_CALL_TTS_SAMPLE_RATE_HZ
+
+
+def _pcm_energy(pcm_audio: bytes) -> float:
+	if len(pcm_audio) < 2:
+		return 0.0
+	sample_count = len(pcm_audio) // 2
+	total = 0.0
+	for idx in range(sample_count):
+		sample = int.from_bytes(
+			pcm_audio[idx * 2 : idx * 2 + 2],
+			byteorder="little",
+			signed=True,
+		)
+		normalized = sample / 32768.0
+		total += normalized * normalized
+	return math.sqrt(total / sample_count)
+
+
+async def _iter_tts_pcm_chunks(text: str):
+	chunk_queue: queue.Queue[bytes | BaseException | None] = queue.Queue(maxsize=32)
+
+	def _produce() -> None:
+		try:
+			for chunk in stream_speech_pcm_chunks(text):
+				chunk_queue.put(chunk)
+		except BaseException as exc:  # propagate to the async consumer
+			chunk_queue.put(exc)
+		finally:
+			chunk_queue.put(None)
+
+	threading.Thread(target=_produce, name="caris-phone-tts", daemon=True).start()
+	while True:
+		item = await asyncio.to_thread(chunk_queue.get)
+		if item is None:
+			break
+		if isinstance(item, BaseException):
+			raise item
+		yield item
+
+
+def _iter_spoken_phrases(text: str) -> Iterable[tuple[str, int]]:
+	matches = list(re.finditer(r"[^.!?;:]+[.!?;:]?\s*", text))
+	if not matches:
+		yield text, len(text)
+		return
+	for match in matches:
+		phrase = match.group(0).strip()
+		if phrase:
+			yield phrase, match.end()
+
+
+def _bounded_int(value: Any, *, default: int) -> int:
+	try:
+		integer = int(value)
+	except (TypeError, ValueError):
+		return default
+	return max(0, min(100, integer))
+
+
+def _usage_details(response: LLMStructuredResponse) -> dict[str, Any] | None:
+	return response.usage.as_details() if response.usage is not None else None
+
+
+def _log_phone_event(level: str, event: str, details: Mapping[str, Any]) -> None:
+	try_write_rag_log(
+		level,  # type: ignore[arg-type]
+		event,
+		details,
+		source=__name__,
+	)
+
+
+def _read_bool_env(env_var: str, default: bool) -> bool:
+	raw_value = os.environ.get(env_var)
+	if raw_value is None or not raw_value.strip():
+		return default
+	normalized = raw_value.strip().lower()
+	if normalized in {"1", "true", "yes", "on"}:
+		return True
+	if normalized in {"0", "false", "no", "off"}:
+		return False
+	raise PhoneConfigurationError(f"{env_var} must be true or false")
+
+
+def _is_hex_id(value: str | None) -> bool:
+	return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+_VOICE_GATE_INSTRUCTIONS = (
+	"Decide whether a phone caller has completed a formulated utterance. "
+	"Be patient with pauses and slow speech. Return strict JSON only."
+)
+
+_VOICE_GATE_SCHEMA = {
+	"type": "object",
+	"additionalProperties": False,
+	"properties": {
+		"state": {"type": "string", "enum": ["complete", "incomplete", "unclear"]},
+		"confidence": {"type": "integer", "minimum": 0, "maximum": 100},
+		"reason": {"type": "string"},
+		"clarifying_prompt": {"type": "string"},
+	},
+	"required": ["state", "confidence", "reason", "clarifying_prompt"],
+}
+
+_VOICE_RESPONSE_INSTRUCTIONS = (
+	"Adapt CARIS' canonical Markdown response for phone delivery. Rephrase and "
+	"shorten only; do not add medical facts, phone numbers, timelines, or "
+	"instructions that are not in the canonical response. Preserve urgent safety "
+	"guidance. Remove Markdown, citations, image markers, and UI-only text. "
+	"Return strict JSON only."
+)
+
+_VOICE_RESPONSE_SCHEMA = {
+	"type": "object",
+	"additionalProperties": False,
+	"properties": {
+		"spoken_text": {"type": "string"},
+		"preserved_safety_warning": {"type": "boolean"},
+		"omitted_details": {"type": "array", "items": {"type": "string"}},
+		"needs_followup_prompt": {"type": "boolean"},
+	},
+	"required": [
+		"spoken_text",
+		"preserved_safety_warning",
+		"omitted_details",
+		"needs_followup_prompt",
+	],
+}

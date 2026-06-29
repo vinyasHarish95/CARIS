@@ -1,6 +1,6 @@
 # CARIS Terms of Service
 
-**Effective:** June 23, 2026
+**Effective:** June 29, 2026
 
 Thank you for using CARIS (Connections and Adaptive Responses Information
 System).
@@ -56,6 +56,15 @@ future, our Services may also let you download software (such as a dedicated app
 or export your chat history. Any software we provide may include open-source
 software that is governed by its own licenses, which we will make available to
 you.
+
+CARIS may also provide an inbound phone-call interface. If you link a phone
+number to your account, calls from that number may be personalized using your
+CARIS account, memory, and chat history. Caller ID is used only for this
+personalization lookup after verification; it is not a strong authentication
+method and cannot be used to manage your account. If you call from an unlinked
+number, CARIS may provide only non-personalized service and will tell you that
+the call is not linked to a CARIS account. CARIS will ask for consent before
+continuing a non-personalized call from an unlinked number.
 
 **Third-Party Services.** Our Services may include third-party software,
 products, or services ("Third-Party Services"), and some parts of our Services

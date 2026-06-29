@@ -287,6 +287,20 @@ cleared and the user is returned to the login page with a confirmation. Admin
 accounts are managed through `backend.users_cli` and have no self-service
 deletion.
 
+## Phone Number Linking
+
+Patient accounts can link Canadian phone numbers from `/account` for inbound
+CARIS phone calls. Linking shows a short browser-side verification code; the user
+calls the CARIS ACS number from that phone and enters the code by keypad. A
+verified caller ID is used only to personalize future calls for that account. It
+does not authorize account-management actions.
+
+CARIS stores only a deterministic SHA3-256 digest of the normalized E.164 phone
+number, a masked display string, verification timestamps, and version metadata.
+The normalized plaintext phone number exists only transiently during account
+form submission or live call handling. See `design_docs/phone_calls.md` and
+`design_docs/observability.md` for the call flow and schema.
+
 ## Sources
 
 - Flask built-in session cookie configuration:

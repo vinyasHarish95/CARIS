@@ -23,7 +23,9 @@ import paramiko
 
 APP_USER = "flaskapp"
 APP_MODULE = "backend.entrypoint"
+MEDIA_GATEWAY_MODULE = "backend.voice_media_gateway"
 PROCESS_PATTERN = r"backend[.]entrypoint"
+MEDIA_GATEWAY_PROCESS_PATTERN = r"backend[.]voice_media_gateway"
 PROTECTED_TOP_LEVEL_NAMES = {".env", ".local", ".venv"}
 SKIP_ZIP_NAMES = {"__MACOSX", ".DS_Store"}
 DEPLOY_INTERNAL_PREFIXES = (".deploy_stage_", ".deploy_backup_")
@@ -745,8 +747,8 @@ def preflight(ssh):
     return True
 
 
-def get_running_processes(ssh):
-    cmd = f"pgrep -u {q(APP_USER)} -af {q(PROCESS_PATTERN)} || true"
+def get_running_processes(ssh, pattern=PROCESS_PATTERN):
+    cmd = f"pgrep -u {q(APP_USER)} -af {q(pattern)} || true"
     status, out, err = run_root(
         ssh,
         cmd,
@@ -758,14 +760,18 @@ def get_running_processes(ssh):
 
 
 def check_status(ssh):
-    print("Checking Flask app status...")
-    out = get_running_processes(ssh)
-
-    if out:
-        print("Status: RUNNING")
-        print(out)
-    else:
-        print("Status: STOPPED")
+    print("Checking CARIS service status...")
+    services = (
+        ("Flask app", PROCESS_PATTERN),
+        ("ACS media gateway", MEDIA_GATEWAY_PROCESS_PATTERN),
+    )
+    for label, pattern in services:
+        out = get_running_processes(ssh, pattern)
+        if out:
+            print(f"{label}: RUNNING")
+            print(out)
+        else:
+            print(f"{label}: STOPPED")
 
 
 def read_remote_boot_id(ssh):
@@ -786,12 +792,12 @@ def read_remote_boot_id(ssh):
     return boot_id or None
 
 
-def start_server(ssh):
-    print("Starting Flask server...")
+def _start_background_module(ssh, *, label, module, pattern, log_file, pid_file):
+    print(f"Starting {label}...")
 
-    already_running = get_running_processes(ssh)
+    already_running = get_running_processes(ssh, pattern)
     if already_running:
-        print("Server already appears to be running:")
+        print(f"{label} already appears to be running:")
         print(already_running)
         return True
 
@@ -799,16 +805,16 @@ def start_server(ssh):
 cd ~
 test -f pyproject.toml
 {UV_LOOKUP_SCRIPT}
-log_start=$(wc -l < server.log 2>/dev/null || echo 0)
-nohup "$uv_bin" run python -m {q(APP_MODULE)} >> server.log 2>&1 < /dev/null &
+log_start=$(wc -l < {q(log_file)} 2>/dev/null || echo 0)
+nohup "$uv_bin" run python -m {q(module)} >> {q(log_file)} 2>&1 < /dev/null &
 pid=$!
-echo "$pid" > server.pid
+echo "$pid" > {q(pid_file)}
 
 for _ in $(seq 1 {START_VERIFY_SECONDS}); do
     sleep 1
     if ! kill -0 "$pid" 2>/dev/null; then
         echo "Process exited during startup. New log lines:" >&2
-        tail -n +"$((log_start + 1))" server.log >&2 || true
+        tail -n +"$((log_start + 1))" {q(log_file)} >&2 || true
         exit 1
     fi
 done
@@ -827,21 +833,41 @@ echo "Started PID $pid; still running after {START_VERIFY_SECONDS} seconds."
     if status == 0:
         if out:
             print(out)
-        print("Server started in the background.")
+        print(f"{label} started in the background.")
         return True
 
     return False
 
 
-def stop_server(ssh):
-    print("Stopping Flask server...")
+def start_server(ssh):
+    flask_ok = _start_background_module(
+        ssh,
+        label="Flask app",
+        module=APP_MODULE,
+        pattern=PROCESS_PATTERN,
+        log_file="server.log",
+        pid_file="server.pid",
+    )
+    gateway_ok = _start_background_module(
+        ssh,
+        label="ACS media gateway",
+        module=MEDIA_GATEWAY_MODULE,
+        pattern=MEDIA_GATEWAY_PROCESS_PATTERN,
+        log_file="media-gateway.log",
+        pid_file="media-gateway.pid",
+    )
+    return flask_ok and gateway_ok
+
+
+def _stop_process(ssh, *, label, pattern):
+    print(f"Stopping {label}...")
 
     stop_cmd = f"""
-if pgrep -u {q(APP_USER)} -f {q(PROCESS_PATTERN)} >/dev/null; then
-    pkill -15 -u {q(APP_USER)} -f {q(PROCESS_PATTERN)} || true
+if pgrep -u {q(APP_USER)} -f {q(pattern)} >/dev/null; then
+    pkill -15 -u {q(APP_USER)} -f {q(pattern)} || true
 
     for _ in $(seq 1 30); do
-        if ! pgrep -u {q(APP_USER)} -f {q(PROCESS_PATTERN)} >/dev/null; then
+        if ! pgrep -u {q(APP_USER)} -f {q(pattern)} >/dev/null; then
             echo "Stopped."
             exit 0
         fi
@@ -849,18 +875,18 @@ if pgrep -u {q(APP_USER)} -f {q(PROCESS_PATTERN)} >/dev/null; then
     done
 
     echo "Still running after SIGTERM; sending SIGKILL..." >&2
-    pkill -9 -u {q(APP_USER)} -f {q(PROCESS_PATTERN)} || true
+    pkill -9 -u {q(APP_USER)} -f {q(pattern)} || true
     sleep 1
 
-    if pgrep -u {q(APP_USER)} -f {q(PROCESS_PATTERN)} >/dev/null; then
+    if pgrep -u {q(APP_USER)} -f {q(pattern)} >/dev/null; then
         echo "Could not stop all matching processes." >&2
-        pgrep -u {q(APP_USER)} -af {q(PROCESS_PATTERN)} >&2 || true
+        pgrep -u {q(APP_USER)} -af {q(pattern)} >&2 || true
         exit 1
     fi
 
     echo "Stopped with SIGKILL."
 else
-    echo "Server was not running."
+    echo "Process was not running."
 fi
 """
 
@@ -878,6 +904,20 @@ fi
         print(err)
 
     return status == 0
+
+
+def stop_server(ssh):
+    gateway_ok = _stop_process(
+        ssh,
+        label="ACS media gateway",
+        pattern=MEDIA_GATEWAY_PROCESS_PATTERN,
+    )
+    flask_ok = _stop_process(
+        ssh,
+        label="Flask app",
+        pattern=PROCESS_PATTERN,
+    )
+    return gateway_ok and flask_ok
 
 
 def restart_server(ssh):
@@ -987,17 +1027,24 @@ def reboot_and_reconnect(ssh, host, user, password):
 
 
 def view_logs(ssh):
-    print("Fetching last 50 lines of server.log...")
+    print("Fetching last 50 lines of CARIS service logs...")
 
-    cmd = (
-        "cd ~ && "
-        "if [ -f server.log ]; then "
-        "tail -n 50 server.log; "
-        "else "
-        "echo 'server.log does not exist.' >&2; "
-        "exit 1; "
-        "fi"
-    )
+    cmd = """
+cd ~
+found=0
+for log_file in server.log media-gateway.log; do
+    if [ -f "$log_file" ]; then
+        found=1
+        echo "===== $log_file ====="
+        tail -n 50 "$log_file"
+    else
+        echo "$log_file does not exist." >&2
+    fi
+done
+if [ "$found" -eq 0 ]; then
+    exit 1
+fi
+"""
 
     status, out, err = run_as_flaskapp(
         ssh,
@@ -1019,16 +1066,19 @@ def view_logs(ssh):
 
 
 def live_tail_logs(ssh):
-    print("Live tailing server.log. Press Ctrl+C to stop and return to the menu.\n")
+    print(
+        "Live tailing server.log and media-gateway.log. "
+        "Press Ctrl+C to stop and return to the menu.\n"
+    )
 
     cmd = """
 cd ~
-if [ ! -f server.log ]; then
-    echo "server.log does not exist." >&2
+if [ ! -f server.log ] && [ ! -f media-gateway.log ]; then
+    echo "No CARIS service logs exist." >&2
     exit 1
 fi
 
-tail -n 50 -F server.log
+tail -n 50 -F server.log media-gateway.log
 """
 
     command, input_data = _flaskapp_command_for_context(cmd)
@@ -1628,9 +1678,9 @@ def main():
             clear_terminal()
             print("\n--- Management Menu ---")
             print("1. Check App Status")
-            print("2. Start Server")
-            print("3. Stop Server")
-            print("4. Restart Server")
+            print("2. Start Services")
+            print("3. Stop Services")
+            print("4. Restart Services")
             print("5. View Logs (last 50 lines)")
             print("6. System Stats (RAM/CPU/Disk)")
             print("7. Ensure uv Installed")

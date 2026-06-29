@@ -92,7 +92,17 @@ _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # The Terms of Service and Privacy Policy must be readable before consent,
 # because the /agree gate links to them; otherwise a not-yet-consented user
 # clicking those links would be bounced back to /agree.
-_CONSENT_EXEMPT_ENDPOINTS = {"agree", "logout", "healthz", "static", "terms", "privacy"}
+_CSRF_EXEMPT_ENDPOINTS = {"acs_events", "acs_callback"}
+_CONSENT_EXEMPT_ENDPOINTS = {
+	"agree",
+	"logout",
+	"healthz",
+	"static",
+	"terms",
+	"privacy",
+	"acs_events",
+	"acs_callback",
+}
 _AGREEMENT_TRUE_VALUES = {"1", "true", "yes", "on", "agree"}
 _FAST_TRACK_USERNAME_LENGTH = 12
 _FAST_TRACK_USERNAME_ALPHABET = string.ascii_lowercase + string.digits
@@ -629,6 +639,7 @@ def register_auth_routes(
 		if (
 			current_app.config.get("CARIS_AUTH_ENABLED", True)
 			and request.method in _UNSAFE_METHODS
+			and request.endpoint not in _CSRF_EXEMPT_ENDPOINTS
 		):
 			_validate_csrf_request()
 		loaded_user = current_user()

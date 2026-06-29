@@ -13,9 +13,10 @@ See ``design_docs/tts.md`` for the product/UX design.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 
 from backend.openai_client import get_openai_client
-from config import TTS_AUDIO_FORMAT, TTS_MODEL, TTS_VOICE
+from config import TTS_AUDIO_FORMAT, TTS_MODEL, TTS_VOICE, VOICE_CALL_TTS_AUDIO_FORMAT
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,59 @@ def synthesize_speech(
 
 	logger.info("Synthesized speech: bytes=%s", len(audio))
 	return audio
+
+
+def stream_speech_pcm_chunks(
+	text: str,
+	*,
+	voice: str = TTS_VOICE,
+	chunk_size: int = 4096,
+) -> Iterator[bytes]:
+	"""Yield OpenAI TTS chunks as raw PCM for ACS phone-call playback.
+
+	OpenAI's ``pcm`` speech output is 24 kHz signed 16-bit little-endian mono,
+	which matches CARIS' ACS media-streaming format. The media gateway consumes
+	this generator in a worker thread so browser-facing request/response TTS
+	remains unchanged.
+	"""
+	if not isinstance(text, str) or not text.strip():
+		raise EmptyTTSTextError("text must be a non-empty string")
+	if not isinstance(chunk_size, int) or chunk_size <= 0:
+		raise TTSError("chunk_size must be a positive integer")
+
+	clean_voice = voice or TTS_VOICE
+	logger.info(
+		"Streaming phone speech: chars=%s model=%s voice=%s format=%s",
+		len(text),
+		TTS_MODEL,
+		clean_voice,
+		VOICE_CALL_TTS_AUDIO_FORMAT,
+	)
+	client = get_openai_client()
+	streaming = getattr(client.audio.speech, "with_streaming_response", None)
+	if streaming is not None:
+		with streaming.create(
+			model=TTS_MODEL,
+			voice=clean_voice,
+			input=text,
+			response_format=VOICE_CALL_TTS_AUDIO_FORMAT,
+		) as response:
+			for chunk in response.iter_bytes(chunk_size=chunk_size):
+				if chunk:
+					yield bytes(chunk)
+		return
+
+	response = client.audio.speech.create(
+		model=TTS_MODEL,
+		voice=clean_voice,
+		input=text,
+		response_format=VOICE_CALL_TTS_AUDIO_FORMAT,
+	)
+	audio = _audio_bytes(response)
+	if not audio:
+		raise TTSError("speech synthesis returned no audio")
+	for offset in range(0, len(audio), chunk_size):
+		yield audio[offset : offset + chunk_size]
 
 
 def _audio_bytes(response: object) -> bytes:

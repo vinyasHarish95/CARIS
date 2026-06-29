@@ -1,11 +1,13 @@
 """Project configuration constants.
 
-Two LLM models are used; see `policies/llm.md`:
+Four generative LLM model tiers are used; see `policies/llm.md`:
 
 - `RAG_INGESTION_LLM_MODEL` powers offline RAG augmentation (chunk QA and
   completion generation). Pinned to mini with reasoning effort `none`.
 - `USER_FACING_LLM_MODEL` powers SimpleChat and any future user-facing /
   agentic flow. Reasoning effort `low`.
+- `VOICE_CONTROL_LLM_MODEL` powers phone-call turn-boundary decisions.
+- `VOICE_RESPONSE_LLM_MODEL` powers phone-ready response adaptation.
 
 The GPT-5.4 pin is deliberate; see `policies/llm.md` before changing model
 series.
@@ -16,10 +18,13 @@ EMBEDDING_MODEL_SLUG: str = f"openai/{EMBEDDING_MODEL}"
 
 RAG_INGESTION_LLM_MODEL: str = "gpt-5.4-mini-2026-03-17"
 USER_FACING_LLM_MODEL: str = "gpt-5.4-2026-03-05"
+VOICE_CONTROL_LLM_MODEL: str = "gpt-5.4-mini-2026-03-17"
+VOICE_RESPONSE_LLM_MODEL: str = "gpt-5.4-mini-2026-03-17"
 
 # Speech-to-text transcription model for chat voice input. Transcription is not
 # a generative completion call; see policies/llm.md and design_docs/stt.md.
 TRANSCRIPTION_MODEL: str = "gpt-4o-transcribe"
+REALTIME_TRANSCRIPTION_MODEL: str = "gpt-realtime-whisper"
 
 # Text-to-speech model/voice for reading CARIS responses aloud. TTS is not a
 # generative completion call; see policies/llm.md and design_docs/tts.md. The
@@ -28,6 +33,10 @@ TTS_MODEL: str = "gpt-4o-mini-tts-2025-12-15"
 TTS_VOICE: str = "alloy"
 TTS_AUDIO_FORMAT: str = "mp3"
 TTS_AUDIO_MIME: str = "audio/mpeg"
+VOICE_CALL_TTS_AUDIO_FORMAT: str = "pcm"
+VOICE_CALL_TTS_SAMPLE_RATE_HZ: int = 24_000
+VOICE_CALL_TTS_SAMPLE_WIDTH_BYTES: int = 2
+VOICE_CALL_TTS_CHANNELS: int = 1
 # Cap on spoken characters per request, comfortably under the model's ~2000-token
 # input limit; longer responses are truncated at a sentence boundary.
 TTS_MAX_INPUT_CHARS: int = 4_000
@@ -90,11 +99,32 @@ TTS_JOB_RETENTION_SECONDS_DEFAULT: float = 600.0
 FAST_TRACK_ENABLED_ENV: str = "CARIS_FAST_TRACK_ENABLED"
 FAST_TRACK_ENABLED_DEFAULT: bool = True
 
+VOICE_ENABLED_ENV: str = "CARIS_VOICE_ENABLED"
+VOICE_ENABLED_DEFAULT: bool = False
+ACS_CONNECTION_STRING_ENV: str = "CARIS_ACS_CONNECTION_STRING"
+ACS_PHONE_NUMBER_ENV: str = "CARIS_ACS_PHONE_NUMBER"
+PUBLIC_BASE_URL_ENV: str = "CARIS_PUBLIC_BASE_URL"
+ACS_CALLBACK_URL_ENV: str = "CARIS_ACS_CALLBACK_URL"
+ACS_MEDIA_WS_URL_ENV: str = "CARIS_ACS_MEDIA_WS_URL"
+ACS_RESOURCE_ID_ENV: str = "CARIS_ACS_RESOURCE_ID"
+ACS_WEBHOOK_AUTH_REQUIRED_ENV: str = "CARIS_ACS_WEBHOOK_AUTH_REQUIRED"
+ACS_WEBHOOK_AUTH_REQUIRED_DEFAULT: bool = True
+ACS_WEBSOCKET_AUTH_REQUIRED_ENV: str = "CARIS_ACS_WEBSOCKET_AUTH_REQUIRED"
+ACS_WEBSOCKET_AUTH_REQUIRED_DEFAULT: bool = True
+ACS_MEDIA_TOKEN_SECRET_ENV: str = "CARIS_ACS_MEDIA_TOKEN_SECRET"
+ACS_MEDIA_TOKEN_MAX_AGE_SECONDS: int = 900
+ACS_MEDIA_GATEWAY_HOST_ENV: str = "CARIS_ACS_MEDIA_GATEWAY_HOST"
+ACS_MEDIA_GATEWAY_HOST_DEFAULT: str = "127.0.0.1"
+ACS_MEDIA_GATEWAY_PORT_ENV: str = "CARIS_ACS_MEDIA_GATEWAY_PORT"
+ACS_MEDIA_GATEWAY_PORT_DEFAULT: int = 8765
+PHONE_LINK_VERIFICATION_MINUTES: int = 15
+VOICE_CALL_WAITING_SOUND_RELATIVE_PATH: str = "backend/voice_assets/waiting_sound_24k_mono.wav"
+
 # Bumped from "2026-05-25" when the data-use consent was coupled with explicit
 # acceptance of the Terms of Service and Privacy Policy. Bumping the version
 # re-prompts existing `role = 'user'` accounts to accept the current agreement
 # (see backend/auth.py has_user_data_consent / the /agree gate).
-USER_DATA_CONSENT_VERSION: str = "2026-06-11"
+USER_DATA_CONSENT_VERSION: str = "2026-06-29"
 # Plain-language TL;DR of the full Terms of Service (terms/ToS.md) and Privacy
 # Policy (terms/PP.md), shown on /agree above links to both. It is stored
 # verbatim as the agreement record in user_data_consents, so keep it a faithful
@@ -107,6 +137,7 @@ USER_DATA_CONSENT_TEXT: str = (
 	"- Not a doctor and can be wrong -- not for medical decisions or emergencies.\n"
 	"- Your messages are stored and may be used for downstream/future research.\n"
 	"- Stored in Canada; sent to OpenAI (US-based) for replies, but not for training.\n"
+	"- Phone calls also use Azure Communication Services for telephony transport.\n"
 	"- Never sold and never shared without your consent (except providers or law).\n"
 	"- You can delete your account and data anytime in the Account page."
 )
@@ -120,7 +151,7 @@ USER_DATA_CONSENT_TEXT: str = (
 TERMS_DIR: str = "terms"
 TERMS_OF_SERVICE_FILENAME: str = "ToS.md"
 PRIVACY_POLICY_FILENAME: str = "PP.md"
-TERMS_OF_SERVICE_VERSION: str = "2026-06-23"
-PRIVACY_POLICY_VERSION: str = "2026-06-23"
+TERMS_OF_SERVICE_VERSION: str = "2026-06-29"
+PRIVACY_POLICY_VERSION: str = "2026-06-29"
 CONTACT_EMAIL: str = "placeholder@wchospital.ca"
 CONTACT_EMAIL_TOKEN: str = "{{CONTACT_EMAIL}}"

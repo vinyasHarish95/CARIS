@@ -54,6 +54,14 @@ server {
 		proxy_pass http://127.0.0.1:5000;
 		proxy_set_header Host $host;
 	}
+
+	location /acs/media {
+		proxy_pass http://127.0.0.1:8765;
+		proxy_http_version 1.1;
+		proxy_set_header Upgrade $http_upgrade;
+		proxy_set_header Connection "upgrade";
+		proxy_set_header Host $host;
+	}
 }
 ```
 
@@ -128,12 +136,32 @@ CARIS_HOST=127.0.0.1
 CARIS_PORT=5000
 CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT=true
 CARIS_SESSION_COOKIE_SECURE=true
+CARIS_VOICE_ENABLED=false
 EOF
 ```
 
 Replace `OPENAI_API_KEY` before starting the app. `CARIS_SESSION_COOKIE_SECURE`
 should stay `true` for the nginx/HTTPS deployment above; set it to `false` only
 for direct local HTTP development.
+
+Enable phone calls only after the ACS number, callbacks, and media gateway are
+configured:
+
+```
+CARIS_VOICE_ENABLED=true
+CARIS_PUBLIC_BASE_URL=https://caris.canadacentral.cloudapp.azure.com
+CARIS_ACS_CALLBACK_URL=https://caris.canadacentral.cloudapp.azure.com/acs/callback
+CARIS_ACS_MEDIA_WS_URL=wss://caris.canadacentral.cloudapp.azure.com/acs/media
+CARIS_ACS_CONNECTION_STRING=endpoint=...
+CARIS_ACS_RESOURCE_ID=/subscriptions/.../resourceGroups/.../providers/Microsoft.Communication/communicationServices/...
+CARIS_ACS_MEDIA_TOKEN_SECRET=<random 32+ byte secret>
+```
+
+For local tunnel development, point `CARIS_PUBLIC_BASE_URL`,
+`CARIS_ACS_CALLBACK_URL`, and `CARIS_ACS_MEDIA_WS_URL` at the tunnel's HTTPS/WSS
+URLs. `CARIS_ACS_WEBHOOK_AUTH_REQUIRED=false` and
+`CARIS_ACS_WEBSOCKET_AUTH_REQUIRED=false` may be used only for local tunnel
+debugging when ACS JWT headers are not available through the test path.
 
 Install uv for the app user:
 ```
@@ -177,6 +205,21 @@ Run the app from the deployed project directory as `flaskapp`:
 ```
 ~/.local/bin/uv run python -m backend.entrypoint
 ```
+
+Run the ACS media gateway as a sibling process:
+
+```
+~/.local/bin/uv run python -m backend.voice_media_gateway
+```
+
+By default the gateway listens on `127.0.0.1:8765`; nginx exposes it at
+`/acs/media` with WebSocket upgrade headers. The Flask app continues to serve
+ordinary HTTP routes, including `/acs/events` and `/acs/callback`, on port 5000.
+
+The ad-hoc `utils/deploy.py` VM helper starts, stops, restarts, and tails logs
+for both runtime processes. Flask writes to `server.log`; the media gateway
+writes to `media-gateway.log`. Both processes run as `flaskapp` under `nohup`,
+not as systemd services.
 
 ---
 

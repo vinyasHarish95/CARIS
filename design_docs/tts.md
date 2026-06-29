@@ -105,20 +105,24 @@ sees written.
 - Model: `gpt-4o-mini-tts` (pinned to a dated snapshot in `config.py`, currently
   `gpt-4o-mini-tts-2025-12-15`) via OpenAI's `/v1/audio/speech` endpoint. Pinned
   model names live in `config.py`, consistent with the other model pins.
-- Output format: `mp3` (`audio/mpeg`), for broad `<audio>` playback support.
+- Browser output format: `mp3` (`audio/mpeg`), for broad `<audio>` playback
+  support.
 - Voice: a config-pinned `TTS_VOICE` (defaulting to a calm, clear voice from the
   supported set in OpenAI's text-to-speech guide, e.g. `alloy`), tunable without
   a code change to the call site.
-- **Non-streaming.** `/v1/audio/speech` supports HTTP chunked streaming, but
-  CARIS requests the complete audio file. Held-open streaming responses are
-  discouraged by `policies/concurrency.md` (Rule 5); the background-job +
-  polling pattern below means the client fetches the finished bytes, not a
-  streamed body.
+- **Browser non-streaming.** `/v1/audio/speech` supports HTTP chunked streaming,
+  but the browser read-aloud feature requests the complete MP3 file. Held-open
+  browser streaming responses are discouraged by `policies/concurrency.md` (Rule
+  5); the background-job + polling pattern below means the client fetches the
+  finished bytes, not a streamed body.
 - Synthesis is **not** a generative completion call. Like embeddings
   (`backend.rag.embeddings.embed_texts`) and transcription
   (`backend.transcription.transcribe_audio`), it has its own canonical entry
-  point (`backend.tts.synthesize_speech`). `policies/llm.md` carves TTS out
-  alongside transcription.
+  point (`backend.tts.synthesize_speech`) for browser MP3 audio. Phone-call
+  playback uses the same OpenAI speech endpoint through
+  `backend.tts.stream_speech_pcm_chunks`, which streams PCM chunks to the ACS
+  media gateway as the approved WebSocket exception described in
+  `design_docs/phone_calls.md` and `policies/llm.md`.
 
 ---
 

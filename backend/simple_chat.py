@@ -724,11 +724,20 @@ STT_USER_MESSAGE_CAVEAT = (
 )
 
 
-def _model_user_message_content(message: str, *, via_stt: bool) -> str:
-	"""Model-facing user message content, with the STT caveat when dictated."""
+def _model_user_message_content(
+	message: str,
+	*,
+	via_stt: bool,
+	model_context_prefix: str | None = None,
+) -> str:
+	"""Model-facing user content, with hidden modality/context notes."""
+	parts: list[str] = []
+	if isinstance(model_context_prefix, str) and model_context_prefix.strip():
+		parts.append(model_context_prefix.strip())
 	if via_stt:
-		return f"{STT_USER_MESSAGE_CAVEAT}\n\n{message}"
-	return message
+		parts.append(STT_USER_MESSAGE_CAVEAT)
+	parts.append(message)
+	return "\n\n".join(parts)
 
 
 _TTS_CITE_IMAGE_MARKER_RE = re.compile(r"\$(?:cite|image)\{[^}]*\}")
@@ -1361,6 +1370,7 @@ class SimpleChatTurnResult:
 	chat_id: str
 	response: str
 	tool_iterations: int
+	turn_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -4269,6 +4279,7 @@ class SimpleChatService:
 		turn_token: str | None = None,
 		via_stt: bool = False,
 		browser_time_context: BrowserTimeContext | None = None,
+		model_context_prefix: str | None = None,
 	) -> SimpleChatTurnResult:
 		if not isinstance(message, str) or not message.strip():
 			raise SimpleChatInputError("message must be a non-empty string")
@@ -4325,7 +4336,11 @@ class SimpleChatService:
 			chat.messages.append(
 				{
 					"role": "user",
-					"content": _model_user_message_content(clean_message, via_stt=via_stt),
+					"content": _model_user_message_content(
+						clean_message,
+						via_stt=via_stt,
+						model_context_prefix=model_context_prefix,
+					),
 				}
 			)
 			chat.visible_messages.append({"role": "user", "content": clean_message})
@@ -4831,6 +4846,9 @@ class SimpleChatService:
 						chat_id=chat_id,
 						response=dispatch_result.visible_response,
 						tool_iterations=iteration,
+						turn_id=observation_builder.turn_id
+						if observation_builder is not None
+						else None,
 					)
 
 				assert dispatch_result.model_content is not None
@@ -4911,6 +4929,7 @@ class SimpleChatService:
 			chat_id=chat_id,
 			response=fallback,
 			tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+			turn_id=observation_builder.turn_id if observation_builder is not None else None,
 		)
 
 	def get_image_asset(

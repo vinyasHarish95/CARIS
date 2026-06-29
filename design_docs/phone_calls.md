@@ -87,11 +87,12 @@ CARIS has two server-facing surfaces for phone calls:
 1. **Call-control webhooks** run through the existing Flask/Waitress app. They
    receive Event Grid `IncomingCall` events and ACS Call Automation callbacks
    such as call-connected, media-streaming, and call-disconnected events. These
-   are ordinary short HTTPS POST requests.
+   are ordinary short HTTPS POST requests registered at `/acs/events` and
+   `/acs/callback`.
 2. **The media gateway** is a separate raw WebSocket service. ACS connects to
    this endpoint after CARIS answers the call with media streaming enabled. The
-   gateway is not served by Waitress or Flask because WSGI is not a WebSocket
-   transport.
+   gateway is served by `backend.voice_media_gateway` at `/acs/media`; it is not
+   served by Waitress or Flask because WSGI is not a WebSocket transport.
 
 The media gateway may run as a sibling process or a tightly scoped background
 thread. A sibling process is explicitly allowed for this feature because the
@@ -117,6 +118,11 @@ Production and local development use environment-configured public URLs:
 - `CARIS_ACS_PHONE_NUMBER`: the standard Canadian local/geographic number CARIS
   answers.
 - `CARIS_VOICE_ENABLED`: deployment kill switch for the phone-call surface.
+- `CARIS_ACS_RESOURCE_ID`: ACS resource ID used as the expected JWT audience.
+- `CARIS_ACS_MEDIA_TOKEN_SECRET`: secret used for short-lived media URL tokens.
+- `CARIS_ACS_WEBHOOK_AUTH_REQUIRED` and `CARIS_ACS_WEBSOCKET_AUTH_REQUIRED`:
+  default to `true`; set to `false` only for local tunnel debugging paths where
+  ACS JWT headers are unavailable.
 
 Local development uses a tunnel that supports HTTPS and WSS, such as ngrok,
 Cloudflare Tunnel, or Azure Dev Tunnels. Production nginx routes ordinary HTTP
@@ -251,6 +257,8 @@ For linked callers, the account's existing data-use agreement governs persistent
 chat storage. For unlinked callers, CARIS must collect spoken consent before
 running a substantive anonymous conversation. If consent is not obtained, CARIS
 only explains how to link a phone number and ends the call.
+Unlinked call sessions start with `consent_status = 'pending'` and move to
+`spoken` or `declined` before any substantive anonymous chat turn is processed.
 
 ## One call, one chat
 
@@ -324,8 +332,9 @@ checks do not use the full patient-facing model.
 Phone-call STT has two stages:
 
 1. **Realtime partial transcription.** The media gateway streams PCM frames to an
-   OpenAI realtime transcription session for partial transcript deltas. These
-   deltas are used for turn-boundary judgment and operator diagnostics.
+   OpenAI realtime transcription session using `gpt-realtime-whisper` for
+   rolling transcript deltas. These deltas are used for turn-boundary judgment
+   and operator diagnostics.
 2. **Final utterance transcription.** Once the semantic gate marks the utterance
    complete, CARIS sends the complete buffered utterance to the existing
    high-accuracy OpenAI transcription path (`gpt-4o-transcribe`) and uses that
@@ -468,7 +477,7 @@ CREATE TABLE voice_call_sessions (
 	),
 	link_status text NOT NULL CHECK (link_status IN ('linked', 'unlinked')),
 	consent_status text NOT NULL CHECK (
-		consent_status IN ('account', 'spoken', 'declined', 'not_required')
+		consent_status IN ('account', 'spoken', 'declined', 'pending', 'not_required')
 	),
 	started_at timestamptz NOT NULL DEFAULT now(),
 	answered_at timestamptz,
@@ -540,9 +549,8 @@ Design decisions:
 - ACS processes call media as the telephony carrier/cloud service. OpenAI
   processes audio and text for STT, LLM gating/adaptation, chat generation, and
   TTS.
-- Before phone calling is enabled outside internal development, the Terms of
-  Service, Privacy Policy, and user-facing consent text/version metadata must be
-  updated to describe phone-number linking, phone-call audio processing,
+- The Terms of Service, Privacy Policy, and user-facing consent text/version
+  metadata describe phone-number linking, phone-call audio processing,
   transcript storage, unlinked-caller behavior, and the additional ACS telephony
   data flow.
 
@@ -559,8 +567,7 @@ validation:
 - ACS webhook JWT validation with current Microsoft signing keys, expected
   issuer/audience, and clock-skew handling.
 - Short-lived signed media tokens embedded in the ACS media `transport_url`.
-- WebSocket validation against the media token and ACS call/correlation headers
-  when available.
+- WebSocket validation against ACS JWTs and the media token.
 - Idempotency by ACS event ID and call/session identifiers.
 - No security, authorization, rate-limit, or abuse decision may key on client IP
   address.

@@ -148,6 +148,40 @@ CREATE INDEX user_data_consents_version_agreed_at_idx
 	ON user_data_consents (agreement_version, agreed_at DESC);
 ```
 
+## phone numbers
+
+Phone-call personalization uses account-linked phone numbers. Plaintext phone
+numbers are never persisted. Lookup uses a deterministic unkeyed SHA3-256 digest
+of the normalized E.164 number plus a masked display value.
+
+```sql
+CREATE TABLE user_phone_numbers (
+	phone_id char(64) PRIMARY KEY,
+	user_id char(64) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+	phone_number_digest char(64) NOT NULL UNIQUE,
+	phone_number_mask text NOT NULL CHECK (length(btrim(phone_number_mask)) > 0),
+	verified_at timestamptz NOT NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (updated_at >= created_at)
+);
+
+CREATE TABLE phone_number_link_attempts (
+	attempt_id char(64) PRIMARY KEY,
+	user_id char(64) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+	phone_number_digest char(64) NOT NULL,
+	phone_number_mask text NOT NULL CHECK (length(btrim(phone_number_mask)) > 0),
+	code_hash char(64) NOT NULL,
+	expires_at timestamptz NOT NULL,
+	verified_at timestamptz,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (expires_at > created_at),
+	CHECK (verified_at IS NULL OR verified_at >= created_at)
+);
+```
+
 ## chat_turn_observations
 
 One row per user message/assistant response unit.
@@ -527,6 +561,79 @@ window); per-row storage in `chat_turn_escalations` stays the durable review
 record.
 See `design_docs/escalation_monitoring.md` and `policies/admin_dashboard.md`.
 
+## voice_call_sessions and voice_call_turns
+
+Voice calls are observable at two levels: one session row per ACS phone call and
+one turn row per finalized caller utterance. The canonical medical/chat content
+still lives in `simple_chats` and `chat_turn_observations`; voice tables store
+telephony metadata, transcript hashes, spoken-response adaptation metadata, and
+interruption context.
+
+For unlinked callers, `consent_status = 'pending'` means the safety/consent
+disclosure has been played but no substantive anonymous chat turn has run yet.
+
+```sql
+CREATE TABLE voice_call_sessions (
+	voice_call_id char(64) PRIMARY KEY,
+	user_id char(64) REFERENCES users(user_id) ON DELETE SET NULL,
+	chat_id text REFERENCES simple_chats(chat_id) ON DELETE SET NULL,
+	phone_id char(64) REFERENCES user_phone_numbers(phone_id) ON DELETE SET NULL,
+	caller_phone_digest char(64),
+	caller_phone_mask text,
+	acs_server_call_id text,
+	acs_call_connection_id text,
+	acs_correlation_id text,
+	status text NOT NULL CHECK (
+		status IN (
+			'incoming', 'answered', 'media_connected', 'active',
+			'ending', 'ended', 'failed'
+		)
+	),
+	link_status text NOT NULL CHECK (link_status IN ('linked', 'unlinked')),
+	consent_status text NOT NULL CHECK (
+		consent_status IN ('account', 'spoken', 'declined', 'pending', 'not_required')
+	),
+	started_at timestamptz NOT NULL DEFAULT now(),
+	answered_at timestamptz,
+	ended_at timestamptz,
+	details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (ended_at IS NULL OR ended_at >= started_at)
+);
+
+CREATE TABLE voice_call_turns (
+	voice_turn_id char(64) PRIMARY KEY,
+	voice_call_id char(64) NOT NULL REFERENCES voice_call_sessions(voice_call_id) ON DELETE CASCADE,
+	turn_id char(64) REFERENCES chat_turn_observations(turn_id) ON DELETE SET NULL,
+	turn_idx integer NOT NULL CHECK (turn_idx >= 0),
+	transcript_hash char(64) NOT NULL,
+	transcript_logging_mode text NOT NULL CHECK (transcript_logging_mode IN ('sha3_256', 'plaintext')),
+	transcript_text text,
+	spoken_response_hash char(64),
+	spoken_response_logging_mode text CHECK (spoken_response_logging_mode IN ('sha3_256', 'plaintext')),
+	spoken_response_text text,
+	spoken_response_interrupted boolean NOT NULL DEFAULT false,
+	spoken_response_delivered_chars integer CHECK (
+		spoken_response_delivered_chars IS NULL OR spoken_response_delivered_chars >= 0
+	),
+	spoken_response_delivered_text text,
+	started_at timestamptz NOT NULL DEFAULT now(),
+	completed_at timestamptz,
+	details jsonb NOT NULL DEFAULT '{}'::jsonb,
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	CHECK (transcript_logging_mode = 'plaintext' OR transcript_text IS NULL),
+	CHECK (
+		spoken_response_text IS NULL
+		OR spoken_response_logging_mode IS NOT DISTINCT FROM 'plaintext'
+	),
+	CHECK (
+		spoken_response_delivered_text IS NULL
+		OR spoken_response_logging_mode IS NOT DISTINCT FROM 'plaintext'
+	),
+	UNIQUE (voice_call_id, turn_idx)
+);
+```
+
 ## supporting indexes
 
 Create indexes for dashboard and review queries over user timelines, status queues, escalation queues, low-confidence/low-agreement review, retrieval/source analytics, text review, and RAG lookup.
@@ -534,6 +641,10 @@ Create indexes for dashboard and review queries over user timelines, status queu
 ```sql
 CREATE INDEX chat_turn_observations_user_started_at_idx ON chat_turn_observations (user_id, started_at DESC);
 CREATE INDEX user_data_consents_version_agreed_at_idx ON user_data_consents (agreement_version, agreed_at DESC);
+CREATE INDEX user_phone_numbers_user_verified_at_idx ON user_phone_numbers (user_id, verified_at DESC);
+CREATE INDEX phone_number_link_attempts_digest_idx ON phone_number_link_attempts (phone_number_digest);
+CREATE INDEX phone_number_link_attempts_user_created_at_idx ON phone_number_link_attempts (user_id, created_at DESC);
+CREATE INDEX phone_number_link_attempts_expires_at_idx ON phone_number_link_attempts (expires_at);
 CREATE INDEX user_personal_memories_user_updated_at_idx ON user_personal_memories (user_id, updated_at);
 CREATE INDEX simple_chat_summaries_updated_at_idx ON simple_chat_summaries (updated_at DESC);
 CREATE INDEX chat_turn_observations_status_started_at_idx ON chat_turn_observations (status, started_at DESC);
@@ -541,6 +652,11 @@ CREATE INDEX chat_turn_observations_llm_cost_idx ON chat_turn_observations ((((N
 CREATE INDEX chat_turn_escalations_review_status_created_at_idx ON chat_turn_escalations (review_status, created_at DESC);
 CREATE INDEX chat_turn_escalations_type_status_created_at_idx ON chat_turn_escalations (escalation_type, review_status, created_at DESC);
 CREATE INDEX chat_turn_escalations_turn_id_idx ON chat_turn_escalations (turn_id);
+CREATE INDEX voice_call_sessions_user_started_at_idx ON voice_call_sessions (user_id, started_at DESC);
+CREATE INDEX voice_call_sessions_status_started_at_idx ON voice_call_sessions (status, started_at DESC);
+CREATE INDEX voice_call_sessions_acs_connection_idx ON voice_call_sessions (acs_call_connection_id);
+CREATE INDEX voice_call_sessions_acs_correlation_idx ON voice_call_sessions (acs_correlation_id);
+CREATE INDEX voice_call_turns_call_turn_idx ON voice_call_turns (voice_call_id, turn_idx);
 CREATE INDEX chat_turn_themes_turn_id_idx ON chat_turn_themes (turn_id);
 CREATE INDEX chat_turn_themes_theme_key_idx ON chat_turn_themes (theme_key);
 CREATE INDEX chat_turn_themes_primary_theme_idx ON chat_turn_themes (is_primary, theme_key);

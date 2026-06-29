@@ -29,27 +29,30 @@ product/UX design.
 
 Phone-call realtime partial transcription is the approved exception described in
 `design_docs/phone_calls.md` and `policies/concurrency.md`: the dedicated call
-media gateway may use streaming audio so CARIS can own patient-friendly turn
-taking. The final canonical utterance transcript for a phone turn still uses the
+media gateway may use streaming audio with `REALTIME_TRANSCRIPTION_MODEL`
+(`gpt-realtime-whisper`) so CARIS can own patient-friendly turn taking. The
+final canonical utterance transcript for a phone turn still uses the
 high-accuracy `backend.transcription.transcribe_audio` path before entering
-SimpleChat. Any realtime transcription client used by the media gateway must
-have its own canonical backend entry point before implementation; do not call
-OpenAI audio/realtime APIs ad hoc from call-control code.
+SimpleChat. The media gateway uses `backend.realtime_transcription` as the
+canonical realtime transcription entry point; do not call OpenAI audio/realtime
+APIs ad hoc from call-control code.
 
-All text-to-speech synthesis calls must go through
-`backend.tts.synthesize_speech`. Synthesis uses the OpenAI speech endpoint
-(`/v1/audio/speech`) with the pinned `TTS_MODEL` (`gpt-4o-mini-tts`). It is also
-**not** a generative completion call, so it does not go through
-`generate_structured_llm_response`. CARIS requests the complete audio file
-(non-streaming) and serves it through a background job, not a held-open response
-(`policies/concurrency.md` Rule 5). Do not call `client.audio.speech...`
-directly elsewhere. See `design_docs/tts.md` for the product/UX design.
+Browser text-to-speech synthesis calls must go through
+`backend.tts.synthesize_speech`. Browser synthesis uses the OpenAI speech
+endpoint (`/v1/audio/speech`) with the pinned `TTS_MODEL`
+(`gpt-4o-mini-tts`). It is also **not** a generative completion call, so it does
+not go through `generate_structured_llm_response`. CARIS requests the complete
+audio file (non-streaming) and serves it through a background job, not a
+held-open response (`policies/concurrency.md` Rule 5). Do not call
+`client.audio.speech...` directly elsewhere. See `design_docs/tts.md` for the
+product/UX design.
 
 Phone-call playback is the approved streaming TTS exception described in
 `design_docs/phone_calls.md`: the media gateway may request OpenAI TTS in a
 streamable PCM format and forward chunks to ACS over the call media WebSocket.
-That path must also have a canonical backend entry point; browser TTS remains
-non-streaming and continues to use `backend.tts.synthesize_speech`.
+That path uses the canonical `backend.tts.stream_speech_pcm_chunks` entry point;
+browser TTS remains non-streaming and continues to use
+`backend.tts.synthesize_speech`.
 
 ## Model Tiers
 
@@ -57,19 +60,24 @@ non-streaming and continues to use `backend.tts.synthesize_speech`.
 | --- | --- | --- | --- |
 | `rag_ingestion` | `gpt-5.4-mini-2026-03-17` | `"none"` | Offline chunk QA/completion generation. |
 | `user_facing` | `gpt-5.4-2026-03-05` | `"low"` | SimpleChat and future user-facing or agentic flows. |
+| `voice_control` | `gpt-5.4-mini-2026-03-17` | `"none"` | Phone-call turn-boundary gating. |
+| `voice_response` | `gpt-5.4-mini-2026-03-17` | `"none"` | Phone-ready response adaptation after canonical SimpleChat turns. |
 
 RAG ingestion is fixed-input structured generation, so it uses the cheaper mini
 model with no reasoning. User-facing chat uses GPT-5.4 with low reasoning to
 reduce patient-visible turn latency while retaining reasoning support for
 multi-step tool use.
+Phone-call gating and response adaptation are strict-schema, bounded
+transformations around the canonical SimpleChat turn, so they use the cheaper
+mini model with no reasoning.
 
 Pinned model names live in `config.py`; tier behavior lives in `backend/llm.py`.
 Changing either is a policy change and this file must be updated in the same
 change.
 
 Phone-call turn-boundary gating and spoken-response adaptation are generative
-LLM calls. When implemented, their voice-specific tiers must be added here,
-configured in `config.py` / `backend/llm.py`, and routed through
+LLM calls. They use the voice-specific tiers above, are configured in
+`config.py` / `backend/llm.py`, and must be routed through
 `generate_structured_llm_response` with strict schemas.
 
 CARIS intentionally remains pinned to the GPT-5.4 series even though OpenAI's

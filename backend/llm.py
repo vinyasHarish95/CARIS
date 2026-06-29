@@ -19,6 +19,10 @@ fixed chunk, so there is no benefit to chain-of-thought.
 Uses GPT-5.4 with reasoning effort `low` to reduce turn latency while retaining
 reasoning support for multi-step tool use.
 
+`"voice_control"` and `"voice_response"`: phone-call control/adaptation passes.
+Both use mini with no reasoning because they are frequent, strict-schema,
+bounded transformations around a canonical SimpleChat turn.
+
 Callers supply the parts that vary: tier, instructions, input messages or
 text, the JSON schema, the schema name, and the per-call
 `max_output_tokens`. Everything else is enforced here.
@@ -42,6 +46,8 @@ from config import (
 	OPENAI_SERVICE_TIER_ENV,
 	RAG_INGESTION_LLM_MODEL,
 	USER_FACING_LLM_MODEL,
+	VOICE_CONTROL_LLM_MODEL,
+	VOICE_RESPONSE_LLM_MODEL,
 )
 from values import (
 	OPENAI_SERVICE_TIER_COST_MULTIPLIERS,
@@ -60,9 +66,11 @@ GPT_5_4_MODEL_PREFIX: str = "gpt-5.4"
 # explicit value; these are documented here as the single source of truth.
 SIMPLE_CHAT_MAX_OUTPUT_TOKENS: int = 8192
 AUGMENTATION_MAX_OUTPUT_TOKENS: int = 16_384
+VOICE_GATE_MAX_OUTPUT_TOKENS: int = 512
+VOICE_RESPONSE_MAX_OUTPUT_TOKENS: int = 2048
 
 
-LLMTier = Literal["rag_ingestion", "user_facing"]
+LLMTier = Literal["rag_ingestion", "user_facing", "voice_control", "voice_response"]
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +98,18 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 		model=USER_FACING_LLM_MODEL,
 		reasoning_effort="low",
 		include_encrypted_reasoning=True,
+		service_tier_env=OPENAI_SERVICE_TIER_ENV,
+	),
+	"voice_control": _LLMTierConfig(
+		model=VOICE_CONTROL_LLM_MODEL,
+		reasoning_effort="none",
+		include_encrypted_reasoning=False,
+		service_tier_env=OPENAI_SERVICE_TIER_ENV,
+	),
+	"voice_response": _LLMTierConfig(
+		model=VOICE_RESPONSE_LLM_MODEL,
+		reasoning_effort="none",
+		include_encrypted_reasoning=False,
 		service_tier_env=OPENAI_SERVICE_TIER_ENV,
 	),
 }

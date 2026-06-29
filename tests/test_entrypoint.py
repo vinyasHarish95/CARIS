@@ -52,6 +52,8 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	user_onboarding="test_entrypoint_user_onboarding",
 	fast_track_users="test_entrypoint_fast_track_users",
 	user_data_consents="test_entrypoint_user_data_consents",
+	user_phone_numbers="test_entrypoint_user_phone_numbers",
+	phone_number_link_attempts="test_entrypoint_phone_number_link_attempts",
 	user_global_memories="test_entrypoint_user_global_memories",
 	user_personal_memories="test_entrypoint_user_personal_memories",
 	simple_chats="test_entrypoint_simple_chats",
@@ -69,6 +71,8 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_turn_evaluations="test_entrypoint_chat_turn_evaluations",
 	chat_turn_themes="test_entrypoint_chat_turn_themes",
 	chat_turn_escalations="test_entrypoint_chat_turn_escalations",
+	voice_call_sessions="test_entrypoint_voice_call_sessions",
+	voice_call_turns="test_entrypoint_voice_call_turns",
 	admin_dashboard_preferences="test_entrypoint_admin_dashboard_preferences",
 )
 
@@ -123,7 +127,7 @@ def test_terms_and_privacy_pages_render_and_substitute_contact_email() -> None:
 	# verbatim in the response body.
 	assert "CARIS Terms of Service" in terms_body
 	assert "CARIS Privacy Policy" in privacy_body
-	assert "We last updated this Policy on June 23, 2026." in privacy_body
+	assert "We last updated this Policy on June 29, 2026." in privacy_body
 	# The {{CONTACT_EMAIL}} token is substituted with the configured address.
 	assert CONTACT_EMAIL in terms_body
 	assert CONTACT_EMAIL in privacy_body

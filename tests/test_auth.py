@@ -60,6 +60,8 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	user_onboarding="test_auth_user_onboarding",
 	fast_track_users="test_auth_fast_track_users",
 	user_data_consents="test_auth_user_data_consents",
+	user_phone_numbers="test_auth_user_phone_numbers",
+	phone_number_link_attempts="test_auth_phone_number_link_attempts",
 	user_global_memories="test_auth_user_global_memories",
 	user_personal_memories="test_auth_user_personal_memories",
 	simple_chats="test_auth_simple_chats",
@@ -77,6 +79,8 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_turn_evaluations="test_auth_chat_turn_evaluations",
 	chat_turn_themes="test_auth_chat_turn_themes",
 	chat_turn_escalations="test_auth_chat_turn_escalations",
+	voice_call_sessions="test_auth_voice_call_sessions",
+	voice_call_turns="test_auth_voice_call_turns",
 	admin_dashboard_preferences="test_auth_admin_dashboard_preferences",
 )
 

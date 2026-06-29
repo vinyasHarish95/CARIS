@@ -62,6 +62,13 @@ Run the backend entrypoint with:
 uv run python -m backend.entrypoint
 ```
 
+When ACS phone calling is enabled, run the raw WebSocket media gateway as a
+sibling process:
+
+```powershell
+uv run python -m backend.voice_media_gateway
+```
+
 CARIS uses uv for Python dependency and environment management. Project
 dependencies live in `pyproject.toml` with exact version pins, and the committed
 `uv.lock` records the resolved environment used for reproducible installs.

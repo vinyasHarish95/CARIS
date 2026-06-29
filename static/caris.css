@@ -456,6 +456,17 @@ md-checkbox {
 	margin: 0;
 }
 
+.account-phone-list {
+	display: grid;
+	gap: 12px;
+	margin-bottom: 20px;
+}
+
+.account-phone-row {
+	align-items: center;
+	grid-template-columns: minmax(0, 1fr) auto;
+}
+
 .account-memory-section {
 	display: grid;
 	gap: 16px;

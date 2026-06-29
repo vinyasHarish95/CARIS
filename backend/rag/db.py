@@ -97,6 +97,8 @@ class ObservabilityTableNames:
 	user_onboarding: str = "user_onboarding"
 	fast_track_users: str = "fast_track_users"
 	user_data_consents: str = "user_data_consents"
+	user_phone_numbers: str = "user_phone_numbers"
+	phone_number_link_attempts: str = "phone_number_link_attempts"
 	user_global_memories: str = "user_global_memories"
 	user_personal_memories: str = "user_personal_memories"
 	simple_chats: str = "simple_chats"
@@ -114,6 +116,8 @@ class ObservabilityTableNames:
 	chat_turn_evaluations: str = "chat_turn_evaluations"
 	chat_turn_themes: str = "chat_turn_themes"
 	chat_turn_escalations: str = "chat_turn_escalations"
+	voice_call_sessions: str = "voice_call_sessions"
+	voice_call_turns: str = "voice_call_turns"
 	admin_dashboard_preferences: str = "admin_dashboard_preferences"
 
 	def validate(self) -> None:
@@ -124,6 +128,8 @@ class ObservabilityTableNames:
 			self.user_onboarding,
 			self.fast_track_users,
 			self.user_data_consents,
+			self.user_phone_numbers,
+			self.phone_number_link_attempts,
 			self.user_global_memories,
 			self.user_personal_memories,
 			self.simple_chats,
@@ -141,6 +147,8 @@ class ObservabilityTableNames:
 			self.chat_turn_evaluations,
 			self.chat_turn_themes,
 			self.chat_turn_escalations,
+			self.voice_call_sessions,
+			self.voice_call_turns,
 			self.admin_dashboard_preferences,
 		):
 			if not _IDENTIFIER_RE.fullmatch(table_name):
@@ -431,6 +439,8 @@ def initialize_observability_schema(
 		for migration_sql in _migrate_users_table_sql(tables):
 			conn.execute(migration_sql)
 		conn.execute(_create_user_data_consents_table_sql(tables))
+		conn.execute(_create_user_phone_numbers_table_sql(tables))
+		conn.execute(_create_phone_number_link_attempts_table_sql(tables))
 		conn.execute(_create_user_global_memories_table_sql(tables))
 		conn.execute(_create_user_personal_memories_table_sql(tables))
 		for migration_sql in _migrate_user_memory_tables_sql(tables):
@@ -466,6 +476,8 @@ def initialize_observability_schema(
 		conn.execute(_create_chat_turn_escalations_table_sql(tables))
 		for migration_sql in _migrate_chat_turn_escalations_sql(tables):
 			conn.execute(migration_sql)
+		conn.execute(_create_voice_call_sessions_table_sql(tables))
+		conn.execute(_create_voice_call_turns_table_sql(tables))
 		conn.execute(_create_admin_dashboard_preferences_table_sql(tables))
 		for migration_sql in _migrate_admin_dashboard_preferences_sql(tables):
 			conn.execute(migration_sql)
@@ -679,6 +691,8 @@ def drop_observability_schema(
 	def _drop(conn: Connection) -> None:
 		for table_name in (
 			tables.admin_dashboard_preferences,
+			tables.voice_call_turns,
+			tables.voice_call_sessions,
 			tables.chat_response_claim_citations,
 			tables.chat_turn_escalations,
 			tables.chat_turn_themes,
@@ -697,6 +711,8 @@ def drop_observability_schema(
 			tables.user_personal_memories,
 			tables.user_global_memories,
 			tables.user_data_consents,
+			tables.phone_number_link_attempts,
+			tables.user_phone_numbers,
 			tables.fast_track_users,
 			tables.user_onboarding,
 			tables.user_emails,
@@ -750,6 +766,8 @@ def observability_schema_exists(
 		tables.user_onboarding,
 		tables.fast_track_users,
 		tables.user_data_consents,
+		tables.user_phone_numbers,
+		tables.phone_number_link_attempts,
 		tables.user_global_memories,
 		tables.user_personal_memories,
 		tables.simple_chats,
@@ -767,6 +785,8 @@ def observability_schema_exists(
 		tables.chat_turn_evaluations,
 		tables.chat_turn_themes,
 		tables.chat_turn_escalations,
+		tables.voice_call_sessions,
+		tables.voice_call_turns,
 		tables.admin_dashboard_preferences,
 	)
 	def _exists(conn: Connection) -> bool:
@@ -920,6 +940,27 @@ def _observability_required_columns(
 			"agreed_at",
 			"agreement_version",
 			"agreement_text",
+			"caris_version",
+		),
+		tables.user_phone_numbers: (
+			"phone_id",
+			"user_id",
+			"phone_number_digest",
+			"phone_number_mask",
+			"verified_at",
+			"created_at",
+			"updated_at",
+			"caris_version",
+		),
+		tables.phone_number_link_attempts: (
+			"attempt_id",
+			"user_id",
+			"phone_number_digest",
+			"phone_number_mask",
+			"code_hash",
+			"expires_at",
+			"verified_at",
+			"created_at",
 			"caris_version",
 		),
 		tables.user_global_memories: (
@@ -1136,6 +1177,44 @@ def _observability_required_columns(
 			"reviewer_user_id",
 			"review_notes",
 			"created_at",
+			"caris_version",
+		),
+		tables.voice_call_sessions: (
+			"voice_call_id",
+			"user_id",
+			"chat_id",
+			"phone_id",
+			"caller_phone_digest",
+			"caller_phone_mask",
+			"acs_server_call_id",
+			"acs_call_connection_id",
+			"acs_correlation_id",
+			"status",
+			"link_status",
+			"consent_status",
+			"started_at",
+			"answered_at",
+			"ended_at",
+			"details",
+			"caris_version",
+		),
+		tables.voice_call_turns: (
+			"voice_turn_id",
+			"voice_call_id",
+			"turn_id",
+			"turn_idx",
+			"transcript_hash",
+			"transcript_logging_mode",
+			"transcript_text",
+			"spoken_response_hash",
+			"spoken_response_logging_mode",
+			"spoken_response_text",
+			"spoken_response_interrupted",
+			"spoken_response_delivered_chars",
+			"spoken_response_delivered_text",
+			"started_at",
+			"completed_at",
+			"details",
 			"caris_version",
 		),
 		tables.admin_dashboard_preferences: (
@@ -1414,6 +1493,55 @@ def _create_user_data_consents_table_sql(
 		"""
 	).format(
 		sql.Identifier(tables.user_data_consents),
+		sql.Identifier(tables.users),
+	)
+
+
+def _create_user_phone_numbers_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			phone_id char(64) PRIMARY KEY,
+			user_id char(64) NOT NULL REFERENCES {}(user_id) ON DELETE CASCADE,
+			phone_number_digest char(64) NOT NULL UNIQUE,
+			phone_number_mask text NOT NULL CHECK (
+				length(btrim(phone_number_mask)) > 0
+			),
+			verified_at timestamptz NOT NULL,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (updated_at >= created_at)
+		)
+		"""
+	).format(sql.Identifier(tables.user_phone_numbers), sql.Identifier(tables.users))
+
+
+def _create_phone_number_link_attempts_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			attempt_id char(64) PRIMARY KEY,
+			user_id char(64) NOT NULL REFERENCES {}(user_id) ON DELETE CASCADE,
+			phone_number_digest char(64) NOT NULL,
+			phone_number_mask text NOT NULL CHECK (
+				length(btrim(phone_number_mask)) > 0
+			),
+			code_hash char(64) NOT NULL,
+			expires_at timestamptz NOT NULL,
+			verified_at timestamptz,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (expires_at > created_at),
+			CHECK (verified_at IS NULL OR verified_at >= created_at)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.phone_number_link_attempts),
 		sql.Identifier(tables.users),
 	)
 
@@ -2502,6 +2630,97 @@ def _migrate_chat_turn_escalations_sql(
 	)
 
 
+def _create_voice_call_sessions_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			voice_call_id char(64) PRIMARY KEY,
+			user_id char(64) REFERENCES {}(user_id) ON DELETE SET NULL,
+			chat_id text REFERENCES {}(chat_id) ON DELETE SET NULL,
+			phone_id char(64) REFERENCES {}(phone_id) ON DELETE SET NULL,
+			caller_phone_digest char(64),
+			caller_phone_mask text,
+			acs_server_call_id text,
+			acs_call_connection_id text,
+			acs_correlation_id text,
+			status text NOT NULL CHECK (
+				status IN (
+					'incoming', 'answered', 'media_connected', 'active',
+					'ending', 'ended', 'failed'
+				)
+			),
+			link_status text NOT NULL CHECK (link_status IN ('linked', 'unlinked')),
+			consent_status text NOT NULL CHECK (
+				consent_status IN ('account', 'spoken', 'declined', 'pending', 'not_required')
+			),
+			started_at timestamptz NOT NULL DEFAULT now(),
+			answered_at timestamptz,
+			ended_at timestamptz,
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (ended_at IS NULL OR ended_at >= started_at)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.voice_call_sessions),
+		sql.Identifier(tables.users),
+		sql.Identifier(tables.simple_chats),
+		sql.Identifier(tables.user_phone_numbers),
+	)
+
+
+def _create_voice_call_turns_table_sql(
+	tables: ObservabilityTableNames,
+) -> sql.Composed:
+	return sql.SQL(
+		"""
+		CREATE TABLE IF NOT EXISTS {} (
+			voice_turn_id char(64) PRIMARY KEY,
+			voice_call_id char(64) NOT NULL REFERENCES {}(voice_call_id)
+				ON DELETE CASCADE,
+			turn_id char(64) REFERENCES {}(turn_id) ON DELETE SET NULL,
+			turn_idx integer NOT NULL CHECK (turn_idx >= 0),
+			transcript_hash char(64) NOT NULL,
+			transcript_logging_mode text NOT NULL CHECK (
+				transcript_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			transcript_text text,
+			spoken_response_hash char(64),
+			spoken_response_logging_mode text CHECK (
+				spoken_response_logging_mode IN ('sha3_256', 'plaintext')
+			),
+			spoken_response_text text,
+			spoken_response_interrupted boolean NOT NULL DEFAULT false,
+			spoken_response_delivered_chars integer CHECK (
+				spoken_response_delivered_chars IS NULL
+				OR spoken_response_delivered_chars >= 0
+			),
+			spoken_response_delivered_text text,
+			started_at timestamptz NOT NULL DEFAULT now(),
+			completed_at timestamptz,
+			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+			CHECK (transcript_logging_mode = 'plaintext' OR transcript_text IS NULL),
+			CHECK (
+				spoken_response_text IS NULL
+				OR spoken_response_logging_mode IS NOT DISTINCT FROM 'plaintext'
+			),
+			CHECK (
+				spoken_response_delivered_text IS NULL
+				OR spoken_response_logging_mode IS NOT DISTINCT FROM 'plaintext'
+			),
+			UNIQUE (voice_call_id, turn_idx)
+		)
+		"""
+	).format(
+		sql.Identifier(tables.voice_call_turns),
+		sql.Identifier(tables.voice_call_sessions),
+		sql.Identifier(tables.chat_turn_observations),
+	)
+
+
 def _create_admin_dashboard_preferences_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
@@ -2970,6 +3189,22 @@ def _create_observability_index_sql(
 			sql.Identifier(f"{tables.user_data_consents}_version_agreed_at_idx"),
 			sql.Identifier(tables.user_data_consents),
 		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id, verified_at DESC)").format(
+			sql.Identifier(f"{tables.user_phone_numbers}_user_verified_at_idx"),
+			sql.Identifier(tables.user_phone_numbers),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (phone_number_digest)").format(
+			sql.Identifier(f"{tables.phone_number_link_attempts}_digest_idx"),
+			sql.Identifier(tables.phone_number_link_attempts),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id, created_at DESC)").format(
+			sql.Identifier(f"{tables.phone_number_link_attempts}_user_created_at_idx"),
+			sql.Identifier(tables.phone_number_link_attempts),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (expires_at)").format(
+			sql.Identifier(f"{tables.phone_number_link_attempts}_expires_at_idx"),
+			sql.Identifier(tables.phone_number_link_attempts),
+		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id, updated_at)").format(
 			sql.Identifier(f"{tables.user_global_memories}_user_updated_at_idx"),
 			sql.Identifier(tables.user_global_memories),
@@ -3136,5 +3371,25 @@ def _create_observability_index_sql(
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (escalation_type, review_status, created_at DESC)").format(
 			sql.Identifier(f"{tables.chat_turn_escalations}_type_status_created_at_idx"),
 			sql.Identifier(tables.chat_turn_escalations),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (user_id, started_at DESC)").format(
+			sql.Identifier(f"{tables.voice_call_sessions}_user_started_at_idx"),
+			sql.Identifier(tables.voice_call_sessions),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (status, started_at DESC)").format(
+			sql.Identifier(f"{tables.voice_call_sessions}_status_started_at_idx"),
+			sql.Identifier(tables.voice_call_sessions),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (acs_call_connection_id)").format(
+			sql.Identifier(f"{tables.voice_call_sessions}_acs_connection_idx"),
+			sql.Identifier(tables.voice_call_sessions),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (acs_correlation_id)").format(
+			sql.Identifier(f"{tables.voice_call_sessions}_acs_correlation_idx"),
+			sql.Identifier(tables.voice_call_sessions),
+		),
+		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (voice_call_id, turn_idx)").format(
+			sql.Identifier(f"{tables.voice_call_turns}_call_turn_idx"),
+			sql.Identifier(tables.voice_call_turns),
 		),
 	)

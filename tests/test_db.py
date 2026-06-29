@@ -38,6 +38,8 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	user_onboarding="test_user_onboarding",
 	fast_track_users="test_fast_track_users",
 	user_data_consents="test_user_data_consents",
+	user_phone_numbers="test_user_phone_numbers",
+	phone_number_link_attempts="test_phone_number_link_attempts",
 	user_global_memories="test_user_global_memories",
 	user_personal_memories="test_user_personal_memories",
 	simple_chats="test_simple_chats",
@@ -55,6 +57,8 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	chat_turn_evaluations="test_chat_turn_evaluations",
 	chat_turn_themes="test_chat_turn_themes",
 	chat_turn_escalations="test_chat_turn_escalations",
+	voice_call_sessions="test_voice_call_sessions",
+	voice_call_turns="test_voice_call_turns",
 	admin_dashboard_preferences="test_admin_dashboard_preferences",
 )
 
@@ -403,6 +407,10 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 			f"{TEST_OBSERVABILITY_TABLES.users}_role_idx",
 			f"{TEST_OBSERVABILITY_TABLES.user_profiles}_name_idx",
 			f"{TEST_OBSERVABILITY_TABLES.user_data_consents}_version_agreed_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.user_phone_numbers}_user_verified_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.phone_number_link_attempts}_digest_idx",
+			f"{TEST_OBSERVABILITY_TABLES.phone_number_link_attempts}_user_created_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.phone_number_link_attempts}_expires_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.user_global_memories}_user_updated_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.user_personal_memories}_user_updated_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.fast_track_users}_created_at_idx",
@@ -442,6 +450,11 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_review_status_created_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_type_status_created_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_created_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_user_started_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_status_started_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_acs_connection_idx",
+			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_acs_correlation_idx",
+			f"{TEST_OBSERVABILITY_TABLES.voice_call_turns}_call_turn_idx",
 		}
 
 		with connect_rag() as conn:

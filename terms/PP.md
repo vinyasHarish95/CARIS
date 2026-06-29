@@ -1,6 +1,6 @@
 # CARIS Privacy Policy
 
-**Effective:** June 23, 2026
+**Effective:** June 29, 2026
 
 This Policy is only applicable for individuals in Canada.
 
@@ -52,6 +52,13 @@ Central datacentre (the "Platform"), which lets you interact with the chatbot an
 view your previous chat history. When you use the Platform, we store your
 information, including your chat history.
 
+CARIS may also let you call an Azure Communication Services phone number to use
+the chatbot by voice. A phone call is treated as a CARIS conversation. If your
+phone number is linked to your account, the call may be personalized using your
+account information, memory, and prior chat context. If it is not linked, CARIS
+will tell you that the call is not personalized and will ask for consent before
+continuing a non-personalized call.
+
 In the future, we may also work with healthcare providers, clinics, hospitals,
 and other organizations that hold your health information (each a "Custodian") --
 for example, to share chatbot history or escalations with your care team. If and
@@ -85,6 +92,11 @@ create an account to use our Services or when you communicate with us:
 - **User Content:** We collect the Personal Information you provide as input to
   our Services ("Content"), such as the messages you type or dictate by voice to
   the chatbot.
+- **Phone Calling Information:** If you link a phone number or call CARIS, we
+  process your phone number for lookup and verification, call audio transiently
+  for transcription and spoken response generation, call transcripts, spoken
+  CARIS responses, call timing, and telephony metadata needed to operate the
+  phone service.
 - **Communication Information:** If you communicate with us, such as by email, we
   may collect Personal Information like your name, email address, and the
   contents of your messages ("Communication Information").
@@ -117,6 +129,8 @@ We use the Personal Information you provide to us:
 - to create and administer accounts;
 - to allow you to use interactive features of our Platform and to personalize
   your experience (including remembering surgery information and preferences);
+- to provide phone-call access, verify linked phone numbers, and personalize
+  calls from verified numbers;
 - to monitor, analyze, and improve our Platform;
 - to recommend specific features on our Platform;
 - to develop new features, products, and services;
@@ -145,9 +159,10 @@ and conduct research.
 We may disclose the Personal Information you provide to us:
 
 - to healthcare providers designated by you;
-- to our service providers and processors (such as our cloud-hosting and AI
-  providers) that handle information on our behalf to operate and improve the
-  Services, under appropriate confidentiality and data-protection obligations;
+- to our service providers and processors (such as our cloud-hosting, telephony,
+  and AI providers) that handle information on our behalf to operate and improve
+  the Services, under appropriate confidentiality and data-protection
+  obligations;
 - to comply with any court order, law, or legal process, including to respond to
   any government or regulatory request, in accordance with applicable law;
 - to enforce or apply our Terms of Service and other agreements; and
@@ -175,6 +190,11 @@ and is retained by OpenAI only for a limited period (up to 30 days) for abuse an
 misuse monitoring, after which it is deleted, subject to any legal retention
 requirements.
 
+CARIS does not persist raw call audio by default. Call audio is processed
+transiently to create a transcript and spoken response. Phone numbers are stored
+only as deterministic digests plus masked display values, together with
+verification metadata.
+
 We retain the Personal Information in your account until you delete your account.
 You may delete your account at any time from your account page in CARIS.
 
@@ -200,6 +220,12 @@ passwords, up-to-date software, and firewalls -- are followed. Data between a
 participant's browser and CARIS's backend is encrypted in transit with TLS, and
 the database is inaccessible to the public. Access to the VM instance is only
 available to the research team, and access over SSH is encrypted.
+
+Phone calls use Azure Communication Services for telephony transport and call
+control. Call transcripts and related CARIS application records are stored in
+the same application database described above. OpenAI processes call audio and
+text for transcription, model responses, turn-boundary decisions, spoken-response
+adaptation, and speech synthesis.
 
 ## Your Security
 
@@ -258,7 +284,7 @@ Commissioner of Ontario.
 
 ## Changes to This Policy
 
-We last updated this Policy on June 23, 2026. We reserve the right to amend this
+We last updated this Policy on June 29, 2026. We reserve the right to amend this
 Policy at any time to account for changes in applicable law or our practices. It
 is our policy to post any changes we make to this Policy on this page. It is your
 responsibility to periodically review this Policy to ensure you remain aware of

@@ -71,7 +71,8 @@ See `design_docs/chat.md`.
 
 Speech-to-text voice input for the chat composer is described in
 `design_docs/stt.md`, and text-to-speech playback of CARIS responses in
-`design_docs/tts.md`.
+`design_docs/tts.md`. The inbound phone-call interface over Azure
+Communication Services is described in `design_docs/phone_calls.md`.
 
 ---
 

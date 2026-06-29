@@ -23,9 +23,18 @@ transcriptions endpoint (`/v1/audio/transcriptions`) with the pinned
 completion call, so it does not go through `generate_structured_llm_response`
 and is not subject to the structured-output / Responses settings below. CARIS
 uses a single non-streaming transcription request (`policies/concurrency.md`
-Rule 5 forbids keep-alive transports for product flows). Do not call
-`client.audio...` directly elsewhere. See `design_docs/stt.md` for the
+Rule 5 forbids keep-alive transports for ordinary browser product flows). Do
+not call `client.audio...` directly elsewhere. See `design_docs/stt.md` for the
 product/UX design.
+
+Phone-call realtime partial transcription is the approved exception described in
+`design_docs/phone_calls.md` and `policies/concurrency.md`: the dedicated call
+media gateway may use streaming audio so CARIS can own patient-friendly turn
+taking. The final canonical utterance transcript for a phone turn still uses the
+high-accuracy `backend.transcription.transcribe_audio` path before entering
+SimpleChat. Any realtime transcription client used by the media gateway must
+have its own canonical backend entry point before implementation; do not call
+OpenAI audio/realtime APIs ad hoc from call-control code.
 
 All text-to-speech synthesis calls must go through
 `backend.tts.synthesize_speech`. Synthesis uses the OpenAI speech endpoint
@@ -35,6 +44,12 @@ All text-to-speech synthesis calls must go through
 (non-streaming) and serves it through a background job, not a held-open response
 (`policies/concurrency.md` Rule 5). Do not call `client.audio.speech...`
 directly elsewhere. See `design_docs/tts.md` for the product/UX design.
+
+Phone-call playback is the approved streaming TTS exception described in
+`design_docs/phone_calls.md`: the media gateway may request OpenAI TTS in a
+streamable PCM format and forward chunks to ACS over the call media WebSocket.
+That path must also have a canonical backend entry point; browser TTS remains
+non-streaming and continues to use `backend.tts.synthesize_speech`.
 
 ## Model Tiers
 
@@ -51,6 +66,11 @@ multi-step tool use.
 Pinned model names live in `config.py`; tier behavior lives in `backend/llm.py`.
 Changing either is a policy change and this file must be updated in the same
 change.
+
+Phone-call turn-boundary gating and spoken-response adaptation are generative
+LLM calls. When implemented, their voice-specific tiers must be added here,
+configured in `config.py` / `backend/llm.py`, and routed through
+`generate_structured_llm_response` with strict schemas.
 
 CARIS intentionally remains pinned to the GPT-5.4 series even though OpenAI's
 latest-model guidance highlights newer GPT-5.5 models because GPT-5.5 is built on a newer pretrained base model, so its behavior may not be as predictable as the GPT-5.x up to 5.4 series. Moving to GPT-5.5 is a task and test for another day.
@@ -178,5 +198,9 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/models/gpt-4o-transcribe>
 - Speech-to-text guide (transcription endpoint, formats, size cap):
   <https://developers.openai.com/api/docs/guides/speech-to-text>
+- Realtime transcription guide:
+  <https://developers.openai.com/api/docs/guides/realtime-transcription>
+- Text-to-speech guide:
+  <https://developers.openai.com/api/docs/guides/text-to-speech>
 - OpenAI Python SDK timeout and retry configuration:
   <https://github.com/openai/openai-python#timeouts>

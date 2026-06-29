@@ -49,6 +49,12 @@ Do not rely on native SSE, WebSockets, long polling, or another transport that
 requires a held-open request for core product behavior. Use short HTTP requests
 and polling so request threads stay available under concurrent browser activity.
 
+Approved exception: the ACS phone-call media gateway in
+`design_docs/phone_calls.md` may use raw WebSockets for realtime bidirectional
+call audio. This exception is limited to the dedicated media gateway; it must not
+run inside Waitress request threads, and ordinary browser-facing CARIS product
+flows continue to use short HTTP requests and polling.
+
 ---
 
 ## Sources
@@ -60,3 +66,5 @@ and polling so request threads stay available under concurrent browser activity.
   state: <https://docs.python.org/3.13/library/collections.html#collections.deque>
 - Waitress `serve` arguments for request-thread count and request header/body
   limits: <https://docs.pylonsproject.org/projects/waitress/en/v3.0.2/arguments.html>
+- Azure Communication Services bidirectional audio streaming over WebSockets:
+  <https://learn.microsoft.com/en-us/azure/communication-services/concepts/call-automation/audio-streaming-concept>

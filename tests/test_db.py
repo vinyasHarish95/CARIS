@@ -452,6 +452,7 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 			f"{TEST_OBSERVABILITY_TABLES.chat_turn_escalations}_created_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_user_started_at_idx",
 			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_status_started_at_idx",
+			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_incoming_context_hash_key",
 			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_acs_connection_idx",
 			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_acs_correlation_idx",
 			f"{TEST_OBSERVABILITY_TABLES.voice_call_turns}_call_turn_idx",
@@ -470,6 +471,45 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 				).fetchall()
 
 		assert {row[0] for row in rows} == expected_indexes
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_voice_call_session_migration_drops_direct_context_index() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		old_index_name = f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_incoming_context_key"
+		new_index_name = f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_incoming_context_hash_key"
+		with connect_rag() as conn, conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					CREATE UNIQUE INDEX {} ON {} (acs_incoming_call_context)
+					WHERE acs_incoming_call_context IS NOT NULL
+					"""
+				).format(
+					sql.Identifier(old_index_name),
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions),
+				)
+			)
+
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+
+		with connect_rag() as conn, conn.transaction():
+			rows = conn.execute(
+				"""
+				SELECT indexname
+				FROM pg_indexes
+				WHERE schemaname = current_schema()
+				AND indexname = ANY(%s)
+				""",
+				([old_index_name, new_index_name],),
+			).fetchall()
+
+		assert {row[0] for row in rows} == {new_index_name}
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

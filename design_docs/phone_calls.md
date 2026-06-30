@@ -205,6 +205,9 @@ ACS emits an Event Grid `Microsoft.Communication.IncomingCall` event. CARIS
 validates the Event Grid event, extracts the `incomingCallContext`, caller
 identifier, destination number, and correlation ID, and creates a
 `voice_call_sessions` row.
+ACS treats `incomingCallContext` as an opaque provider value and may send values
+large enough to exceed PostgreSQL's btree index-entry limit, so CARIS stores the
+raw value unindexed and uses a SHA3-256 digest column for idempotency lookup.
 
 CARIS answers the call through `azure-communication-callautomation` with:
 
@@ -471,6 +474,7 @@ CREATE TABLE voice_call_sessions (
 	caller_phone_mask text,
 	acs_event_id text,
 	acs_incoming_call_context text,
+	acs_incoming_call_context_hash char(64),
 	acs_server_call_id text,
 	acs_call_connection_id text,
 	acs_correlation_id text,

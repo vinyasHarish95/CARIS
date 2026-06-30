@@ -571,6 +571,9 @@ interruption context.
 
 For unlinked callers, `consent_status = 'pending'` means the safety/consent
 disclosure has been played but no substantive anonymous chat turn has run yet.
+`acs_incoming_call_context` is stored as raw provider metadata for diagnostics,
+but uniqueness uses `acs_incoming_call_context_hash` because ACS may emit an
+opaque context value too large for a direct PostgreSQL btree unique index.
 
 ```sql
 CREATE TABLE voice_call_sessions (
@@ -582,6 +585,7 @@ CREATE TABLE voice_call_sessions (
 	caller_phone_mask text,
 	acs_event_id text,
 	acs_incoming_call_context text,
+	acs_incoming_call_context_hash char(64),
 	acs_server_call_id text,
 	acs_call_connection_id text,
 	acs_correlation_id text,
@@ -657,7 +661,7 @@ CREATE INDEX chat_turn_escalations_turn_id_idx ON chat_turn_escalations (turn_id
 CREATE INDEX voice_call_sessions_user_started_at_idx ON voice_call_sessions (user_id, started_at DESC);
 CREATE INDEX voice_call_sessions_status_started_at_idx ON voice_call_sessions (status, started_at DESC);
 CREATE UNIQUE INDEX voice_call_sessions_acs_event_id_key ON voice_call_sessions (acs_event_id) WHERE acs_event_id IS NOT NULL;
-CREATE UNIQUE INDEX voice_call_sessions_incoming_context_key ON voice_call_sessions (acs_incoming_call_context) WHERE acs_incoming_call_context IS NOT NULL;
+CREATE UNIQUE INDEX voice_call_sessions_incoming_context_hash_key ON voice_call_sessions (acs_incoming_call_context_hash) WHERE acs_incoming_call_context_hash IS NOT NULL;
 CREATE INDEX voice_call_sessions_acs_connection_idx ON voice_call_sessions (acs_call_connection_id);
 CREATE INDEX voice_call_sessions_acs_correlation_idx ON voice_call_sessions (acs_correlation_id);
 CREATE INDEX voice_call_turns_call_turn_idx ON voice_call_turns (voice_call_id, turn_idx);

@@ -1197,6 +1197,7 @@ def _observability_required_columns(
 			"caller_phone_mask",
 			"acs_event_id",
 			"acs_incoming_call_context",
+			"acs_incoming_call_context_hash",
 			"acs_server_call_id",
 			"acs_call_connection_id",
 			"acs_correlation_id",
@@ -2655,6 +2656,7 @@ def _create_voice_call_sessions_table_sql(
 			caller_phone_mask text,
 			acs_event_id text,
 			acs_incoming_call_context text,
+			acs_incoming_call_context_hash char(64),
 			acs_server_call_id text,
 			acs_call_connection_id text,
 			acs_correlation_id text,
@@ -2694,6 +2696,12 @@ def _migrate_voice_call_sessions_sql(
 		sql.SQL(
 			"ALTER TABLE {} ADD COLUMN IF NOT EXISTS acs_incoming_call_context text"
 		).format(sql.Identifier(tables.voice_call_sessions)),
+		sql.SQL(
+			"ALTER TABLE {} ADD COLUMN IF NOT EXISTS acs_incoming_call_context_hash char(64)"
+		).format(sql.Identifier(tables.voice_call_sessions)),
+		sql.SQL("DROP INDEX IF EXISTS {}").format(
+			sql.Identifier(f"{tables.voice_call_sessions}_incoming_context_key")
+		),
 	)
 
 
@@ -3410,8 +3418,8 @@ def _create_observability_index_sql(
 			sql.Identifier(f"{tables.voice_call_sessions}_acs_event_id_key"),
 			sql.Identifier(tables.voice_call_sessions),
 		),
-		sql.SQL("CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} (acs_incoming_call_context) WHERE acs_incoming_call_context IS NOT NULL").format(
-			sql.Identifier(f"{tables.voice_call_sessions}_incoming_context_key"),
+		sql.SQL("CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} (acs_incoming_call_context_hash) WHERE acs_incoming_call_context_hash IS NOT NULL").format(
+			sql.Identifier(f"{tables.voice_call_sessions}_incoming_context_hash_key"),
 			sql.Identifier(tables.voice_call_sessions),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (acs_call_connection_id)").format(

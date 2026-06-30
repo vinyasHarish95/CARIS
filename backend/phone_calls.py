@@ -235,6 +235,18 @@ def phone_number_digest(normalized_e164_phone_number: str) -> str:
 	return hashlib.sha3_256(normalized_e164_phone_number.encode("utf-8")).hexdigest()
 
 
+def acs_incoming_call_context_digest(incoming_call_context: str) -> str:
+	"""Fixed-width idempotency key for ACS' opaque incoming call context.
+
+	ACS incomingCallContext values can be large enough to exceed PostgreSQL's
+	btree index-entry limit. CARIS stores the raw value for diagnostics but uses
+	this digest for unique lookup.
+	"""
+	if not isinstance(incoming_call_context, str) or not incoming_call_context:
+		raise PhoneCallError("Incoming call context is required.")
+	return hashlib.sha3_256(incoming_call_context.encode("utf-8")).hexdigest()
+
+
 def mask_phone_number(normalized_e164_phone_number: str) -> str:
 	digits = "".join(ch for ch in normalized_e164_phone_number if ch.isdigit())
 	if len(digits) >= 4:
@@ -839,6 +851,11 @@ class PhoneCallService:
 	) -> VoiceCallSession | None:
 		if not event_id and not incoming_call_context:
 			return None
+		incoming_call_context_hash = (
+			acs_incoming_call_context_digest(incoming_call_context)
+			if incoming_call_context
+			else None
+		)
 
 		def _load(conn: Connection) -> VoiceCallSession | None:
 			row = conn.execute(
@@ -849,6 +866,7 @@ class PhoneCallService:
 						consent_status, details
 					FROM {}
 					WHERE (%s::text IS NOT NULL AND acs_event_id = %s)
+					OR (%s::text IS NOT NULL AND acs_incoming_call_context_hash = %s)
 					OR (%s::text IS NOT NULL AND acs_incoming_call_context = %s)
 					ORDER BY started_at ASC
 					LIMIT 1
@@ -857,6 +875,8 @@ class PhoneCallService:
 				(
 					event_id,
 					event_id,
+					incoming_call_context_hash,
+					incoming_call_context_hash,
 					incoming_call_context,
 					incoming_call_context,
 				),
@@ -1012,6 +1032,13 @@ class PhoneCallService:
 			**dict(details or {}),
 		}
 		data = _event_data(event)
+		incoming_call_context = data.get("incomingCallContext")
+		incoming_call_context_hash = (
+			acs_incoming_call_context_digest(incoming_call_context)
+			if isinstance(incoming_call_context, str) and incoming_call_context
+			else None
+		)
+
 		def _insert(conn: Connection) -> None:
 			conn.execute(
 				sql.SQL(
@@ -1025,13 +1052,14 @@ class PhoneCallService:
 						caller_phone_mask,
 						acs_event_id,
 						acs_incoming_call_context,
+						acs_incoming_call_context_hash,
 						status,
 						link_status,
 						consent_status,
 						details,
 						caris_version
 					)
-					VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'incoming', %s, %s, %s, %s)
+					VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'incoming', %s, %s, %s, %s)
 					"""
 				).format(sql.Identifier(self.tables.voice_call_sessions)),
 				(
@@ -1042,7 +1070,8 @@ class PhoneCallService:
 					caller_digest,
 					caller_mask,
 					_event_id(event),
-					data.get("incomingCallContext"),
+					incoming_call_context,
+					incoming_call_context_hash,
 					link_status,
 					consent_status,
 					Jsonb(details),

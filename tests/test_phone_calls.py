@@ -14,6 +14,7 @@ from backend.llm import LLMStructuredResponse
 from backend.phone_calls import (
 	PhoneCallService,
 	VoiceCallSession,
+	acs_incoming_call_context_digest,
 	build_acs_audio_message,
 	build_acs_stop_audio_message,
 	delete_user_phone_number,
@@ -240,14 +241,21 @@ def test_incoming_call_answers_with_pcm24_media_options(monkeypatch) -> None:
 			session_row = conn.execute(
 				sql.SQL(
 					"""
-					SELECT chat_id, consent_status, acs_event_id, acs_incoming_call_context
+					SELECT chat_id, consent_status, acs_event_id,
+						acs_incoming_call_context, acs_incoming_call_context_hash
 					FROM {}
 					WHERE voice_call_id = %s
 					"""
 				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)),
 				(result["voice_call_id"],),
 			).fetchone()
-			assert session_row == (result["chat_id"], "pending", "event-1", "ctx")
+			assert session_row == (
+				result["chat_id"],
+				"pending",
+				"event-1",
+				"ctx",
+				acs_incoming_call_context_digest("ctx"),
+			)
 			chat_row = conn.execute(
 				sql.SQL("SELECT user_id FROM {} WHERE chat_id = %s").format(
 					sql.Identifier(TEST_OBSERVABILITY_TABLES.simple_chats)
@@ -405,6 +413,77 @@ def test_incoming_call_duplicate_event_reuses_existing_session(monkeypatch) -> N
 		assert second["duplicate"] is True
 		assert second["voice_call_id"] == first["voice_call_id"]
 		assert second["chat_id"] == first["chat_id"]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_incoming_call_duplicate_large_context_uses_hash_idempotency(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		seen = {"answer_count": 0}
+
+		class FakeCallClient:
+			def answer_call(self, incoming_call_context, callback_url, **kwargs):
+				seen["answer_count"] += 1
+				return SimpleNamespace(
+					call_connection_id="conn-large-context",
+					server_call_id="server-large-context",
+				)
+
+		monkeypatch.setenv("CARIS_ACS_CALLBACK_URL", "https://example.test/acs/callback")
+		monkeypatch.setenv("CARIS_ACS_MEDIA_WS_URL", "wss://example.test/acs/media")
+		service = PhoneCallService(
+			tables=TEST_OBSERVABILITY_TABLES,
+			voice_enabled=True,
+			media_token_secret="secret",
+			call_automation_client_factory=lambda: FakeCallClient(),
+		)
+		large_context = "ctx-" + ("x" * 12_000)
+		first = service.answer_incoming_call(
+			{
+				"eventType": "Microsoft.Communication.IncomingCall",
+				"id": "event-large-context-1",
+				"data": {
+					"incomingCallContext": large_context,
+					"from": {"phoneNumber": {"value": "+14165551234"}},
+					"correlationId": "corr-large-context",
+				},
+			}
+		)
+		second = service.answer_incoming_call(
+			{
+				"eventType": "Microsoft.Communication.IncomingCall",
+				"id": "event-large-context-2",
+				"data": {
+					"incomingCallContext": large_context,
+					"from": {"phoneNumber": {"value": "+14165551234"}},
+					"correlationId": "corr-large-context",
+				},
+			}
+		)
+
+		assert seen["answer_count"] == 1
+		assert second["duplicate"] is True
+		assert second["voice_call_id"] == first["voice_call_id"]
+		with connect_rag() as conn, conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT length(acs_incoming_call_context),
+						acs_incoming_call_context_hash
+					FROM {}
+					WHERE voice_call_id = %s
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)),
+				(first["voice_call_id"],),
+			).fetchone()
+		assert row == (
+			len(large_context),
+			acs_incoming_call_context_digest(large_context),
+		)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

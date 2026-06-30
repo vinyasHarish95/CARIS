@@ -694,6 +694,23 @@ def test_acs_audience_match_accepts_communication_endpoint_url() -> None:
 	)
 
 
+def test_expected_acs_audiences_include_call_automation_service_audience(
+	monkeypatch,
+) -> None:
+	monkeypatch.setenv(
+		"CARIS_ACS_RESOURCE_ID",
+		(
+			"/subscriptions/sub/resourceGroups/caris-rg/providers/"
+			"Microsoft.Communication/communicationServices/caris-acs"
+		),
+	)
+	monkeypatch.delenv("CARIS_ACS_CONNECTION_STRING", raising=False)
+
+	assert phone_calls.ACS_CALL_AUTOMATION_SERVICE_AUDIENCE in (
+		phone_calls._expected_acs_audiences()
+	)
+
+
 def test_acs_jwt_validation_accepts_authentication_header(monkeypatch) -> None:
 	expected_audience = (
 		"/subscriptions/sub/resourceGroups/caris-rg/providers/"

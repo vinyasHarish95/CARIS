@@ -98,6 +98,11 @@ DEFAULT_PHONE_REGION = "CA"
 PHONE_CODE_DIGITS = 6
 ACS_OIDC_ISSUER = "https://acscallautomation.communication.azure.com"
 ACS_OIDC_JWKS_URL = "https://acscallautomation.communication.azure.com/calling/keys"
+# Microsoft documents the Call Automation JWT audience as the ACS resource ID,
+# but live callback and WebSocket tokens can use this Call Automation service
+# audience instead. Keep accepting the documented resource-specific audiences
+# below, and include this fixed audience only with issuer and signature checks.
+ACS_CALL_AUTOMATION_SERVICE_AUDIENCE = "fbf2f6a9-1add-4b24-8d84-aff115e05d0d"
 ACS_INCOMING_CALL_EVENT_TYPE = "Microsoft.Communication.IncomingCall"
 EVENT_GRID_VALIDATION_EVENT_TYPE = "Microsoft.EventGrid.SubscriptionValidationEvent"
 CALL_AUDIO_FRAME_DURATION_MS = 20
@@ -1819,7 +1824,10 @@ def validate_acs_jwt_headers(headers: Mapping[str, str]) -> dict[str, Any]:
 	token = auth_header.split(" ", 1)[1].strip()
 	expected_audiences = _expected_acs_audiences()
 	if not expected_audiences:
-		raise PhoneConfigurationError("CARIS_ACS_RESOURCE_ID is required for ACS auth.")
+		raise PhoneConfigurationError(
+			"CARIS_ACS_RESOURCE_ID or CARIS_ACS_CONNECTION_STRING endpoint is "
+			"required for ACS auth."
+		)
 	jwks_client = _acs_jwks_client()
 	signing_key = jwks_client.get_signing_key_from_jwt(token)
 	decoded = jwt.decode(
@@ -2049,6 +2057,8 @@ def _expected_acs_audiences() -> tuple[str, ...]:
 	if endpoint:
 		audiences.append(endpoint)
 		audiences.append(endpoint.rstrip("/"))
+	if audiences:
+		audiences.append(ACS_CALL_AUTOMATION_SERVICE_AUDIENCE)
 	return tuple(dict.fromkeys(audiences))
 
 

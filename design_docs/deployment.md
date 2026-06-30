@@ -170,10 +170,10 @@ CARIS_ACS_MEDIA_TOKEN_SECRET=<random 32+ byte secret>
 
 `CARIS_ACS_RESOURCE_ID` is the ACS resource's full Azure resource ID. Copy it
 from Azure's resource JSON/properties rather than inventing the string. ACS JWT
-validation accepts this value and the ACS endpoint from
-`CARIS_ACS_CONNECTION_STRING` because ACS tokens may use either identifier as
-the token audience. The runtime normalizes Azure resource ID casing and ACS
-endpoint URL casing/trailing slash before comparison.
+validation accepts this value, the ACS endpoint from
+`CARIS_ACS_CONNECTION_STRING`, and the fixed ACS Call Automation service
+audience used by callback/media tokens. The runtime normalizes Azure resource ID
+casing and ACS endpoint URL casing/trailing slash before comparison.
 
 For local tunnel development, point `CARIS_PUBLIC_BASE_URL`,
 `CARIS_ACS_CALLBACK_URL`, and `CARIS_ACS_MEDIA_WS_URL` at the tunnel's HTTPS/WSS

@@ -39,7 +39,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 from websockets.exceptions import ConnectionClosed
 
-from backend.auth import has_user_data_consent
+from backend.auth import get_user_profile, has_user_data_consent
 from backend.llm import (
 	LLMStructuredResponse,
 	VOICE_GATE_MAX_OUTPUT_TOKENS,
@@ -589,9 +589,11 @@ def classify_unlinked_consent(transcript: str) -> VoiceConsentDecision:
 		input=json.dumps(
 			{
 				"prompt_context": (
-					"The caller was told their number is not linked to a CARIS "
-					"account and asked whether they consent to continue a "
-					"non-personalized phone call."
+					"The caller was told this phone call will not be personalized "
+					"and that CARIS will process call audio to transcribe and "
+					"answer them and may store the transcript. They were asked "
+					"whether they consent to continue a non-personalized phone "
+					"call."
 				),
 				"caller_transcript": transcript,
 			},
@@ -1262,7 +1264,7 @@ class VoiceMediaSession:
 			self._receive_media_messages(message_queue)
 		)
 		try:
-			if await self._speak_with_tts_retry(self._initial_greeting()) is None:
+			if await self._speak_with_tts_retry(await self._initial_greeting()) is None:
 				return
 			async with contextlib.AsyncExitStack() as stack:
 				try:
@@ -1390,13 +1392,6 @@ class VoiceMediaSession:
 			digits = self.dtmf_digits
 			self.dtmf_digits = ""
 			if (
-				self.session.link_status == "unlinked"
-				and self.session.consent_status == "pending"
-				and digits == "1"
-			):
-				await self._grant_unlinked_consent({"consent_input": "dtmf_1"})
-				return
-			if (
 				digits
 				and self.session.link_status == "unlinked"
 				and self.session.consent_status == "pending"
@@ -1444,10 +1439,10 @@ class VoiceMediaSession:
 				},
 			)
 			await self._speak_with_tts_retry(
-				"Your phone number is linked, but your CARIS account needs the "
-				"updated agreement in the web app before personalized phone calls "
-				"can continue. This call is still not personalized. To continue "
-				"without personalization, say yes, I consent."
+				"Your phone number is linked, but you need to accept the updated "
+				"agreement on the website before personalized phone calls can "
+				"continue. Until then, this call will not be personalized. To "
+				"continue, please say yes, I consent."
 			)
 			return
 		self.session = VoiceCallSession(
@@ -1644,7 +1639,9 @@ class VoiceMediaSession:
 						"Please keep speaking, or press pound when you are done."
 					)
 				return
-			if decision.state != "complete":
+			if decision.state == "incomplete":
+				return
+			if decision.state == "unclear":
 				if (
 					now - self.last_clarifying_prompt_at
 					>= CLARIFYING_PROMPT_MIN_INTERVAL_SECONDS
@@ -1914,9 +1911,7 @@ class VoiceMediaSession:
 			await self._close_websocket()
 			return
 		await self._speak_with_tts_retry(
-			"To continue without personalization, please say yes, I consent. "
-			"You can also press 1 then pound to consent, or enter a verification "
-			"code followed by pound if you are linking this phone number."
+			"To continue, please say yes, I consent."
 		)
 
 	async def _close_websocket(self) -> None:
@@ -1935,8 +1930,7 @@ class VoiceMediaSession:
 			details={"unlinked_consent": "spoken", **dict(details)},
 		)
 		await self._speak_with_tts_retry(
-			"Thank you. This call will continue without account personalization. "
-			"What would you like to ask CARIS?"
+			"Thank you. How can CARIS help you?"
 		)
 
 	async def _play_waiting_sound(self) -> None:
@@ -1958,29 +1952,67 @@ class VoiceMediaSession:
 		finally:
 			self.speaking = False
 
-	def _initial_greeting(self) -> str:
+	async def _initial_greeting(self) -> str:
 		if self.session.link_status == "linked":
+			first_name = await self._linked_first_name()
+			if first_name:
+				return (
+					f"Hello, {first_name}. Welcome back to CARIS. This is not an "
+					"emergency line, so please call 911 instead if this is an "
+					"emergency. How can CARIS help you?"
+				)
 			return (
-				"Hello. Welcome to CARIS. CARIS is informational and is not an "
-				"emergency line. If this is an emergency, hang up and call 911."
+				"Hello, welcome to CARIS. This is not an emergency line, so please "
+				"call 911 instead if this is an emergency. How can CARIS help you?"
 			)
 		if self.session.details.get("linked_account_requires_current_consent"):
 			return (
-				"Your phone number is linked to a CARIS account, but that account "
-				"needs the updated agreement in the web app before personalized "
-				"phone calls can continue. This call will not be personalized. "
-				"CARIS is informational and is not an emergency line. If this is "
-				"an emergency, hang up and call 911. To continue without "
-				"personalization, say yes, I consent, or press 1 then pound."
+				"Hello. Your phone number is linked to a CARIS account, but you "
+				"need to accept the updated agreement on the website before "
+				"personalized phone calls can continue. Until then, this call will "
+				"not be personalized. If you continue, CARIS will process this "
+				"call audio to transcribe and answer you, and may store the "
+				"transcript. This is not an emergency line, so please call 911 "
+				"instead if this is an emergency. To continue, please say yes, "
+				"I consent."
 			)
 		return (
-			"Your phone number is not linked to a CARIS account, so this call will "
-			"not be personalized. CARIS is informational and is not an emergency "
-			"line. If this is an emergency, hang up and call 911. To continue "
-			"without personalization, say yes, I consent, or press 1 then pound. "
-			"If you are linking this phone number, enter your verification code "
-			"followed by pound."
+			"Hello, welcome to CARIS. Your phone number is not linked to a CARIS "
+			"account, so this call will not be personalized. If you continue, "
+			"CARIS will process this call audio to transcribe and answer you, "
+			"and may store the transcript. CARIS is not an emergency line, so "
+			"please call 911 instead if this is an emergency. If you are linking "
+			"this phone number, enter your verification code followed by pound. "
+			"Otherwise, to continue to chat with CARIS, please say yes, I consent."
 		)
+
+	async def _linked_first_name(self) -> str | None:
+		user_id = self.session.user_id
+		if not user_id:
+			return None
+		try:
+			profile = await asyncio.to_thread(
+				get_user_profile,
+				user_id,
+				self.service.tables,
+			)
+		except Exception as exc:
+			_log_phone_event(
+				"WARNING",
+				"voice_call.linked_profile_lookup_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"user_id_hash": hashlib.sha3_256(
+						user_id.encode("utf-8")
+					).hexdigest(),
+					"error_type": type(exc).__name__,
+				},
+			)
+			return None
+		if profile is None:
+			return None
+		first_name = " ".join(profile.first_name.split())
+		return first_name or None
 
 	def _interruption_context_prefix(self) -> str | None:
 		context = self.last_interruption_context
@@ -2626,7 +2658,10 @@ def _is_hex_id(value: str | None) -> bool:
 
 _VOICE_GATE_INSTRUCTIONS = (
 	"Decide whether a phone caller has completed a formulated utterance. "
-	"Be patient with pauses and slow speech. Keep any clarifying_prompt to one "
+	"Be patient with pauses and slow speech. If the caller is clearly still "
+	"forming the utterance, return incomplete with an empty clarifying_prompt so "
+	"CARIS does not interrupt. Use unclear only when a brief prompt would help "
+	"the caller know CARIS is still listening. Keep any clarifying_prompt to one "
 	"short spoken sentence. Return strict JSON only."
 )
 
@@ -2642,11 +2677,13 @@ _VOICE_GATE_SCHEMA = {
 
 _VOICE_CONSENT_INSTRUCTIONS = (
 	"Classify a phone caller's response to CARIS asking for consent to continue "
-	"a non-personalized call. Return accept only when the caller clearly agrees "
-	"to continue in context, including natural short affirmations such as sure, "
-	"okay, or go ahead. Return decline only when the caller clearly refuses or "
-	"asks to stop. Return unknown for medical questions, unrelated speech, or "
-	"ambiguous responses that should be clarified. Return strict JSON only."
+	"a non-personalized call after being told that CARIS will process call audio "
+	"to transcribe and answer them and may store the transcript. Return accept "
+	"only when the caller clearly agrees to continue in context, including "
+	"natural short affirmations such as sure, okay, or go ahead. Return decline "
+	"only when the caller clearly refuses or asks to stop. Return unknown for "
+	"medical questions, unrelated speech, or ambiguous responses that should be "
+	"clarified. Return strict JSON only."
 )
 
 _VOICE_CONSENT_SCHEMA = {

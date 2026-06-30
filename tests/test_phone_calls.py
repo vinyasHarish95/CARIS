@@ -87,11 +87,13 @@ def _voice_session(
 	*,
 	link_status: str = "unlinked",
 	consent_status: str = "pending",
+	user_id: str | None = None,
 	caller_phone_digest: str | None = None,
+	details: dict | None = None,
 ) -> VoiceCallSession:
 	return VoiceCallSession(
 		voice_call_id="a" * 64,
-		user_id=None,
+		user_id=user_id,
 		chat_id="b" * 64,
 		phone_id=None,
 		caller_phone_digest=caller_phone_digest,
@@ -99,7 +101,7 @@ def _voice_session(
 		status="media_connected",
 		link_status=link_status,
 		consent_status=consent_status,
-		details={},
+		details=details or {},
 	)
 
 
@@ -396,6 +398,57 @@ def test_linked_call_requires_current_account_consent(monkeypatch) -> None:
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
+
+
+def test_linked_initial_greeting_uses_first_name(monkeypatch) -> None:
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	def fake_get_user_profile(user_id, tables):
+		assert user_id == "c" * 64
+		return SimpleNamespace(first_name=" Evan ", last_name="Example")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(tables=TEST_OBSERVABILITY_TABLES),
+		FakeWebSocket(),
+		_voice_session(
+			link_status="linked",
+			consent_status="account",
+			user_id="c" * 64,
+		),
+	)
+	monkeypatch.setattr(phone_calls, "get_user_profile", fake_get_user_profile)
+
+	greeting = asyncio.run(media_session._initial_greeting())
+
+	assert greeting == (
+		"Hello, Evan. Welcome back to CARIS. This is not an emergency line, so "
+		"please call 911 instead if this is an emergency. How can CARIS help you?"
+	)
+
+
+def test_unlinked_initial_greeting_discloses_consent_before_chat() -> None:
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(tables=TEST_OBSERVABILITY_TABLES),
+		FakeWebSocket(),
+		_voice_session(),
+	)
+
+	greeting = asyncio.run(media_session._initial_greeting())
+
+	assert greeting.startswith("Hello, welcome to CARIS.")
+	assert "not linked to a CARIS account" in greeting
+	assert "process this call audio to transcribe and answer you" in greeting
+	assert "may store the transcript" in greeting
+	assert "enter your verification code followed by pound" in greeting
+	assert "Otherwise, to continue to chat with CARIS" in greeting
+	assert greeting.index("enter your verification code") < greeting.index("Otherwise")
+	assert "1 then pound" not in greeting
 
 
 def test_incoming_call_duplicate_event_reuses_existing_session(monkeypatch) -> None:
@@ -954,6 +1007,37 @@ def test_pending_unlinked_bad_dtmf_code_speaks_mismatch() -> None:
 	assert spoken == ["That verification code did not match or has expired."]
 
 
+def test_pending_unlinked_one_pound_is_not_consent() -> None:
+	verification_codes = []
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	async def fake_verify(code):
+		verification_codes.append(code)
+
+	async def fail_grant(details):
+		raise AssertionError("1# must not grant spoken consent")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(),
+	)
+	media_session._try_verify_pending_link = fake_verify
+	media_session._grant_unlinked_consent = fail_grant
+
+	async def run_digits():
+		await media_session._handle_dtmf("1")
+		await media_session._handle_dtmf("#")
+
+	asyncio.run(run_digits())
+
+	assert media_session.dtmf_digits == ""
+	assert verification_codes == ["1"]
+
+
 def test_unlinked_post_consent_pound_finalizes_instead_of_verifying(monkeypatch) -> None:
 	finalize_calls = []
 
@@ -1419,6 +1503,48 @@ def test_utterance_monitor_can_finalize_after_pause_without_silent_flag(monkeypa
 	assert handled["gate_kwargs"]["pause_duration_seconds"] >= 5.0
 	assert handled["audio_len"] == len(audio)
 	assert handled["transcript"] == "My knee is sore."
+
+
+def test_incomplete_turn_gate_keeps_listening_silently(monkeypatch) -> None:
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	spoken = []
+
+	def fake_gate(**kwargs):
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="incomplete",
+			clarifying_prompt="Please keep speaking.",
+		)
+
+	async def fake_speak_with_tts_retry(text, **kwargs):
+		spoken.append(text)
+		return text, phone_calls.PlaybackResult(
+			delivered_chars=len(text),
+			interrupted=False,
+			delivered_text=text,
+		)
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "I am trying to remember"
+	media_session._speak_with_tts_retry = fake_speak_with_tts_retry
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert spoken == []
+	assert media_session.utterance_audio == bytearray(audio)
 
 
 def test_turn_gate_failure_prompts_without_clearing_utterance(monkeypatch) -> None:

@@ -243,33 +243,38 @@ For a linked caller, CARIS may greet with the first name from account/profile
 context, for example:
 
 ```text
-Hello, <first name>. Welcome to CARIS.
+Hello, <first name>. Welcome back to CARIS. This is not an emergency line, so
+please call 911 instead if this is an emergency. How can CARIS help you?
 ```
 
 For an unlinked caller:
 
 ```text
-This phone number is not linked to a CARIS account, so this call will not be
-personalized.
+Hello, welcome to CARIS. Your phone number is not linked to a CARIS account, so
+this call will not be personalized. If you continue, CARIS will process this
+call audio to transcribe and answer you, and may store the transcript. CARIS is
+not an emergency line, so please call 911 instead if this is an emergency. If
+you are linking this phone number, enter your verification code followed by
+pound. Otherwise, to continue to chat with CARIS, please say yes, I consent.
 ```
 
-Every call begins with a brief safety and consent disclosure before collecting a
-medical question:
+Every call begins with a brief safety disclosure before collecting a medical
+question:
 
-- CARIS is informational and may be wrong.
 - CARIS is not an emergency line.
-- For emergencies or symptoms such as chest pain, severe shortness of breath,
-  stroke symptoms, or immediate danger, the caller should hang up and call 911.
-- The call audio is processed to transcribe the caller and generate spoken
-  responses.
+- For emergencies, the caller should call 911 instead.
 
 For linked callers, the account's current data-use agreement governs persistent
 chat storage. If the linked account has not accepted the current agreement
-version, CARIS does not personalize the call and tells the caller to accept the
-updated agreement in the web app before personalized phone calls can continue.
-For unlinked callers, CARIS must collect spoken consent before running a
-substantive anonymous conversation. If consent is not obtained, CARIS only
-explains how to link a phone number and ends the call.
+version, CARIS does not personalize the call, explains that the website
+agreement must be accepted before personalized phone calls can continue, and
+offers the same non-personalized consent path as an unlinked call.
+For unlinked callers and linked callers without a current account agreement,
+CARIS must collect spoken consent before running a substantive
+non-personalized conversation. The consent is to continue a non-personalized
+phone chat where CARIS processes call audio to transcribe and answer the caller
+and may store the transcript under CARIS' published policies. If consent is not
+obtained, CARIS only explains how to link a phone number and ends the call.
 Unlinked call sessions start with `consent_status = 'pending'` and move to
 `spoken` or `declined` before any substantive anonymous chat turn is processed.
 Spoken consent is classified by a strict `voice_control` LLM gate rather than
@@ -335,12 +340,15 @@ Default behavior:
   room noise does not interrupt CARIS playback.
 - Pressing `#` means "I am done" and forces completion when there is non-empty
   speech. Before an unlinked caller has provided consent, digit sequences
-  followed by `#` are reserved for phone-link verification, and `1#` grants
-  unpersonalized-call consent as a keypad shortcut.
+  followed by `#` are reserved for phone-link verification. Keypad consent is
+  intentionally not offered because the voice-first happy path is simpler for
+  callers and avoids presenting multiple ways to satisfy the consent gate.
 - Saying a clear completion phrase such as "that's all" strongly favors
   completion.
-- A long unclear pause produces a gentle prompt such as "Take your time. You can
-  keep speaking, or press pound when you are done."
+- When the semantic gate judges the caller is clearly still forming the
+  utterance, CARIS stays silent and keeps listening so it does not interrupt a
+  thoughtful pause. A long unclear pause can produce a gentle prompt such as
+  "Take your time. You can keep speaking, or press pound when you are done."
 - A maximum utterance duration prevents unbounded buffering and prompts the
   caller to split long questions.
 

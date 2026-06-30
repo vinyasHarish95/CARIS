@@ -406,8 +406,8 @@ def test_configure_logging_rejects_unknown_level() -> None:
 		configure_logging("VERBOSE")
 
 
-def test_truncating_formatter_limits_long_console_lines() -> None:
-	formatter = entrypoint._TruncatingColorFormatter("%(message)s", max_chars=12)
+def test_color_formatter_preserves_long_console_lines() -> None:
+	formatter = entrypoint._ColorFormatter("%(message)s")
 	record = logging.LogRecord(
 		name="test",
 		level=logging.INFO,
@@ -418,7 +418,7 @@ def test_truncating_formatter_limits_long_console_lines() -> None:
 		exc_info=None,
 	)
 
-	assert formatter.format(record) == "abcdefghi..."
+	assert formatter.format(record) == "abcdefghijklmnopqrstuvwxyz"
 
 
 class _CapturingLogHandler(logging.Handler):

@@ -113,7 +113,6 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
 DEFAULT_LOG_LEVEL = "INFO"
 SECRET_KEY_FILENAME = ".secret_key"
-MAX_CONSOLE_LOG_CHARS = 200
 WAITRESS_QUEUE_DEPTH_LOG_SUPPRESS_MAX = 10
 WAITRESS_QUEUE_DEPTH_LOG_PREFIX = "Task queue depth is "
 HOME_INTRO_DISMISSED_SESSION_KEY = "home_intro_dismissed"
@@ -129,19 +128,17 @@ LOG_LEVELS: dict[str, int] = {
 logger = logging.getLogger(__name__)
 
 
-class _TruncatingColorFormatter(logging.Formatter):
-	"""Console log formatter that colorizes WARNING+ and truncates long lines.
+class _ColorFormatter(logging.Formatter):
+	"""Console log formatter that colorizes WARNING+ without truncating logs.
 
 	Colors are applied via ANSI escapes from `colorama` (which also installs a
-	Windows console fixup so the codes render correctly in Win11 / cmd / PS).
-	Truncation is applied to the *full formatted record* so multi-arg log
-	messages can't blow past 200 chars in the terminal. The `rag_logs` DB
-	writes use a separate path (`backend/rag/logs.py`) and are unaffected.
+	Windows console fixup so the codes render correctly in Win11 / cmd / PS). The
+	VM deployment redirects console output to service log files, so the formatter
+	must preserve full exception tracebacks for post-failure diagnosis.
 	"""
 
-	def __init__(self, fmt: str, max_chars: int = MAX_CONSOLE_LOG_CHARS) -> None:
+	def __init__(self, fmt: str) -> None:
 		super().__init__(fmt)
-		self._max_chars = max_chars
 		try:
 			from colorama import Fore, Style, just_fix_windows_console
 
@@ -159,8 +156,6 @@ class _TruncatingColorFormatter(logging.Formatter):
 
 	def format(self, record: logging.LogRecord) -> str:
 		formatted = super().format(record)
-		if len(formatted) > self._max_chars:
-			formatted = formatted[: self._max_chars - 3] + "..."
 		color = self._level_colors.get(record.levelno)
 		if color:
 			return f"{color}{formatted}{self._reset}"
@@ -245,7 +240,7 @@ def configure_logging(level_name: str | None = None) -> None:
 
 	handler = logging.StreamHandler()
 	handler.setFormatter(
-		_TruncatingColorFormatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
+		_ColorFormatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
 	)
 	logging.basicConfig(
 		level=LOG_LEVELS[normalized_level],

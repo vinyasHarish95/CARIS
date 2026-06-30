@@ -326,14 +326,17 @@ def run_rag_transaction(
 			if work_completed:
 				logger.exception(
 					"RAG transaction connection failure after work completed; "
-					"commit status is unknown, so the transaction will not be retried"
+					"commit status is unknown, so the transaction will not be retried: "
+					"error=%s message=%s",
+					type(exc).__name__,
+					str(exc),
 				)
 				raise
 			_retry_or_raise_transaction_error(
 				exc,
 				attempt,
 				attempts,
-				"database connection failure",
+				"database operational failure",
 			)
 	raise AssertionError("unreachable RAG transaction retry state")
 
@@ -346,21 +349,25 @@ def _retry_or_raise_transaction_error(
 ) -> None:
 	if attempt >= attempts:
 		logger.exception(
-			"RAG transaction failed after retries: kind=%s attempt=%s attempts=%s",
+			"RAG transaction failed after retries: "
+			"kind=%s attempt=%s attempts=%s error=%s message=%s",
 			failure_kind,
 			attempt,
 			attempts,
+			type(exc).__name__,
+			str(exc),
 		)
 		raise
 	delay_seconds = _serializable_retry_delay_seconds(attempt)
 	logger.warning(
 		"Retrying RAG transaction after %s: "
-		"attempt=%s attempts=%s delay_seconds=%.3f error=%s",
+		"attempt=%s attempts=%s delay_seconds=%.3f error=%s message=%s",
 		failure_kind,
 		attempt,
 		attempts,
 		delay_seconds,
 		type(exc).__name__,
+		str(exc),
 	)
 	time.sleep(delay_seconds)
 

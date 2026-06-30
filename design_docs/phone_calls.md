@@ -118,7 +118,9 @@ Production and local development use environment-configured public URLs:
 - `CARIS_ACS_PHONE_NUMBER`: the standard Canadian local/geographic number CARIS
   answers.
 - `CARIS_VOICE_ENABLED`: deployment kill switch for the phone-call surface.
-- `CARIS_ACS_RESOURCE_ID`: ACS resource ID used as the expected JWT audience.
+- `CARIS_ACS_RESOURCE_ID`: ACS resource ID accepted as a JWT audience; the ACS
+  endpoint from `CARIS_ACS_CONNECTION_STRING` is accepted as well because ACS
+  tokens may use either resource identifier as `aud`.
 - `CARIS_ACS_MEDIA_TOKEN_SECRET`: secret used for short-lived media URL tokens.
 - `CARIS_ACS_WEBHOOK_AUTH_REQUIRED` and `CARIS_ACS_WEBSOCKET_AUTH_REQUIRED`:
   default to `true`; set to `false` only for local tunnel debugging paths where
@@ -574,10 +576,11 @@ validation:
 - Event Grid subscription validation and event schema validation for incoming
   call events.
 - ACS webhook JWT validation with current Microsoft signing keys, expected
-  issuer/audience, and clock-skew handling. The expected audience is the ACS
-  resource ID as it appears in the JWT payload; Azure resource ID casing is
-  normalized before comparison because ARM resource IDs are semantically
-  case-insensitive while JWT audience checks are otherwise byte-exact.
+  issuer/audience, and clock-skew handling. The expected audience set includes
+  the configured ACS resource ID and the ACS endpoint from the connection
+  string. Azure resource ID casing and ACS endpoint URL casing/trailing slash
+  are normalized before comparison because both identify the same resource while
+  JWT audience checks are otherwise byte-exact.
 - Short-lived signed media tokens embedded in the ACS media `transport_url`.
 - WebSocket validation against ACS JWTs and the media token.
 - Idempotency by ACS Event Grid event ID, `incomingCallContext`, and

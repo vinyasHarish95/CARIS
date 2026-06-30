@@ -682,6 +682,18 @@ def test_acs_audience_match_accepts_azure_resource_id_casing() -> None:
 	assert not phone_calls._acs_audience_matches("https://example.test", (expected,))
 
 
+def test_acs_audience_match_accepts_communication_endpoint_url() -> None:
+	expected = "https://caris-acs.canada.communication.azure.com/"
+	actual = "https://CARIS-ACS.canada.communication.azure.com"
+
+	assert phone_calls._acs_audience_matches(actual, (expected,))
+	assert not phone_calls._acs_audience_matches("https://example.test", (expected,))
+	assert not phone_calls._acs_audience_matches(
+		"https://caris-acs.canada.communication.azure.com/extra",
+		(expected,),
+	)
+
+
 def test_acs_jwt_validation_accepts_authentication_header(monkeypatch) -> None:
 	expected_audience = (
 		"/subscriptions/sub/resourceGroups/caris-rg/providers/"
@@ -720,6 +732,36 @@ def test_acs_jwt_validation_accepts_authentication_header(monkeypatch) -> None:
 	assert seen["decode_token"] == "header-token"
 	assert seen["key"] == "fake-key"
 	assert seen["options"] == {"verify_aud": False}
+
+
+def test_acs_jwt_validation_accepts_connection_string_endpoint_audience(monkeypatch) -> None:
+	expected_endpoint = "https://caris-acs.canada.communication.azure.com/"
+	seen = {}
+
+	class FakeJwksClient:
+		def get_signing_key_from_jwt(self, token):
+			seen["token"] = token
+			return SimpleNamespace(key="fake-key")
+
+	def fake_decode(token, key, *, algorithms, issuer, leeway, options):
+		seen["decode_token"] = token
+		return {"aud": expected_endpoint.rstrip("/")}
+
+	monkeypatch.delenv("CARIS_ACS_RESOURCE_ID", raising=False)
+	monkeypatch.setenv(
+		"CARIS_ACS_CONNECTION_STRING",
+		f"endpoint={expected_endpoint};accesskey=fake",
+	)
+	monkeypatch.setattr(phone_calls, "_acs_jwks_client", lambda: FakeJwksClient())
+	monkeypatch.setattr(phone_calls.jwt, "decode", fake_decode)
+
+	decoded = phone_calls.validate_acs_jwt_headers(
+		{"Authorization": "Bearer endpoint-token"}
+	)
+
+	assert decoded == {"aud": expected_endpoint.rstrip("/")}
+	assert seen["token"] == "endpoint-token"
+	assert seen["decode_token"] == "endpoint-token"
 
 
 def test_incoming_call_answer_failure_marks_session_failed(monkeypatch) -> None:

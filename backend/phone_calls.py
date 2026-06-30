@@ -1831,6 +1831,11 @@ def validate_acs_jwt_headers(headers: Mapping[str, str]) -> dict[str, Any]:
 		options={"verify_aud": False},
 	)
 	if not _acs_audience_matches(decoded.get("aud"), expected_audiences):
+		logger.error(
+			"ACS JWT audience mismatch: actual_audiences=%s expected_audiences=%s",
+			_coerce_jwt_audiences(decoded.get("aud")),
+			expected_audiences,
+		)
 		raise jwt.InvalidAudienceError("Audience doesn't match")
 	return decoded
 
@@ -2036,20 +2041,19 @@ def _acs_jwks_client() -> PyJWKClient:
 
 
 def _expected_acs_audiences() -> tuple[str, ...]:
+	audiences: list[str] = []
 	raw_value = os.environ.get(ACS_RESOURCE_ID_ENV, "").strip()
-	if not raw_value:
-		return ()
-	parts = re.split(r"[,;]", raw_value)
-	return tuple(part.strip() for part in parts if part.strip())
+	if raw_value:
+		audiences.extend(part.strip() for part in re.split(r"[,;]", raw_value) if part.strip())
+	endpoint = _acs_connection_string_endpoint()
+	if endpoint:
+		audiences.append(endpoint)
+		audiences.append(endpoint.rstrip("/"))
+	return tuple(dict.fromkeys(audiences))
 
 
 def _acs_audience_matches(aud_claim: Any, expected_audiences: tuple[str, ...]) -> bool:
-	if isinstance(aud_claim, str):
-		actual_audiences = (aud_claim,)
-	elif isinstance(aud_claim, list):
-		actual_audiences = tuple(value for value in aud_claim if isinstance(value, str))
-	else:
-		actual_audiences = ()
+	actual_audiences = _coerce_jwt_audiences(aud_claim)
 	for actual in actual_audiences:
 		for expected in expected_audiences:
 			if hmac.compare_digest(actual, expected):
@@ -2066,7 +2070,47 @@ def _acs_audience_matches(aud_claim: Any, expected_audiences: tuple[str, ...]) -
 				and hmac.compare_digest(actual_resource_id, expected_resource_id)
 			):
 				return True
+			actual_endpoint = _normalized_acs_endpoint_url(actual)
+			expected_endpoint = _normalized_acs_endpoint_url(expected)
+			if (
+				actual_endpoint is not None
+				and expected_endpoint is not None
+				and hmac.compare_digest(actual_endpoint, expected_endpoint)
+			):
+				return True
 	return False
+
+
+def _coerce_jwt_audiences(aud_claim: Any) -> tuple[str, ...]:
+	if isinstance(aud_claim, str):
+		return (aud_claim,)
+	if isinstance(aud_claim, list):
+		return tuple(value for value in aud_claim if isinstance(value, str))
+	return ()
+
+
+def _acs_connection_string_endpoint() -> str | None:
+	connection_string = os.environ.get(ACS_CONNECTION_STRING_ENV, "").strip()
+	if not connection_string:
+		return None
+	for part in connection_string.split(";"):
+		key, separator, value = part.partition("=")
+		if separator and key.strip().lower() == "endpoint":
+			endpoint = value.strip()
+			return endpoint or None
+	return None
+
+
+def _normalized_acs_endpoint_url(value: str) -> str | None:
+	parsed = urlparse(value.strip())
+	if parsed.scheme.lower() != "https":
+		return None
+	netloc = parsed.netloc.lower()
+	if not netloc.endswith(".communication.azure.com"):
+		return None
+	if parsed.path.rstrip("/") or parsed.params or parsed.query or parsed.fragment:
+		return None
+	return f"https://{netloc}"
 
 
 def _normalized_azure_resource_id(value: str) -> str | None:

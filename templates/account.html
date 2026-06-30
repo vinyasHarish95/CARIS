@@ -39,7 +39,7 @@
 				<div class="detail-label">Email</div>
 				<div>{{ email if email else "Not set" }}</div>
 			</div>
-			{% if user and user.role == 'user' %}
+			{% if user and user.role == 'user' and voice_enabled %}
 				<div class="detail-row">
 					<div class="detail-label">Phone</div>
 					<div>
@@ -96,6 +96,8 @@
 					</md-filled-button>
 				</form>
 			</section>
+			{% endif %}
+			{% if user.role == 'user' %}
 			<section class="panel" aria-label="Care details">
 				<h2>Your care details</h2>
 				<p>Tell CARIS about your surgery and home situation so it can tailor its support. You can submit updates anytime, or just mention changes in a chat.</p>

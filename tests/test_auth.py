@@ -1183,6 +1183,9 @@ def test_account_hides_and_rejects_phone_linking_when_voice_disabled(monkeypatch
 			)
 
 		assert b'aria-label="Phone calling"' not in account_page.data
+		assert b'aria-label="Care details"' in account_page.data
+		assert b'aria-label="Saved CARIS memory"' in account_page.data
+		assert b'<div class="detail-label">Phone</div>' not in account_page.data
 		assert b"Phone calling is not enabled." in disabled_post.data
 		with connect_rag() as conn, conn.transaction():
 			attempt_count = conn.execute(

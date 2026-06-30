@@ -203,6 +203,9 @@ class VoiceTurnCompletionDecision:
 	usage: dict[str, Any] | None = None
 
 
+VoiceConsentDecision = Literal["accept", "decline", "unknown"]
+
+
 @dataclass(frozen=True)
 class SpokenResponseAdaptation:
 	spoken_text: str
@@ -575,6 +578,34 @@ def judge_voice_turn_completion(
 		clarifying_prompt=str(payload.get("clarifying_prompt") or ""),
 		usage=_usage_details(response),
 	)
+
+
+def classify_unlinked_consent(transcript: str) -> VoiceConsentDecision:
+	if not isinstance(transcript, str) or not transcript.strip():
+		return "unknown"
+	response = generate_structured_llm_response(
+		tier="voice_control",
+		instructions=_VOICE_CONSENT_INSTRUCTIONS,
+		input=json.dumps(
+			{
+				"prompt_context": (
+					"The caller was told their number is not linked to a CARIS "
+					"account and asked whether they consent to continue a "
+					"non-personalized phone call."
+				),
+				"caller_transcript": transcript,
+			},
+			ensure_ascii=False,
+		),
+		schema=_VOICE_CONSENT_SCHEMA,
+		schema_name="voice_unlinked_consent_gate",
+		max_output_tokens=VOICE_GATE_MAX_OUTPUT_TOKENS,
+	)
+	payload = parse_strict_json_output(response.output_text, context="voice consent")
+	decision = payload.get("decision")
+	if decision not in {"accept", "decline", "unknown"}:
+		raise PhoneCallError("voice consent gate returned invalid decision")
+	return decision
 
 
 def adapt_spoken_response(
@@ -1231,7 +1262,8 @@ class VoiceMediaSession:
 			self._receive_media_messages(message_queue)
 		)
 		try:
-			await self._speak(self._initial_greeting())
+			if await self._speak_with_tts_retry(self._initial_greeting()) is None:
+				return
 			async with contextlib.AsyncExitStack() as stack:
 				try:
 					self.realtime_transcription = await stack.enter_async_context(
@@ -1270,6 +1302,26 @@ class VoiceMediaSession:
 					"reason": str(exc),
 				},
 			)
+		except PhoneCallError as exc:
+			_log_phone_event(
+				"ERROR",
+				"voice_call.session_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+				},
+			)
+			await self._close_websocket()
+		except Exception as exc:
+			_log_phone_event(
+				"ERROR",
+				"voice_call.session_unhandled_error",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+				},
+			)
+			await self._close_websocket()
 		finally:
 			receiver_task.cancel()
 			with contextlib.suppress(asyncio.CancelledError):
@@ -1335,35 +1387,50 @@ class VoiceMediaSession:
 		if tone not in _DTMF_DIGITS:
 			return
 		if tone == "#":
+			digits = self.dtmf_digits
+			self.dtmf_digits = ""
 			if (
 				self.session.link_status == "unlinked"
 				and self.session.consent_status == "pending"
-				and self.dtmf_digits == "1"
+				and digits == "1"
 			):
-				self.dtmf_digits = ""
 				await self._grant_unlinked_consent({"consent_input": "dtmf_1"})
 				return
-			if self.dtmf_digits and self.session.link_status == "unlinked":
-				await self._try_verify_pending_link(self.dtmf_digits)
-				self.dtmf_digits = ""
+			if (
+				digits
+				and self.session.link_status == "unlinked"
+				and self.session.consent_status == "pending"
+			):
+				await self._try_verify_pending_link(digits)
 				return
 			await self._maybe_finalize_utterance(pressed_completion_key=True)
 			return
-		self.dtmf_digits += tone
+		if (
+			self.session.link_status == "unlinked"
+			and self.session.consent_status == "pending"
+		):
+			self.dtmf_digits += tone
 
 	async def _try_verify_pending_link(self, code: str) -> None:
 		if not self.session.caller_phone_digest:
-			await self._speak("I could not read your caller number, so I cannot link this call.")
+			await self._speak_with_tts_retry(
+				"I could not read your caller number, so I cannot link this call."
+			)
 			return
-		linked = await asyncio.to_thread(
-			verify_phone_link_code_by_digest,
-			self.session.caller_phone_digest,
-			code,
-			phone_number_mask=self.session.caller_phone_mask,
-			tables=self.service.tables,
-		)
+		try:
+			linked = await asyncio.to_thread(
+				verify_phone_link_code_by_digest,
+				self.session.caller_phone_digest,
+				code,
+				phone_number_mask=self.session.caller_phone_mask,
+				tables=self.service.tables,
+			)
+		except PhoneInputError:
+			linked = None
 		if linked is None:
-			await self._speak("That verification code did not match or has expired.")
+			await self._speak_with_tts_retry(
+				"That verification code did not match or has expired."
+			)
 			return
 		if not linked_phone_has_current_consent(linked, self.service.tables):
 			self.service.update_voice_call_session(
@@ -1376,7 +1443,7 @@ class VoiceMediaSession:
 					).hexdigest(),
 				},
 			)
-			await self._speak(
+			await self._speak_with_tts_retry(
 				"Your phone number is linked, but your CARIS account needs the "
 				"updated agreement in the web app before personalized phone calls "
 				"can continue. This call is still not personalized. To continue "
@@ -1403,7 +1470,9 @@ class VoiceMediaSession:
 			consent_status="account",
 			details={"phone_link_verified_during_call": True},
 		)
-		await self._speak("Your phone number is now linked. This call can use your CARIS account.")
+		await self._speak_with_tts_retry(
+			"Your phone number is now linked. This call can use your CARIS account."
+		)
 
 	def _append_audio(self, audio: bytes, *, energy: float) -> bytes | None:
 		if not self.utterance_audio:
@@ -1433,6 +1502,15 @@ class VoiceMediaSession:
 		self.pending_speech_start_audio.clear()
 		self.speech_start_candidate_frames = 0
 		self.barge_in_candidate_frames = 0
+
+	def _clear_utterance_state(self) -> None:
+		self.utterance_audio.clear()
+		self.utterance_started_at = None
+		self.last_audio_received_at = None
+		self.next_gate_check_at = 0.0
+		self.last_clarifying_prompt_at = 0.0
+		self.latest_transcript = ""
+		self._reset_voice_activity_gate()
 
 	async def _feed_realtime_transcription(self, audio: bytes) -> None:
 		if self.realtime_transcription is None:
@@ -1527,20 +1605,45 @@ class VoiceMediaSession:
 		transcript_for_gate = self.latest_transcript.strip()
 		fallback_final_transcript: str | None = None
 		if not transcript_for_gate:
-			fallback_final_transcript = await asyncio.to_thread(
-				_transcribe_phone_pcm,
-				bytes(self.utterance_audio),
-			)
+			try:
+				fallback_final_transcript = await asyncio.to_thread(
+					_transcribe_phone_pcm,
+					bytes(self.utterance_audio),
+				)
+			except TranscriptionError as exc:
+				await self._handle_transcription_failure(exc)
+				return
 			transcript_for_gate = fallback_final_transcript
 		if not pressed_completion_key and utterance_elapsed < MAX_UTTERANCE_SECONDS:
 			self.next_gate_check_at = now + SEMANTIC_GATE_RECHECK_SECONDS
-			decision = await asyncio.to_thread(
-				judge_voice_turn_completion,
-				partial_transcript=transcript_for_gate,
-				pause_duration_seconds=pause_duration,
-				utterance_duration_seconds=utterance_elapsed,
-				pressed_completion_key=False,
-			)
+			try:
+				decision = await asyncio.to_thread(
+					judge_voice_turn_completion,
+					partial_transcript=transcript_for_gate,
+					pause_duration_seconds=pause_duration,
+					utterance_duration_seconds=utterance_elapsed,
+					pressed_completion_key=False,
+				)
+			except Exception as exc:
+				_log_phone_event(
+					"WARNING",
+					"voice_call.turn_gate_failed",
+					{
+						"voice_call_id": self.session.voice_call_id,
+						"error_type": type(exc).__name__,
+						"partial_transcript": user_input_log_details(transcript_for_gate),
+					},
+				)
+				if (
+					now - self.last_clarifying_prompt_at
+					>= CLARIFYING_PROMPT_MIN_INTERVAL_SECONDS
+				):
+					self.last_clarifying_prompt_at = now
+					await self._speak_with_tts_retry(
+						"I'm sorry, I had trouble telling whether you were finished. "
+						"Please keep speaking, or press pound when you are done."
+					)
+				return
 			if decision.state != "complete":
 				if (
 					now - self.last_clarifying_prompt_at
@@ -1550,26 +1653,40 @@ class VoiceMediaSession:
 						"Take your time. You can keep speaking, or press pound when you are done."
 					)
 					self.last_clarifying_prompt_at = now
-					await self._speak(prompt)
+					await self._speak_with_tts_retry(prompt)
 				return
-		transcript = (
-			fallback_final_transcript
-			if fallback_final_transcript is not None
-			else await asyncio.to_thread(_transcribe_phone_pcm, bytes(self.utterance_audio))
-		)
+		try:
+			transcript = (
+				fallback_final_transcript
+				if fallback_final_transcript is not None
+				else await asyncio.to_thread(_transcribe_phone_pcm, bytes(self.utterance_audio))
+			)
+		except TranscriptionError as exc:
+			await self._handle_transcription_failure(exc)
+			return
 		await self._handle_final_transcript(transcript)
+
+	async def _handle_transcription_failure(self, exc: Exception) -> None:
+		self._clear_utterance_state()
+		_log_phone_event(
+			"WARNING",
+			"voice_call.final_transcription_failed",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"error_type": type(exc).__name__,
+			},
+		)
+		await self._speak_with_tts_retry(
+			"I'm sorry, I had trouble understanding that audio. Please say it again."
+		)
 
 	async def _handle_final_transcript(self, transcript: str) -> None:
 		clean_transcript = transcript.strip()
-		self.utterance_audio.clear()
-		self.utterance_started_at = None
-		self.last_audio_received_at = None
-		self.next_gate_check_at = 0.0
-		self.last_clarifying_prompt_at = 0.0
-		self.latest_transcript = ""
-		self._reset_voice_activity_gate()
+		self._clear_utterance_state()
 		if not clean_transcript:
-			await self._speak("I did not catch that. Please say it again, or press pound when you are done.")
+			await self._speak_with_tts_retry(
+				"I did not catch that. Please say it again, or press pound when you are done."
+			)
 			return
 		if (
 			self.session.link_status == "unlinked"
@@ -1578,15 +1695,18 @@ class VoiceMediaSession:
 			await self._handle_unlinked_consent_response(clean_transcript)
 			return
 		if self.session.consent_status == "declined":
-			await self._speak(
+			await self._speak_with_tts_retry(
 				"This call is not set up to continue. You can link your phone number "
 				"from your CARIS account settings and call again."
 			)
 			return
 		if self.service.simple_chat_service is None or self.session.chat_id is None:
-			await self._speak("I'm sorry, the phone chat is not available right now.")
+			await self._speak_with_tts_retry(
+				"I'm sorry, the phone chat is not available right now."
+			)
 			return
 		waiting_task = asyncio.create_task(self._play_waiting_sound())
+		simple_chat_error: Exception | None = None
 		try:
 			result = await asyncio.to_thread(
 				self.service.simple_chat_service.handle_user_message,
@@ -1596,18 +1716,62 @@ class VoiceMediaSession:
 				via_stt=True,
 				model_context_prefix=self._interruption_context_prefix(),
 			)
+		except Exception as exc:
+			simple_chat_error = exc
 		finally:
 			waiting_task.cancel()
 			with contextlib.suppress(asyncio.CancelledError):
 				await waiting_task
-		adapted = await asyncio.to_thread(
-			adapt_spoken_response,
-			canonical_response=result.response,
-			final_user_transcript=clean_transcript,
-			escalation_count=result.escalation_count,
-			citation_count=result.citation_count,
-		)
-		playback = await self._speak(adapted.spoken_text)
+		if simple_chat_error is not None:
+			_log_phone_event(
+				"ERROR",
+				"voice_call.simple_chat_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"chat_id": self.session.chat_id,
+					"error_type": type(simple_chat_error).__name__,
+					"transcript": user_input_log_details(clean_transcript),
+				},
+			)
+			await self._speak_with_tts_retry(
+				"I'm sorry, CARIS could not complete that answer by phone right now. "
+				"Please try again in a moment or use the web chat if you can."
+			)
+			return
+		adapter_failed = False
+		adapter_usage = None
+		try:
+			adapted = await asyncio.to_thread(
+				adapt_spoken_response,
+				canonical_response=result.response,
+				final_user_transcript=clean_transcript,
+				escalation_count=result.escalation_count or 0,
+				citation_count=result.citation_count,
+			)
+			spoken_text = adapted.spoken_text
+			adapter_usage = adapted.usage
+		except Exception as exc:
+			adapter_failed = True
+			spoken_text = (
+				"I'm sorry, I had trouble preparing that answer for phone playback. "
+				"Please try asking again, or use the web chat if you can."
+			)
+			_log_phone_event(
+				"ERROR",
+				"voice_call.spoken_adapter_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"chat_id": self.session.chat_id,
+					"turn_id": result.turn_id,
+					"error_type": type(exc).__name__,
+					"transcript": user_input_log_details(clean_transcript),
+					"canonical_response_chars": len(result.response),
+				},
+			)
+		spoken_playback = await self._speak_with_tts_retry(spoken_text)
+		if spoken_playback is None:
+			return
+		spoken_text, playback = spoken_playback
 		if playback.interrupted:
 			self.last_interruption_context = (
 				"[Phone-call context: CARIS' previous spoken response was interrupted "
@@ -1620,12 +1784,13 @@ class VoiceMediaSession:
 			turn_id=result.turn_id,
 			turn_idx=self.turn_idx,
 			transcript=clean_transcript,
-			spoken_response=adapted.spoken_text,
+			spoken_response=spoken_text,
 			playback=playback,
 			details={
 				"canonical_response_chars": len(result.response),
 				"tool_iterations": result.tool_iterations,
-				"spoken_adapter_usage": adapted.usage,
+				"spoken_adapter_failed": adapter_failed,
+				"spoken_adapter_usage": adapter_usage,
 				"realtime_transcription_model": REALTIME_TRANSCRIPTION_MODEL,
 				"transcription_model": TRANSCRIPTION_MODEL,
 				"tts_model": TTS_MODEL,
@@ -1662,6 +1827,51 @@ class VoiceMediaSession:
 		finally:
 			self.speaking = False
 
+	async def _speak_with_tts_retry(
+		self,
+		text: str,
+		*,
+		fallback_text: str = (
+			"I'm sorry, the phone audio failed. Please try again later or use the web chat if you can."
+		),
+	) -> tuple[str, PlaybackResult] | None:
+		try:
+			return text, await self._speak(text)
+		except PhoneCallDisconnected:
+			raise
+		except Exception as exc:
+			_log_phone_event(
+				"ERROR",
+				"voice_call.tts_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+					"spoken_text_chars": len(text),
+				},
+			)
+		clean_fallback = fallback_text.strip()
+		if clean_fallback and clean_fallback != text.strip():
+			try:
+				return clean_fallback, await self._speak(clean_fallback)
+			except PhoneCallDisconnected:
+				raise
+			except Exception as retry_exc:
+				_log_phone_event(
+					"ERROR",
+					"voice_call.tts_retry_failed",
+					{
+						"voice_call_id": self.session.voice_call_id,
+						"error_type": type(retry_exc).__name__,
+						"spoken_text_chars": len(clean_fallback),
+					},
+				)
+		self.service.update_voice_call_session(
+			self.session.voice_call_id,
+			status="ending",
+		)
+		await self._close_websocket()
+		return None
+
 	async def _send_stop_audio(self) -> None:
 		await self._send_websocket_message(build_acs_stop_audio_message())
 
@@ -1673,7 +1883,19 @@ class VoiceMediaSession:
 				raise PhoneCallDisconnected(str(exc)) from exc
 
 	async def _handle_unlinked_consent_response(self, transcript: str) -> None:
-		decision = _classify_unlinked_consent(transcript)
+		try:
+			decision = await asyncio.to_thread(classify_unlinked_consent, transcript)
+		except Exception as exc:
+			_log_phone_event(
+				"ERROR",
+				"voice_call.consent_classification_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+					"transcript": user_input_log_details(transcript),
+				},
+			)
+			decision = "unknown"
 		if decision == "accept":
 			await self._grant_unlinked_consent({"consent_input": "spoken"})
 			return
@@ -1685,21 +1907,25 @@ class VoiceMediaSession:
 				status="ending",
 				details={"unlinked_consent": "declined"},
 			)
-			await self._speak(
+			await self._speak_with_tts_retry(
 				"Okay. I will not continue an unpersonalized call. You can link your "
 				"phone number from your CARIS account settings and call again."
 			)
-			close = getattr(self.websocket, "close", None)
-			if callable(close):
-				result = close()
-				if hasattr(result, "__await__"):
-					await result
+			await self._close_websocket()
 			return
-		await self._speak(
+		await self._speak_with_tts_retry(
 			"To continue without personalization, please say yes, I consent. "
-			"You can also enter a verification code followed by pound if you are "
-			"linking this phone number."
+			"You can also press 1 then pound to consent, or enter a verification "
+			"code followed by pound if you are linking this phone number."
 		)
+
+	async def _close_websocket(self) -> None:
+		close = getattr(self.websocket, "close", None)
+		if not callable(close):
+			return
+		result = close()
+		if hasattr(result, "__await__"):
+			await result
 
 	async def _grant_unlinked_consent(self, details: Mapping[str, Any]) -> None:
 		self.session = replace(self.session, consent_status="spoken")
@@ -1708,7 +1934,7 @@ class VoiceMediaSession:
 			consent_status="spoken",
 			details={"unlinked_consent": "spoken", **dict(details)},
 		)
-		await self._speak(
+		await self._speak_with_tts_retry(
 			"Thank you. This call will continue without account personalization. "
 			"What would you like to ask CARIS?"
 		)
@@ -1745,14 +1971,15 @@ class VoiceMediaSession:
 				"phone calls can continue. This call will not be personalized. "
 				"CARIS is informational and is not an emergency line. If this is "
 				"an emergency, hang up and call 911. To continue without "
-				"personalization, say yes, I consent."
+				"personalization, say yes, I consent, or press 1 then pound."
 			)
 		return (
 			"Your phone number is not linked to a CARIS account, so this call will "
 			"not be personalized. CARIS is informational and is not an emergency "
 			"line. If this is an emergency, hang up and call 911. To continue "
-			"without personalization, say yes, I consent. If you are linking this "
-			"phone number, enter your verification code followed by pound."
+			"without personalization, say yes, I consent, or press 1 then pound. "
+			"If you are linking this phone number, enter your verification code "
+			"followed by pound."
 		)
 
 	def _interruption_context_prefix(self) -> str | None:
@@ -2262,43 +2489,6 @@ def _put_queue_sentinel(message_queue: asyncio.Queue[AcsMediaMessage | None]) ->
 		message_queue.put_nowait(None)
 
 
-def _classify_unlinked_consent(transcript: str) -> Literal["accept", "decline", "unknown"]:
-	normalized = re.sub(r"[^a-z0-9\s']", " ", transcript.lower())
-	normalized = " ".join(normalized.split())
-	if not normalized:
-		return "unknown"
-	decline_phrases = {
-		"no",
-		"no thanks",
-		"i do not consent",
-		"i don't consent",
-		"do not continue",
-		"don't continue",
-		"stop",
-		"cancel",
-	}
-	if normalized in decline_phrases:
-		return "decline"
-	if normalized.startswith("no ") or " do not consent" in f" {normalized}":
-		return "decline"
-	accept_phrases = {
-		"yes",
-		"yes i consent",
-		"i consent",
-		"i agree",
-		"agree",
-		"okay",
-		"ok",
-		"continue",
-		"go ahead",
-	}
-	if normalized in accept_phrases:
-		return "accept"
-	if normalized.startswith("yes ") or " i consent" in f" {normalized}":
-		return "accept"
-	return "unknown"
-
-
 def _transcribe_phone_pcm(pcm_audio: bytes) -> str:
 	try:
 		return transcribe_audio(
@@ -2448,6 +2638,24 @@ _VOICE_GATE_SCHEMA = {
 		"clarifying_prompt": {"type": "string"},
 	},
 	"required": ["state", "clarifying_prompt"],
+}
+
+_VOICE_CONSENT_INSTRUCTIONS = (
+	"Classify a phone caller's response to CARIS asking for consent to continue "
+	"a non-personalized call. Return accept only when the caller clearly agrees "
+	"to continue in context, including natural short affirmations such as sure, "
+	"okay, or go ahead. Return decline only when the caller clearly refuses or "
+	"asks to stop. Return unknown for medical questions, unrelated speech, or "
+	"ambiguous responses that should be clarified. Return strict JSON only."
+)
+
+_VOICE_CONSENT_SCHEMA = {
+	"type": "object",
+	"additionalProperties": False,
+	"properties": {
+		"decision": {"type": "string", "enum": ["accept", "decline", "unknown"]},
+	},
+	"required": ["decision"],
 }
 
 _VOICE_RESPONSE_INSTRUCTIONS = (

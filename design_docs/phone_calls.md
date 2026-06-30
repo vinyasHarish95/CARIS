@@ -272,6 +272,11 @@ substantive anonymous conversation. If consent is not obtained, CARIS only
 explains how to link a phone number and ends the call.
 Unlinked call sessions start with `consent_status = 'pending'` and move to
 `spoken` or `declined` before any substantive anonymous chat turn is processed.
+Spoken consent is classified by a strict `voice_control` LLM gate rather than
+keyword heuristics, because short natural responses such as "sure", "go ahead",
+or "no problem" are not reliably handled by deterministic string matching. The
+classifier emits only `accept`, `decline`, or `unknown`; ambiguous or unrelated
+speech is reprompted.
 
 ## One call, one chat
 
@@ -329,7 +334,9 @@ Default behavior:
   Barge-in uses a separate higher threshold and sustained-frame check so steady
   room noise does not interrupt CARIS playback.
 - Pressing `#` means "I am done" and forces completion when there is non-empty
-  speech.
+  speech. Before an unlinked caller has provided consent, digit sequences
+  followed by `#` are reserved for phone-link verification, and `1#` grants
+  unpersonalized-call consent as a keypad shortcut.
 - Saying a clear completion phrase such as "that's all" strongly favors
   completion.
 - A long unclear pause produces a gentle prompt such as "Take your time. You can
@@ -359,8 +366,7 @@ Phone-call STT has two stages:
 
 The realtime partial transcript is advisory. The final transcript is the stored
 user turn and the text sent to SimpleChat. If the final transcription is empty
-or materially conflicts with the partial transcript, CARIS asks the caller to
-repeat rather than guessing.
+or fails, CARIS asks the caller to repeat rather than guessing.
 
 Raw audio is not persisted. The utterance buffer exists only until the final
 transcription succeeds or fails, plus the minimum time needed for retry/error
@@ -645,11 +651,16 @@ The phone UX must fail plainly and briefly:
   context response as a stale event and acknowledge it rather than retrying.
 - If realtime transcription fails but call media is still connected, ask the
   caller to repeat once; repeated failure ends the call.
-- If final transcription is empty or uncertain, ask the caller to repeat rather
-  than sending a guessed turn to SimpleChat.
+- If the turn-boundary LLM gate fails, preserve the current utterance buffer,
+  ask the caller to continue or press pound when done, and retry gate checks
+  later rather than ending the call.
+- If final transcription is empty or fails, ask the caller to repeat rather than
+  sending a guessed turn to SimpleChat.
 - If SimpleChat fails or times out, apologize, do not invent medical guidance,
   and suggest trying again or using the web chat.
-- If TTS fails, retry once with a shorter spoken response; repeated failure ends
+- If spoken-response adaptation fails after SimpleChat succeeds, apologize
+  briefly instead of speaking raw Markdown/citations.
+- If TTS fails, retry once with a shorter spoken fallback; repeated failure ends
   the call.
 - If the caller describes urgent symptoms or immediate danger, lead with calling
   911 or the care team as appropriate and do not imply that CARIS can summon

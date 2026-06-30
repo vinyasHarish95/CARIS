@@ -154,6 +154,60 @@ def test_phone_number_linking_stores_digest_and_mask_only() -> None:
 		drop_rag_schema(TEST_TABLES)
 
 
+def test_phone_number_linking_does_not_rebind_existing_number() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		first_user = create_user(
+			"phoneone",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		second_user = create_user(
+			"phonetwo",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+
+		first_attempt = start_phone_number_link(
+			first_user.user_id,
+			"(416) 555-1234",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		first_link = verify_phone_link_code(
+			"+1 416 555 1234",
+			first_attempt.verification_code,
+			TEST_OBSERVABILITY_TABLES,
+		)
+		assert first_link is not None
+		assert first_link.user_id == first_user.user_id
+
+		second_attempt = start_phone_number_link(
+			second_user.user_id,
+			"(416) 555-1234",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		assert (
+			verify_phone_link_code(
+				"+1 416 555 1234",
+				second_attempt.verification_code,
+				TEST_OBSERVABILITY_TABLES,
+			)
+			is None
+		)
+
+		assert list_user_phone_numbers(second_user.user_id, TEST_OBSERVABILITY_TABLES) == ()
+		remaining = list_user_phone_numbers(first_user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert len(remaining) == 1
+		assert remaining[0].phone_id == first_link.phone_id
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def test_phone_number_normalization_masking_and_media_token() -> None:
 	normalized = normalize_phone_number("416-555-1234")
 	assert normalized == "+14165551234"
@@ -1110,9 +1164,12 @@ def test_speak_with_tts_retry_uses_short_fallback() -> None:
 def test_final_transcript_adapter_failure_persists_spoken_fallback(monkeypatch) -> None:
 	inserted = {}
 	spoken = []
+	simple_chat_call = {}
 
 	class FakeSimpleChat:
 		def handle_user_message(self, *args, **kwargs):
+			simple_chat_call["args"] = args
+			simple_chat_call["kwargs"] = kwargs
 			return SimpleNamespace(
 				response="Canonical response with $cite{c1}.",
 				tool_iterations=2,
@@ -1156,6 +1213,12 @@ def test_final_transcript_adapter_failure_persists_spoken_fallback(monkeypatch) 
 
 	asyncio.run(media_session._handle_final_transcript("What soap should I use?"))
 
+	assert simple_chat_call["kwargs"]["via_stt"] is False
+	assert simple_chat_call["kwargs"]["deadline_at"] > time.time()
+	assert (
+		phone_calls.PHONE_USER_MESSAGE_CAVEAT
+		in simple_chat_call["kwargs"]["model_context_prefix"]
+	)
 	assert "trouble preparing that answer for phone playback" in spoken[0]
 	assert inserted["spoken_response"] == spoken[0]
 	assert inserted["details"]["spoken_adapter_failed"] is True
@@ -1242,6 +1305,7 @@ def test_realtime_transcription_session_configures_phone_pcm(monkeypatch) -> Non
 			return {
 				"type": "conversation.item.input_audio_transcription.delta",
 				"delta": "hello",
+				"item_id": "item_current",
 			}
 
 	class FakeManager:
@@ -1297,6 +1361,179 @@ def test_realtime_transcription_session_configures_phone_pcm(monkeypatch) -> Non
 	assert sent_payloads[2] == {"type": "input_audio_buffer.commit"}
 	assert delta is not None
 	assert delta.text == "hello"
+	assert delta.item_id == "item_current"
+
+
+def test_realtime_transcript_drain_ignores_stale_item_ids() -> None:
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	class FakeRealtime:
+		def __init__(self, events):
+			self.events = list(events)
+
+		async def receive_delta(self):
+			if self.events:
+				return self.events.pop(0)
+			await asyncio.sleep(1)
+
+	voice_session = _voice_session(consent_status="account")
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		voice_session,
+	)
+	media_session.realtime_active_item_ids.add("old_item")
+	media_session._clear_utterance_state()
+	fake_realtime = FakeRealtime(
+		[
+			realtime_transcription.RealtimeTranscriptDelta(
+				text="",
+				item_id="old_item",
+				committed=True,
+			),
+			realtime_transcription.RealtimeTranscriptDelta(
+				text="old words",
+				item_id="old_item",
+				final=True,
+			),
+		]
+	)
+	media_session.realtime_transcription = fake_realtime
+
+	async def drain_events():
+		fake_realtime.events.extend(
+			[
+				realtime_transcription.RealtimeTranscriptDelta(
+					text="",
+					item_id="old_item",
+					committed=True,
+				),
+				realtime_transcription.RealtimeTranscriptDelta(
+					text="",
+					item_id="new_item",
+					committed=True,
+				),
+				realtime_transcription.RealtimeTranscriptDelta(
+					text="new words",
+					item_id="new_item",
+				),
+			]
+		)
+		media_session.realtime_pending_commits = 1
+		await media_session._drain_realtime_transcription(timeout=0.001)
+
+	asyncio.run(drain_events())
+
+	assert media_session.latest_transcript == "new words"
+	assert media_session.realtime_active_item_ids == {"new_item"}
+	assert "old_item" in media_session.realtime_stale_item_ids
+
+
+def test_realtime_commit_preserves_late_current_utterance_item() -> None:
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	class FakeRealtime:
+		def __init__(self):
+			self.events = []
+			self.commit_batches = [
+				[
+					realtime_transcription.RealtimeTranscriptDelta(
+						text="",
+						item_id="item_one",
+						committed=True,
+					),
+					realtime_transcription.RealtimeTranscriptDelta(
+						text="first thought",
+						item_id="item_one",
+					),
+				],
+				[
+					realtime_transcription.RealtimeTranscriptDelta(
+						text="",
+						item_id="item_two",
+						committed=True,
+					),
+					realtime_transcription.RealtimeTranscriptDelta(
+						text="second thought",
+						item_id="item_two",
+					),
+				],
+			]
+
+		async def commit_audio(self):
+			self.events.extend(self.commit_batches.pop(0))
+
+		async def receive_delta(self):
+			if self.events:
+				return self.events.pop(0)
+			await asyncio.sleep(1)
+
+	voice_session = _voice_session(consent_status="account")
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		voice_session,
+	)
+	fake_realtime = FakeRealtime()
+	media_session.realtime_transcription = fake_realtime
+
+	async def run_commits():
+		media_session.realtime_uncommitted_audio_bytes = 100
+		await media_session._commit_realtime_transcription()
+		fake_realtime.events.append(
+			realtime_transcription.RealtimeTranscriptDelta(
+				text="late detail",
+				item_id="item_one",
+			)
+		)
+		media_session.realtime_uncommitted_audio_bytes = 100
+		await media_session._commit_realtime_transcription()
+
+	asyncio.run(run_commits())
+
+	assert media_session.latest_transcript == "first thought late detail second thought"
+	assert media_session.realtime_active_item_ids == {"item_one", "item_two"}
+
+
+def test_fallback_gate_transcript_is_kept_for_slow_utterance(monkeypatch) -> None:
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(consent_status="account"),
+	)
+	media_session.utterance_audio.extend(_pcm_frame(1800) * 20)
+	now = time.monotonic()
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.realtime_transcription = None
+
+	monkeypatch.setattr(
+		phone_calls,
+		"_transcribe_phone_pcm",
+		lambda audio: "first part of a slow question",
+	)
+	monkeypatch.setattr(
+		phone_calls,
+		"judge_voice_turn_completion",
+		lambda **kwargs: phone_calls.VoiceTurnCompletionDecision(
+			state="incomplete",
+			clarifying_prompt="",
+		),
+	)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert media_session.latest_transcript == "first part of a slow question"
+	assert media_session.utterance_audio
 
 
 def test_media_receiver_interrupts_playback_while_speaking() -> None:

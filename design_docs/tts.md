@@ -102,15 +102,15 @@ sees written.
 
 # Synthesis Model and Contract
 
-- Model: `gpt-4o-mini-tts` via OpenAI's `/v1/audio/speech` endpoint. Pinned
-  model names live in `config.py`, consistent with the other model pins.
+- Model: `gpt-4o-mini-tts` via OpenAI's `/v1/audio/speech` endpoint. The
+  configured model name lives in `config.py`, consistent with the other audio
+  model constants.
 - Browser output format: `mp3` (`audio/mpeg`), for broad `<audio>` playback
   support.
-- Voice: config-pinned `TTS_VOICE = "cedar"` for clear browser and phone
-  playback.
-- Speed: config-pinned `TTS_SPEED = 1.2`. This is modestly faster than default
-  while staying within OpenAI's supported speech speed range and preserving
-  clarity with the selected voice.
+- Voice: configured `TTS_VOICE = "cedar"` for clear browser and phone playback.
+- Speed: configured `TTS_SPEED = 1.2`. This is modestly faster than default while
+  staying within OpenAI's supported speech speed range and preserving clarity
+  with the selected voice.
 - **Browser non-streaming.** `/v1/audio/speech` supports HTTP chunked streaming,
   but the browser read-aloud feature requests the complete MP3 file. Held-open
   browser streaming responses are discouraged by `policies/concurrency.md` (Rule

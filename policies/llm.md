@@ -18,7 +18,7 @@ call `client.embeddings.create` directly elsewhere.
 
 All speech-to-text transcription calls must go through
 `backend.transcription.transcribe_audio`. Transcription uses the OpenAI audio
-transcriptions endpoint (`/v1/audio/transcriptions`) with the pinned
+transcriptions endpoint (`/v1/audio/transcriptions`) with the configured
 `TRANSCRIPTION_MODEL` (`gpt-4o-transcribe`). It is **not** a generative
 completion call, so it does not go through `generate_structured_llm_response`
 and is not subject to the structured-output / Responses settings below. CARIS
@@ -39,7 +39,7 @@ APIs ad hoc from call-control code.
 
 Browser text-to-speech synthesis calls must go through
 `backend.tts.synthesize_speech`. Browser synthesis uses the OpenAI speech
-endpoint (`/v1/audio/speech`) with the pinned `TTS_MODEL`
+endpoint (`/v1/audio/speech`) with the configured `TTS_MODEL`
 (`gpt-4o-mini-tts`). It is also **not** a generative completion call, so it does
 not go through `generate_structured_llm_response`. CARIS requests the complete
 audio file (non-streaming) and serves it through a background job, not a
@@ -71,7 +71,7 @@ Phone-call gating, consent classification, and response adaptation are
 strict-schema, bounded transformations around the canonical SimpleChat turn, so
 they use the cheaper mini model with no reasoning.
 
-Pinned model names live in `config.py`; tier behavior lives in `backend/llm.py`.
+Model names live in `config.py`; tier behavior lives in `backend/llm.py`.
 Changing either is a policy change and this file must be updated in the same
 change.
 

@@ -80,6 +80,8 @@ from config import (
 	ACS_WEBSOCKET_AUTH_REQUIRED_ENV,
 	PHONE_LINK_VERIFICATION_MINUTES,
 	PUBLIC_BASE_URL_ENV,
+	SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_DEFAULT,
+	SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_ENV,
 	TRANSCRIPTION_MODEL,
 	TTS_MODEL,
 	TTS_SPEED,
@@ -140,6 +142,12 @@ CLARIFYING_PROMPT_MIN_INTERVAL_SECONDS = 12.0
 UTTERANCE_MONITOR_INTERVAL_SECONDS = 0.5
 MAX_UTTERANCE_SECONDS = 90.0
 _DTMF_DIGITS = set("0123456789*#")
+PHONE_USER_MESSAGE_CAVEAT = (
+	"[The user is speaking by phone; this text was transcribed from call audio "
+	"and may contain transcription errors, pauses, restarts, homophones, or "
+	"missing punctuation. If a clinically important detail seems garbled, ask "
+	"the user to confirm.]"
+)
 _JWT_CLIENT_LOCK = threading.Lock()
 _JWT_CLIENT: PyJWKClient | None = None
 
@@ -181,6 +189,12 @@ class LinkedPhoneNumber:
 	verified_at: datetime
 	created_at: datetime
 	updated_at: datetime
+
+
+@dataclass(frozen=True)
+class _PhoneLinkVerifyOutcome:
+	linked: LinkedPhoneNumber | None
+	conflict: LinkedPhoneNumber | None = None
 
 
 @dataclass(frozen=True)
@@ -446,7 +460,7 @@ def verify_phone_link_code_by_digest(
 	mask = phone_number_mask or "***"
 	clean_code_hash = code_hash(verification_code)
 
-	def _verify(conn: Connection) -> LinkedPhoneNumber | None:
+	def _verify(conn: Connection) -> _PhoneLinkVerifyOutcome:
 		attempt = conn.execute(
 			sql.SQL(
 				"""
@@ -463,7 +477,7 @@ def verify_phone_link_code_by_digest(
 			(phone_digest, clean_code_hash),
 		).fetchone()
 		if attempt is None:
-			return None
+			return _PhoneLinkVerifyOutcome(linked=None)
 		attempt_id, user_id = attempt
 		phone_id = new_rag_id()
 		row = conn.execute(
@@ -480,17 +494,36 @@ def verify_phone_link_code_by_digest(
 				VALUES (%s, %s, %s, %s, now(), %s)
 				ON CONFLICT (phone_number_digest)
 				DO UPDATE SET
-					user_id = excluded.user_id,
 					phone_number_mask = excluded.phone_number_mask,
 					verified_at = now(),
 					updated_at = now(),
 					caris_version = excluded.caris_version
+				WHERE {}.user_id = excluded.user_id
 				RETURNING phone_id, user_id, phone_number_digest, phone_number_mask,
 					verified_at, created_at, updated_at
 				"""
-			).format(sql.Identifier(tables.user_phone_numbers)),
+			).format(
+				sql.Identifier(tables.user_phone_numbers),
+				sql.Identifier(tables.user_phone_numbers),
+			),
 			(phone_id, user_id, phone_digest, mask, CARIS_VERSION),
 		).fetchone()
+		if row is None:
+			conflict = conn.execute(
+				sql.SQL(
+					"""
+					SELECT phone_id, user_id, phone_number_digest, phone_number_mask,
+						verified_at, created_at, updated_at
+					FROM {}
+					WHERE phone_number_digest = %s
+					"""
+				).format(sql.Identifier(tables.user_phone_numbers)),
+				(phone_digest,),
+			).fetchone()
+			return _PhoneLinkVerifyOutcome(
+				linked=None,
+				conflict=_linked_phone_from_row(conflict) if conflict is not None else None,
+			)
 		conn.execute(
 			sql.SQL(
 				"""
@@ -501,9 +534,10 @@ def verify_phone_link_code_by_digest(
 			).format(sql.Identifier(tables.phone_number_link_attempts)),
 			(attempt_id,),
 		)
-		return _linked_phone_from_row(row)
+		return _PhoneLinkVerifyOutcome(linked=_linked_phone_from_row(row))
 
-	linked = run_rag_transaction(_verify)
+	outcome = run_rag_transaction(_verify)
+	linked = outcome.linked
 	if linked is not None:
 		_log_phone_event(
 			"INFO",
@@ -513,6 +547,16 @@ def verify_phone_link_code_by_digest(
 				"phone_id": linked.phone_id,
 				"phone_number_digest": phone_digest,
 				"phone_number_mask": mask,
+			},
+		)
+	elif outcome.conflict is not None:
+		_log_phone_event(
+			"WARNING",
+			"phone.link_attempt.conflict",
+			{
+				"attempt_phone_number_digest": phone_digest,
+				"existing_phone_id": outcome.conflict.phone_id,
+				"existing_user_id": outcome.conflict.user_id,
 			},
 		)
 	return linked
@@ -1249,6 +1293,9 @@ class VoiceMediaSession:
 		self.last_interruption_context: str | None = None
 		self.realtime_transcription: OpenAIRealtimeTranscriptionSession | None = None
 		self.realtime_uncommitted_audio_bytes = 0
+		self.realtime_pending_commits = 0
+		self.realtime_active_item_ids: set[str] = set()
+		self.realtime_stale_item_ids: set[str] = set()
 		self.pending_speech_start_audio = bytearray()
 		self.speech_start_candidate_frames = 0
 		self.barge_in_candidate_frames = 0
@@ -1264,6 +1311,7 @@ class VoiceMediaSession:
 		receiver_task = asyncio.create_task(
 			self._receive_media_messages(message_queue)
 		)
+		final_status = "ended"
 		try:
 			if await self._speak_with_tts_retry(await self._initial_greeting()) is None:
 				return
@@ -1306,6 +1354,7 @@ class VoiceMediaSession:
 				},
 			)
 		except PhoneCallError as exc:
+			final_status = "failed"
 			_log_phone_event(
 				"ERROR",
 				"voice_call.session_failed",
@@ -1316,6 +1365,7 @@ class VoiceMediaSession:
 			)
 			await self._close_websocket()
 		except Exception as exc:
+			final_status = "failed"
 			_log_phone_event(
 				"ERROR",
 				"voice_call.session_unhandled_error",
@@ -1331,7 +1381,7 @@ class VoiceMediaSession:
 				await receiver_task
 			self.service.update_voice_call_session(
 				self.session.voice_call_id,
-				status="ended",
+				status=final_status,
 				ended=True,
 			)
 
@@ -1500,6 +1550,9 @@ class VoiceMediaSession:
 		self.barge_in_candidate_frames = 0
 
 	def _clear_utterance_state(self) -> None:
+		self.realtime_stale_item_ids.update(self.realtime_active_item_ids)
+		self.realtime_active_item_ids.clear()
+		self.realtime_pending_commits = 0
 		self.utterance_audio.clear()
 		self.utterance_started_at = None
 		self.last_audio_received_at = None
@@ -1534,12 +1587,20 @@ class VoiceMediaSession:
 		):
 			return
 		try:
+			# A caller may pause several times inside one unfinished utterance.
+			# Drain already committed active items before committing the next
+			# audio segment so late same-utterance transcript events remain
+			# available to the semantic gate. Prior utterance items are fenced by
+			# _clear_utterance_state marking their item IDs stale.
+			await self._drain_realtime_transcription(timeout=0.001)
+			self.realtime_pending_commits += 1
 			await self.realtime_transcription.commit_audio()
 			self.realtime_uncommitted_audio_bytes = 0
 			await self._drain_realtime_transcription(timeout=0.4)
 		except Exception as exc:
 			self.realtime_transcription = None
 			self.realtime_uncommitted_audio_bytes = 0
+			self.realtime_pending_commits = 0
 			_log_phone_event(
 				"WARNING",
 				"voice_call.realtime_transcription.commit_failed",
@@ -1561,6 +1622,28 @@ class VoiceMediaSession:
 			except TimeoutError:
 				break
 			if delta is None:
+				continue
+			# OpenAI may finish transcription events from different committed
+			# audio items out of order. Use the committed item IDs as the
+			# utterance boundary instead of letting a late previous completion
+			# seed the next caller turn.
+			if delta.committed:
+				if delta.item_id is None:
+					continue
+				if delta.item_id in self.realtime_stale_item_ids:
+					continue
+				if self.realtime_pending_commits <= 0:
+					self.realtime_stale_item_ids.add(delta.item_id)
+					continue
+				self.realtime_pending_commits -= 1
+				self.realtime_active_item_ids.add(delta.item_id)
+				continue
+			if delta.item_id is not None:
+				if delta.item_id in self.realtime_stale_item_ids:
+					continue
+				if delta.item_id not in self.realtime_active_item_ids:
+					continue
+			elif self.realtime_active_item_ids or self.realtime_stale_item_ids:
 				continue
 			self.latest_transcript = _merge_partial_transcript(
 				self.latest_transcript,
@@ -1610,6 +1693,7 @@ class VoiceMediaSession:
 				await self._handle_transcription_failure(exc)
 				return
 			transcript_for_gate = fallback_final_transcript
+			self.latest_transcript = transcript_for_gate.strip()
 		if not pressed_completion_key and utterance_elapsed < MAX_UTTERANCE_SECONDS:
 			self.next_gate_check_at = now + SEMANTIC_GATE_RECHECK_SECONDS
 			try:
@@ -1681,6 +1765,7 @@ class VoiceMediaSession:
 	async def _handle_final_transcript(self, transcript: str) -> None:
 		clean_transcript = transcript.strip()
 		self._clear_utterance_state()
+		self.interrupt_requested.clear()
 		if not clean_transcript:
 			await self._speak_with_tts_retry(
 				"I did not catch that. Please say it again, or press pound when you are done."
@@ -1711,8 +1796,9 @@ class VoiceMediaSession:
 				self.session.chat_id,
 				clean_transcript,
 				user_id=self.session.user_id,
-				via_stt=True,
-				model_context_prefix=self._interruption_context_prefix(),
+				via_stt=False,
+				deadline_at=time.time() + _voice_simple_chat_timeout_seconds(),
+				model_context_prefix=self._phone_model_context_prefix(),
 			)
 		except Exception as exc:
 			simple_chat_error = exc
@@ -2016,10 +2102,12 @@ class VoiceMediaSession:
 		first_name = " ".join(profile.first_name.split())
 		return first_name or None
 
-	def _interruption_context_prefix(self) -> str | None:
+	def _phone_model_context_prefix(self) -> str:
 		context = self.last_interruption_context
 		self.last_interruption_context = None
-		return context
+		if context:
+			return f"{PHONE_USER_MESSAGE_CAVEAT}\n\n{context}"
+		return PHONE_USER_MESSAGE_CAVEAT
 
 
 def parse_acs_media_message(raw_message: str | bytes | Mapping[str, Any]) -> AcsMediaMessage:
@@ -2621,14 +2709,6 @@ def _iter_spoken_phrases(text: str) -> Iterable[tuple[str, int]]:
 			yield phrase, match.end()
 
 
-def _bounded_int(value: Any, *, default: int) -> int:
-	try:
-		integer = int(value)
-	except (TypeError, ValueError):
-		return default
-	return max(0, min(100, integer))
-
-
 def _usage_details(response: LLMStructuredResponse) -> dict[str, Any] | None:
 	return response.usage.as_details() if response.usage is not None else None
 
@@ -2652,6 +2732,17 @@ def _read_bool_env(env_var: str, default: bool) -> bool:
 	if normalized in {"0", "false", "no", "off"}:
 		return False
 	raise PhoneConfigurationError(f"{env_var} must be true or false")
+
+
+def _voice_simple_chat_timeout_seconds() -> float:
+	raw_value = os.environ.get(SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_ENV)
+	if raw_value is None or not raw_value.strip():
+		return SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_DEFAULT
+	try:
+		seconds = float(raw_value)
+	except ValueError:
+		return SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_DEFAULT
+	return seconds if seconds > 0 else SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_DEFAULT
 
 
 def _is_hex_id(value: str | None) -> bool:

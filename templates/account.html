@@ -70,6 +70,9 @@
 			<section class="panel" aria-label="Phone calling">
 				<h2>Phone calling</h2>
 				<p>Link a Canadian phone number so CARIS can recognize calls from that number.</p>
+				{% if caris_phone_number %}
+					<p>CARIS phone number: <strong>{{ caris_phone_number }}</strong></p>
+				{% endif %}
 				{% if phone_numbers %}
 					<div class="account-phone-list">
 						{% for phone in phone_numbers %}

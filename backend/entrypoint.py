@@ -91,6 +91,7 @@ from config import (
 	CONTACT_EMAIL,
 	CONTACT_EMAIL_TOKEN,
 	ACS_MEDIA_TOKEN_SECRET_ENV,
+	ACS_PHONE_NUMBER_ENV,
 	EMBEDDING_MODEL_SLUG,
 	FAST_TRACK_ENABLED_DEFAULT,
 	FAST_TRACK_ENABLED_ENV,
@@ -554,11 +555,19 @@ def create_app(
 							phone_value,
 							observability_tables,
 						)
-						success = (
-							f"Verification code: {attempt.verification_code}. "
-							"Call the CARIS phone number from that phone and enter "
-							"this code when prompted."
-						)
+						caris_phone_number = _configured_caris_phone_number()
+						if caris_phone_number:
+							success = (
+								f"Verification code: {attempt.verification_code}. "
+								f"Call {caris_phone_number} from that phone and enter "
+								"this code when prompted."
+							)
+						else:
+							success = (
+								f"Verification code: {attempt.verification_code}. "
+								"Call the CARIS phone number from that phone and enter "
+								"this code when prompted."
+							)
 					except PhoneInputError as exc:
 						error = str(exc)
 				elif (
@@ -653,6 +662,7 @@ def create_app(
 								else ()
 							)
 						],
+						"caris_phone_number": _configured_caris_phone_number(),
 					}
 				)
 
@@ -671,6 +681,7 @@ def create_app(
 			),
 			password_needs_set=password_needs_set,
 			can_delete_account=can_delete_account,
+			caris_phone_number=_configured_caris_phone_number(),
 			error=error,
 			success=success,
 		)
@@ -791,6 +802,10 @@ def _prefers_html() -> bool:
 		accept.accept_html
 		and accept["text/html"] >= accept["application/json"]
 	)
+
+
+def _configured_caris_phone_number() -> str:
+	return os.environ.get(ACS_PHONE_NUMBER_ENV, "").strip()
 
 
 def _account_memory_success_message() -> str | None:

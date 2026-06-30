@@ -26,7 +26,9 @@ class RealtimeTranscriptionError(Exception):
 @dataclass
 class RealtimeTranscriptDelta:
 	text: str
+	item_id: str | None = None
 	final: bool = False
+	committed: bool = False
 
 
 class OpenAIRealtimeTranscriptionSession:
@@ -139,6 +141,13 @@ def _parse_realtime_transcript_event(event: Any) -> RealtimeTranscriptDelta | No
 	event_type = _event_value(event, "type")
 	if not isinstance(event_type, str):
 		return None
+	item_id = _coerce_string(_event_value(event, "item_id"))
+	if event_type == "input_audio_buffer.committed":
+		return RealtimeTranscriptDelta(
+			text="",
+			item_id=item_id,
+			committed=True,
+		)
 	text = _event_value(event, "delta")
 	if not isinstance(text, str):
 		text = _event_value(event, "text")
@@ -148,10 +157,14 @@ def _parse_realtime_transcript_event(event: Any) -> RealtimeTranscriptDelta | No
 	if not text:
 		return None
 	final = event_type.endswith(".completed") or event_type.endswith(".done")
-	return RealtimeTranscriptDelta(text=text, final=final)
+	return RealtimeTranscriptDelta(text=text, item_id=item_id, final=final)
 
 
 def _event_value(event: Any, key: str) -> Any:
 	if isinstance(event, dict):
 		return event.get(key)
 	return getattr(event, key, None)
+
+
+def _coerce_string(value: Any) -> str | None:
+	return value if isinstance(value, str) and value else None

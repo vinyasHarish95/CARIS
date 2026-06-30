@@ -150,11 +150,18 @@ Linking flow:
 
 1. The user enters a Canadian phone number in account settings.
 2. CARIS normalizes it to E.164 with `phonenumbers`.
-3. CARIS shows a short verification code in the browser.
+3. CARIS shows the CARIS phone number and a short verification code in the
+   browser.
 4. The user calls the CARIS phone number from the entered number and enters the
    code by keypad.
 5. CARIS stores the linked number for that account after the caller number and
    code match a pending verification.
+
+A verified phone number cannot silently move between accounts. Re-verifying a
+number already linked to the same account refreshes that link, but verification
+for a number linked to another account fails closed until the existing link is
+removed through an account or administrative flow. Caller ID remains a
+personalization lookup only and is not treated as strong authentication.
 
 Persistent phone-number lookup uses a deterministic, unkeyed plain SHA3-256
 digest of the normalized E.164 phone number. The digest intentionally does not
@@ -309,7 +316,11 @@ The media gateway maintains an utterance state machine:
 2. Frames are streamed to an OpenAI realtime transcription session for partial
    transcript deltas.
 3. ACS `silent` flags, local energy checks, transcript stability, elapsed time,
-   and DTMF events update the caller-speaking state.
+   and DTMF events update the caller-speaking state. Realtime transcription
+   events are reconciled by OpenAI audio item ID so late events for still-active
+   audio segments remain available to the same utterance, while a late
+   completion from a prior utterance cannot seed the next utterance's semantic
+   gate.
 4. After meaningful pauses or every few seconds while speech is accumulating,
    CARIS asks a strict structured LLM gate whether the utterance appears
    complete enough to answer.
@@ -349,8 +360,9 @@ Default behavior:
   utterance, CARIS stays silent and keeps listening so it does not interrupt a
   thoughtful pause. A long unclear pause can produce a gentle prompt such as
   "Take your time. You can keep speaking, or press pound when you are done."
-- A maximum utterance duration prevents unbounded buffering and prompts the
-  caller to split long questions.
+- A maximum utterance duration prevents unbounded buffering. At the cap, CARIS
+  finalizes and answers the buffered utterance instead of waiting indefinitely;
+  if the resulting transcript is empty or fails, CARIS asks the caller to repeat.
 
 The completion gate is a generative LLM call and must go through
 `backend.llm.generate_structured_llm_response` with a strict JSON schema. It uses
@@ -455,8 +467,8 @@ synthesized on demand like other voice output.
 For calls, CARIS requests OpenAI TTS as streaming PCM 24 kHz, 16-bit little-endian
 audio and sends the chunks to ACS over the bidirectional media WebSocket. PCM 24
 kHz avoids compressed-audio decoding and matches an ACS-supported streaming
-format. The call TTS path uses the same pinned model, `cedar` voice, and `1.2`
-speech speed as browser TTS unless `config.py` adds explicit voice-call
+format. The call TTS path uses the same configured model, `cedar` voice, and
+`1.2` speech speed as browser TTS unless `config.py` adds explicit voice-call
 overrides.
 
 Playback behavior:
@@ -609,6 +621,11 @@ validation:
   JWT audience checks are otherwise byte-exact.
 - Short-lived signed media tokens embedded in the ACS media `transport_url`.
 - WebSocket validation against ACS JWTs and the media token.
+- The Event Grid incoming-call endpoint supports Event Grid subscription
+  validation and event-shape validation rather than ACS callback JWTs. A forged
+  or stale incoming-call event cannot establish a live call unless ACS accepts
+  the opaque `incomingCallContext`; failed answer attempts are retained as
+  failed operational sessions for diagnostics.
 - Idempotency by ACS Event Grid event ID, `incomingCallContext`, and
   call/session identifiers.
 - No security, authorization, rate-limit, or abuse decision may key on client IP
@@ -683,12 +700,14 @@ The phone UX must fail plainly and briefly:
 Focused coverage should include:
 
 - phone-number normalization, masking, deterministic digesting, and verification
-  expiry;
+  expiry, including rejection of cross-account number rebinds;
 - Event Grid and ACS callback validation using captured sample payloads;
 - WebSocket media token validation and rejection paths;
 - ACS audio metadata/audio/DTMF message parsing;
 - utterance state-machine behavior for slow speakers, mid-thought pauses,
-  completion phrases, `#`, and maximum utterance duration;
+  completion phrases, `#`, maximum utterance duration, and stale realtime
+  transcription events from prior committed audio items, including late
+  same-utterance transcript events across repeated semantic gate checks;
 - final transcript selection and empty-transcript failure handling;
 - spoken-response adapter schema validation and safety-warning preservation;
 - TTS PCM chunk framing into ACS outbound audio messages;

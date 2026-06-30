@@ -290,8 +290,9 @@ deletion.
 ## Phone Number Linking
 
 Patient accounts can link Canadian phone numbers from `/account` for inbound
-CARIS phone calls. Linking shows a short browser-side verification code; the user
-calls the CARIS ACS number from that phone and enters the code by keypad. A
+CARIS phone calls. Linking shows the CARIS phone number and a short browser-side
+verification code; the user calls the CARIS ACS number from that phone and
+enters the code by keypad. A
 verified caller ID is used only to personalize future calls for that account. It
 does not authorize account-management actions.
 

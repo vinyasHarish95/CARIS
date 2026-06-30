@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import time
 from types import SimpleNamespace
 
 import backend.realtime_transcription as realtime_transcription
@@ -8,7 +9,7 @@ from psycopg import sql
 import pytest
 
 import backend.phone_calls as phone_calls
-from backend.auth import create_user
+from backend.auth import create_user, record_user_data_consent
 from backend.llm import LLMStructuredResponse
 from backend.phone_calls import (
 	PhoneCallService,
@@ -141,9 +142,14 @@ def test_acs_media_messages_round_trip_audio_and_dtmf() -> None:
 	audio = b"\x01\x02\x03\x04"
 	message = build_acs_audio_message(audio)
 	decoded = json.loads(message)
-	assert decoded["kind"] == "AudioData"
-	assert base64.b64decode(decoded["audioData"]["data"]) == audio
-	assert json.loads(build_acs_stop_audio_message()) == {"kind": "StopAudio"}
+	assert decoded["Kind"] == "AudioData"
+	assert base64.b64decode(decoded["AudioData"]["Data"]) == audio
+	assert decoded["StopAudio"] is None
+	assert json.loads(build_acs_stop_audio_message()) == {
+		"Kind": "StopAudio",
+		"AudioData": None,
+		"StopAudio": {},
+	}
 
 	parsed = parse_acs_media_message(
 		{
@@ -156,7 +162,14 @@ def test_acs_media_messages_round_trip_audio_and_dtmf() -> None:
 	)
 	assert parsed.audio == audio
 	assert parsed.silent is True
-	assert parse_acs_media_message({"kind": "DtmfData", "tone": "#"}).dtmf_tone == "#"
+	assert (
+		parse_acs_media_message({"kind": "DtmfData", "dtmfData": {"data": "#"}}).dtmf_tone
+		== "#"
+	)
+	assert (
+		parse_acs_media_message({"Kind": "DtmfData", "DtmfData": {"Data": "1"}}).dtmf_tone
+		== "1"
+	)
 
 
 def test_event_grid_validation_response() -> None:
@@ -223,18 +236,18 @@ def test_incoming_call_answers_with_pcm24_media_options(monkeypatch) -> None:
 		assert media.enable_bidirectional is True
 		assert media.enable_dtmf_tones is True
 		assert media.transport_url.startswith("wss://example.test/acs/media?")
-		with connect_rag() as conn:
+		with connect_rag() as conn, conn.transaction():
 			session_row = conn.execute(
 				sql.SQL(
 					"""
-					SELECT chat_id, consent_status
+					SELECT chat_id, consent_status, acs_event_id, acs_incoming_call_context
 					FROM {}
 					WHERE voice_call_id = %s
 					"""
 				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)),
 				(result["voice_call_id"],),
 			).fetchone()
-			assert session_row == (result["chat_id"], "pending")
+			assert session_row == (result["chat_id"], "pending", "event-1", "ctx")
 			chat_row = conn.execute(
 				sql.SQL("SELECT user_id FROM {} WHERE chat_id = %s").format(
 					sql.Identifier(TEST_OBSERVABILITY_TABLES.simple_chats)
@@ -245,6 +258,389 @@ def test_incoming_call_answers_with_pcm24_media_options(monkeypatch) -> None:
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
+
+
+def test_linked_call_requires_current_account_consent(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"linkedcaller",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		attempt = start_phone_number_link(
+			user.user_id,
+			"+1 416 555 1234",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		linked = verify_phone_link_code(
+			"+1 416 555 1234",
+			attempt.verification_code,
+			TEST_OBSERVABILITY_TABLES,
+		)
+		assert linked is not None
+
+		class FakeCallClient:
+			def answer_call(self, incoming_call_context, callback_url, **kwargs):
+				return SimpleNamespace(
+					call_connection_id=f"conn-{incoming_call_context}",
+					server_call_id=f"server-{incoming_call_context}",
+				)
+
+		monkeypatch.setenv("CARIS_ACS_CALLBACK_URL", "https://example.test/acs/callback")
+		monkeypatch.setenv("CARIS_ACS_MEDIA_WS_URL", "wss://example.test/acs/media")
+		service = PhoneCallService(
+			tables=TEST_OBSERVABILITY_TABLES,
+			voice_enabled=True,
+			media_token_secret="secret",
+			call_automation_client_factory=lambda: FakeCallClient(),
+		)
+
+		stale_consent_result = service.answer_incoming_call(
+			{
+				"eventType": "Microsoft.Communication.IncomingCall",
+				"id": "event-stale-consent",
+				"data": {
+					"incomingCallContext": "ctx-stale-consent",
+					"from": {"phoneNumber": {"value": "+14165551234"}},
+				},
+			}
+		)
+		with connect_rag() as conn, conn.transaction():
+			stale_row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT user_id, phone_id, link_status, consent_status,
+						details->>'linked_account_requires_current_consent'
+					FROM {}
+					WHERE voice_call_id = %s
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)),
+				(stale_consent_result["voice_call_id"],),
+			).fetchone()
+			stale_chat_row = conn.execute(
+				sql.SQL("SELECT user_id FROM {} WHERE chat_id = %s").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.simple_chats)
+				),
+				(stale_consent_result["chat_id"],),
+			).fetchone()
+		assert stale_row == (None, None, "unlinked", "pending", "true")
+		assert stale_chat_row == (None,)
+
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		current_consent_result = service.answer_incoming_call(
+			{
+				"eventType": "Microsoft.Communication.IncomingCall",
+				"id": "event-current-consent",
+				"data": {
+					"incomingCallContext": "ctx-current-consent",
+					"from": {"phoneNumber": {"value": "+14165551234"}},
+				},
+			}
+		)
+		with connect_rag() as conn, conn.transaction():
+			current_row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT user_id, phone_id, link_status, consent_status
+					FROM {}
+					WHERE voice_call_id = %s
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)),
+				(current_consent_result["voice_call_id"],),
+			).fetchone()
+			current_chat_row = conn.execute(
+				sql.SQL("SELECT user_id FROM {} WHERE chat_id = %s").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.simple_chats)
+				),
+				(current_consent_result["chat_id"],),
+			).fetchone()
+		assert current_row == (user.user_id, linked.phone_id, "linked", "account")
+		assert current_chat_row == (user.user_id,)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_incoming_call_duplicate_event_reuses_existing_session(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		seen = {"answer_count": 0}
+
+		class FakeCallClient:
+			def answer_call(self, incoming_call_context, callback_url, **kwargs):
+				seen["answer_count"] += 1
+				return SimpleNamespace(
+					call_connection_id="conn-1",
+					server_call_id="server-1",
+				)
+
+		monkeypatch.setenv("CARIS_ACS_CALLBACK_URL", "https://example.test/acs/callback")
+		monkeypatch.setenv("CARIS_ACS_MEDIA_WS_URL", "wss://example.test/acs/media")
+		service = PhoneCallService(
+			tables=TEST_OBSERVABILITY_TABLES,
+			voice_enabled=True,
+			media_token_secret="secret",
+			call_automation_client_factory=lambda: FakeCallClient(),
+		)
+		event = {
+			"eventType": "Microsoft.Communication.IncomingCall",
+			"id": "event-duplicate",
+			"data": {
+				"incomingCallContext": "ctx-duplicate",
+				"from": {"phoneNumber": {"value": "+14165551234"}},
+				"correlationId": "corr-duplicate",
+			},
+		}
+
+		first = service.answer_incoming_call(event)
+		second = service.answer_incoming_call(event)
+
+		assert seen["answer_count"] == 1
+		assert second["duplicate"] is True
+		assert second["voice_call_id"] == first["voice_call_id"]
+		assert second["chat_id"] == first["chat_id"]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_incoming_call_failed_answer_retries_existing_session(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		seen = {"answer_count": 0}
+
+		class FakeCallClient:
+			def answer_call(self, incoming_call_context, callback_url, **kwargs):
+				seen["answer_count"] += 1
+				if seen["answer_count"] == 1:
+					raise RuntimeError("temporary ACS failure")
+				return SimpleNamespace(
+					call_connection_id="conn-retry",
+					server_call_id="server-retry",
+				)
+
+		monkeypatch.setenv("CARIS_ACS_CALLBACK_URL", "https://example.test/acs/callback")
+		monkeypatch.setenv("CARIS_ACS_MEDIA_WS_URL", "wss://example.test/acs/media")
+		service = PhoneCallService(
+			tables=TEST_OBSERVABILITY_TABLES,
+			voice_enabled=True,
+			media_token_secret="secret",
+			call_automation_client_factory=lambda: FakeCallClient(),
+		)
+		event = {
+			"eventType": "Microsoft.Communication.IncomingCall",
+			"id": "event-retry-after-failure",
+			"data": {
+				"incomingCallContext": "ctx-retry-after-failure",
+				"from": {"phoneNumber": {"value": "+14165551234"}},
+			},
+		}
+
+		with pytest.raises(RuntimeError, match="temporary ACS failure"):
+			service.answer_incoming_call(event)
+		with connect_rag() as conn, conn.transaction():
+			failed_row = conn.execute(
+				sql.SQL("SELECT voice_call_id, chat_id, status FROM {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)
+				)
+			).fetchone()
+
+		second = service.answer_incoming_call(event)
+
+		assert seen["answer_count"] == 2
+		assert second["status"] == "answered"
+		assert second["voice_call_id"] == failed_row[0]
+		assert second["chat_id"] == failed_row[1]
+		assert failed_row[2] == "failed"
+		with connect_rag() as conn, conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT status, ended_at, details->>'acs_answer_retry'
+					FROM {}
+					WHERE voice_call_id = %s
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)),
+				(second["voice_call_id"],),
+			).fetchone()
+		assert row == ("answered", None, "true")
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_incoming_call_pre_answer_setup_failure_can_retry(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		seen = {"answer_count": 0}
+
+		class FakeCallClient:
+			def answer_call(self, incoming_call_context, callback_url, **kwargs):
+				seen["answer_count"] += 1
+				return SimpleNamespace(
+					call_connection_id="conn-after-config-fix",
+					server_call_id="server-after-config-fix",
+				)
+
+		monkeypatch.setenv("CARIS_ACS_CALLBACK_URL", "https://example.test/acs/callback")
+		monkeypatch.delenv("CARIS_ACS_MEDIA_WS_URL", raising=False)
+		service = PhoneCallService(
+			tables=TEST_OBSERVABILITY_TABLES,
+			voice_enabled=True,
+			media_token_secret="secret",
+			call_automation_client_factory=lambda: FakeCallClient(),
+		)
+		event = {
+			"eventType": "Microsoft.Communication.IncomingCall",
+			"id": "event-pre-answer-config",
+			"data": {
+				"incomingCallContext": "ctx-pre-answer-config",
+				"from": {"phoneNumber": {"value": "+14165551234"}},
+			},
+		}
+
+		with pytest.raises(phone_calls.PhoneConfigurationError):
+			service.answer_incoming_call(event)
+		assert seen["answer_count"] == 0
+		with connect_rag() as conn, conn.transaction():
+			failed_row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT voice_call_id, chat_id, status, ended_at IS NOT NULL
+					FROM {}
+					"""
+				).format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)
+				)
+			).fetchone()
+		assert failed_row is not None
+		assert failed_row[2:] == ("failed", True)
+
+		monkeypatch.setenv("CARIS_ACS_MEDIA_WS_URL", "wss://example.test/acs/media")
+		retry_result = service.answer_incoming_call(event)
+
+		assert seen["answer_count"] == 1
+		assert retry_result["status"] == "answered"
+		assert retry_result["voice_call_id"] == failed_row[0]
+		assert retry_result["chat_id"] == failed_row[1]
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_acs_callback_can_match_operation_context(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+
+		class FakeCallClient:
+			def answer_call(self, incoming_call_context, callback_url, **kwargs):
+				return SimpleNamespace()
+
+		monkeypatch.setenv("CARIS_ACS_CALLBACK_URL", "https://example.test/acs/callback")
+		monkeypatch.setenv("CARIS_ACS_MEDIA_WS_URL", "wss://example.test/acs/media")
+		monkeypatch.setenv("CARIS_ACS_WEBHOOK_AUTH_REQUIRED", "false")
+		service = PhoneCallService(
+			tables=TEST_OBSERVABILITY_TABLES,
+			voice_enabled=True,
+			media_token_secret="secret",
+			call_automation_client_factory=lambda: FakeCallClient(),
+		)
+		result = service.answer_incoming_call(
+			{
+				"eventType": "Microsoft.Communication.IncomingCall",
+				"id": "event-operation-context",
+				"data": {
+					"incomingCallContext": "ctx-operation-context",
+					"from": {"phoneNumber": {"value": "+14165551234"}},
+				},
+			}
+		)
+
+		body, status = service.handle_acs_callback_request(
+			{
+				"type": "Microsoft.Communication.CallConnected",
+				"data": {"operationContext": result["voice_call_id"]},
+			}
+		)
+
+		assert (body, status) == ({"status": "ok"}, 200)
+		with connect_rag() as conn, conn.transaction():
+			row = conn.execute(
+				sql.SQL("SELECT status FROM {} WHERE voice_call_id = %s").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)
+				),
+				(result["voice_call_id"],),
+			).fetchone()
+		assert row == ("active",)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_acs_audience_match_accepts_azure_resource_id_casing() -> None:
+	expected = (
+		"/subscriptions/sub/resourceGroups/caris-rg/providers/"
+		"Microsoft.Communication/communicationServices/caris-acs"
+	)
+	actual = (
+		"/subscriptions/sub/resourcegroups/caris-rg/providers/"
+		"microsoft.communication/communicationservices/caris-acs"
+	)
+
+	assert phone_calls._acs_audience_matches(actual, (expected,))
+	assert not phone_calls._acs_audience_matches("https://example.test", (expected,))
+
+
+def test_acs_jwt_validation_accepts_authentication_header(monkeypatch) -> None:
+	expected_audience = (
+		"/subscriptions/sub/resourceGroups/caris-rg/providers/"
+		"Microsoft.Communication/communicationServices/caris-acs"
+	)
+	seen = {}
+
+	class FakeJwksClient:
+		def get_signing_key_from_jwt(self, token):
+			seen["token"] = token
+			return SimpleNamespace(key="fake-key")
+
+	def fake_decode(token, key, *, algorithms, issuer, leeway, options):
+		seen.update(
+			{
+				"decode_token": token,
+				"key": key,
+				"algorithms": algorithms,
+				"issuer": issuer,
+				"leeway": leeway,
+				"options": options,
+			}
+		)
+		return {"aud": expected_audience.lower()}
+
+	monkeypatch.setenv("CARIS_ACS_RESOURCE_ID", expected_audience)
+	monkeypatch.setattr(phone_calls, "_acs_jwks_client", lambda: FakeJwksClient())
+	monkeypatch.setattr(phone_calls.jwt, "decode", fake_decode)
+
+	decoded = phone_calls.validate_acs_jwt_headers(
+		{"Authentication": "Bearer header-token"}
+	)
+
+	assert decoded == {"aud": expected_audience.lower()}
+	assert seen["token"] == "header-token"
+	assert seen["decode_token"] == "header-token"
+	assert seen["key"] == "fake-key"
+	assert seen["options"] == {"verify_aud": False}
 
 
 def test_incoming_call_answer_failure_marks_session_failed(monkeypatch) -> None:
@@ -276,7 +672,7 @@ def test_incoming_call_answer_failure_marks_session_failed(monkeypatch) -> None:
 					},
 				}
 			)
-		with connect_rag() as conn:
+		with connect_rag() as conn, conn.transaction():
 			row = conn.execute(
 				sql.SQL("SELECT status, ended_at IS NOT NULL, details FROM {}").format(
 					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)
@@ -440,4 +836,93 @@ def test_media_receiver_interrupts_playback_while_speaking() -> None:
 	assert queued_message.audio == audio
 	assert message_queue.get_nowait() is None
 	assert media_session.interrupt_requested.is_set()
-	assert websocket.sent == [{"kind": "StopAudio"}]
+	assert websocket.sent == [{"Kind": "StopAudio", "AudioData": None, "StopAudio": {}}]
+
+
+def test_low_energy_audio_does_not_start_or_reset_utterance_pause() -> None:
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	voice_session = VoiceCallSession(
+		voice_call_id="a" * 64,
+		user_id=None,
+		chat_id="b" * 64,
+		phone_id=None,
+		caller_phone_digest=None,
+		caller_phone_mask=None,
+		status="media_connected",
+		link_status="unlinked",
+		consent_status="pending",
+		details={},
+	)
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		voice_session,
+	)
+	assert not media_session._append_audio(b"\x00\x00" * 100, speech_detected=False)
+	assert not media_session.utterance_audio
+
+	assert media_session._append_audio(b"\xff\x7f" * 100, speech_detected=True)
+	last_audio_received_at = media_session.last_audio_received_at
+	assert media_session._append_audio(b"\x00\x00" * 100, speech_detected=False)
+	assert media_session.last_audio_received_at == last_audio_received_at
+
+
+def test_utterance_monitor_can_finalize_after_pause_without_silent_flag(monkeypatch) -> None:
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	handled = {}
+
+	def fake_gate(**kwargs):
+		handled["gate_kwargs"] = kwargs
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="complete",
+			confidence=90,
+			reason="complete question",
+			clarifying_prompt="",
+		)
+
+	def fake_transcribe(pcm_audio):
+		handled["audio_len"] = len(pcm_audio)
+		return "My knee is sore."
+
+	async def fake_handle_final_transcript(transcript):
+		handled["transcript"] = transcript
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	voice_session = VoiceCallSession(
+		voice_call_id="a" * 64,
+		user_id=None,
+		chat_id="b" * 64,
+		phone_id=None,
+		caller_phone_digest=None,
+		caller_phone_mask=None,
+		status="media_connected",
+		link_status="unlinked",
+		consent_status="pending",
+		details={},
+	)
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		voice_session,
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "My knee is sore."
+	media_session._handle_final_transcript = fake_handle_final_transcript
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls, "_transcribe_phone_pcm", fake_transcribe)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert handled["gate_kwargs"]["pause_duration_seconds"] >= 5.0
+	assert handled["audio_len"] == len(audio)
+	assert handled["transcript"] == "My knee is sore."

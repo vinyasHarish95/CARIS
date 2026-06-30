@@ -545,7 +545,11 @@ def create_app(
 						success = "Email saved."
 					except AuthInputError as exc:
 						error = str(exc)
-				elif action == "phone_link_start" and user.role == "user":
+				elif (
+					action == "phone_link_start"
+					and user.role == "user"
+					and app.config["CARIS_VOICE_ENABLED"]
+				):
 					phone_value = form_data.get("phone_number", "")
 					if not isinstance(phone_value, str):
 						phone_value = ""
@@ -562,7 +566,11 @@ def create_app(
 						)
 					except PhoneInputError as exc:
 						error = str(exc)
-				elif action == "phone_delete" and user.role == "user":
+				elif (
+					action == "phone_delete"
+					and user.role == "user"
+					and app.config["CARIS_VOICE_ENABLED"]
+				):
 					phone_id = form_data.get("phone_id", "")
 					if not isinstance(phone_id, str):
 						phone_id = ""
@@ -577,6 +585,11 @@ def create_app(
 							error = "Phone number not found."
 					except PhoneInputError as exc:
 						error = str(exc)
+				elif (
+					action in {"phone_link_start", "phone_delete"}
+					and user.role == "user"
+				):
+					error = "Phone calling is not enabled."
 				else:
 					new_password = form_data.get("new_password", "")
 					confirm_password = form_data.get("confirm_password", "")

@@ -66,7 +66,7 @@
 					</md-filled-button>
 				</form>
 			</section>
-			{% if user.role == 'user' %}
+			{% if user.role == 'user' and voice_enabled %}
 			<section class="panel" aria-label="Phone calling">
 				<h2>Phone calling</h2>
 				<p>Link a Canadian phone number so CARIS can recognize calls from that number.</p>

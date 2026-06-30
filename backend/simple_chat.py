@@ -1371,6 +1371,8 @@ class SimpleChatTurnResult:
 	response: str
 	tool_iterations: int
 	turn_id: str | None = None
+	citation_count: int = 0
+	escalation_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -4849,6 +4851,13 @@ class SimpleChatService:
 						turn_id=observation_builder.turn_id
 						if observation_builder is not None
 						else None,
+						citation_count=_reference_count(
+							dispatch_result.visible_response,
+							"cite",
+						),
+						escalation_count=_optional_list_count(
+							tool_request.get("escalations")
+						),
 					)
 
 				assert dispatch_result.model_content is not None

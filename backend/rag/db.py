@@ -477,6 +477,8 @@ def initialize_observability_schema(
 		for migration_sql in _migrate_chat_turn_escalations_sql(tables):
 			conn.execute(migration_sql)
 		conn.execute(_create_voice_call_sessions_table_sql(tables))
+		for migration_sql in _migrate_voice_call_sessions_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(_create_voice_call_turns_table_sql(tables))
 		conn.execute(_create_admin_dashboard_preferences_table_sql(tables))
 		for migration_sql in _migrate_admin_dashboard_preferences_sql(tables):
@@ -1186,6 +1188,8 @@ def _observability_required_columns(
 			"phone_id",
 			"caller_phone_digest",
 			"caller_phone_mask",
+			"acs_event_id",
+			"acs_incoming_call_context",
 			"acs_server_call_id",
 			"acs_call_connection_id",
 			"acs_correlation_id",
@@ -2642,6 +2646,8 @@ def _create_voice_call_sessions_table_sql(
 			phone_id char(64) REFERENCES {}(phone_id) ON DELETE SET NULL,
 			caller_phone_digest char(64),
 			caller_phone_mask text,
+			acs_event_id text,
+			acs_incoming_call_context text,
 			acs_server_call_id text,
 			acs_call_connection_id text,
 			acs_correlation_id text,
@@ -2668,6 +2674,19 @@ def _create_voice_call_sessions_table_sql(
 		sql.Identifier(tables.users),
 		sql.Identifier(tables.simple_chats),
 		sql.Identifier(tables.user_phone_numbers),
+	)
+
+
+def _migrate_voice_call_sessions_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	return (
+		sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS acs_event_id text").format(
+			sql.Identifier(tables.voice_call_sessions)
+		),
+		sql.SQL(
+			"ALTER TABLE {} ADD COLUMN IF NOT EXISTS acs_incoming_call_context text"
+		).format(sql.Identifier(tables.voice_call_sessions)),
 	)
 
 
@@ -3378,6 +3397,14 @@ def _create_observability_index_sql(
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (status, started_at DESC)").format(
 			sql.Identifier(f"{tables.voice_call_sessions}_status_started_at_idx"),
+			sql.Identifier(tables.voice_call_sessions),
+		),
+		sql.SQL("CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} (acs_event_id) WHERE acs_event_id IS NOT NULL").format(
+			sql.Identifier(f"{tables.voice_call_sessions}_acs_event_id_key"),
+			sql.Identifier(tables.voice_call_sessions),
+		),
+		sql.SQL("CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} (acs_incoming_call_context) WHERE acs_incoming_call_context IS NOT NULL").format(
+			sql.Identifier(f"{tables.voice_call_sessions}_incoming_context_key"),
 			sql.Identifier(tables.voice_call_sessions),
 		),
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (acs_call_connection_id)").format(

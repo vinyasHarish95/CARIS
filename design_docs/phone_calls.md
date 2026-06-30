@@ -253,10 +253,13 @@ medical question:
 - The call audio is processed to transcribe the caller and generate spoken
   responses.
 
-For linked callers, the account's existing data-use agreement governs persistent
-chat storage. For unlinked callers, CARIS must collect spoken consent before
-running a substantive anonymous conversation. If consent is not obtained, CARIS
-only explains how to link a phone number and ends the call.
+For linked callers, the account's current data-use agreement governs persistent
+chat storage. If the linked account has not accepted the current agreement
+version, CARIS does not personalize the call and tells the caller to accept the
+updated agreement in the web app before personalized phone calls can continue.
+For unlinked callers, CARIS must collect spoken consent before running a
+substantive anonymous conversation. If consent is not obtained, CARIS only
+explains how to link a phone number and ends the call.
 Unlinked call sessions start with `consent_status = 'pending'` and move to
 `spoken` or `declined` before any substantive anonymous chat turn is processed.
 
@@ -466,6 +469,8 @@ CREATE TABLE voice_call_sessions (
 	phone_id char(64) REFERENCES user_phone_numbers(phone_id) ON DELETE SET NULL,
 	caller_phone_digest char(64),
 	caller_phone_mask text,
+	acs_event_id text,
+	acs_incoming_call_context text,
 	acs_server_call_id text,
 	acs_call_connection_id text,
 	acs_correlation_id text,
@@ -540,7 +545,7 @@ Design decisions:
 - Raw call audio is never persisted by CARIS.
 - Transient audio buffers are discarded after transcription or failure handling.
 - Call recording is disabled.
-- Linked calls rely on the account's existing data-use agreement.
+- Linked calls rely on the account's current data-use agreement.
 - Unlinked calls require spoken consent before any substantive anonymous
   conversation; otherwise CARIS only explains linking and ends the call.
 - Transcripts and spoken responses follow existing user-input/plaintext logging
@@ -565,10 +570,14 @@ validation:
 - Event Grid subscription validation and event schema validation for incoming
   call events.
 - ACS webhook JWT validation with current Microsoft signing keys, expected
-  issuer/audience, and clock-skew handling.
+  issuer/audience, and clock-skew handling. The expected audience is the ACS
+  resource ID as it appears in the JWT payload; Azure resource ID casing is
+  normalized before comparison because ARM resource IDs are semantically
+  case-insensitive while JWT audience checks are otherwise byte-exact.
 - Short-lived signed media tokens embedded in the ACS media `transport_url`.
 - WebSocket validation against ACS JWTs and the media token.
-- Idempotency by ACS event ID and call/session identifiers.
+- Idempotency by ACS Event Grid event ID, `incomingCallContext`, and
+  call/session identifiers.
 - No security, authorization, rate-limit, or abuse decision may key on client IP
   address.
 

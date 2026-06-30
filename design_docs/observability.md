@@ -580,6 +580,8 @@ CREATE TABLE voice_call_sessions (
 	phone_id char(64) REFERENCES user_phone_numbers(phone_id) ON DELETE SET NULL,
 	caller_phone_digest char(64),
 	caller_phone_mask text,
+	acs_event_id text,
+	acs_incoming_call_context text,
 	acs_server_call_id text,
 	acs_call_connection_id text,
 	acs_correlation_id text,
@@ -654,6 +656,8 @@ CREATE INDEX chat_turn_escalations_type_status_created_at_idx ON chat_turn_escal
 CREATE INDEX chat_turn_escalations_turn_id_idx ON chat_turn_escalations (turn_id);
 CREATE INDEX voice_call_sessions_user_started_at_idx ON voice_call_sessions (user_id, started_at DESC);
 CREATE INDEX voice_call_sessions_status_started_at_idx ON voice_call_sessions (status, started_at DESC);
+CREATE UNIQUE INDEX voice_call_sessions_acs_event_id_key ON voice_call_sessions (acs_event_id) WHERE acs_event_id IS NOT NULL;
+CREATE UNIQUE INDEX voice_call_sessions_incoming_context_key ON voice_call_sessions (acs_incoming_call_context) WHERE acs_incoming_call_context IS NOT NULL;
 CREATE INDEX voice_call_sessions_acs_connection_idx ON voice_call_sessions (acs_call_connection_id);
 CREATE INDEX voice_call_sessions_acs_correlation_idx ON voice_call_sessions (acs_correlation_id);
 CREATE INDEX voice_call_turns_call_turn_idx ON voice_call_turns (voice_call_id, turn_idx);

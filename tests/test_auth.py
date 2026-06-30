@@ -1142,6 +1142,60 @@ def test_fast_track_link_is_not_shown_in_navbar_when_enabled() -> None:
 	assert b"Fast track" not in index_response.data
 
 
+def test_account_hides_and_rejects_phone_linking_when_voice_disabled(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"voiceoff",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		monkeypatch.setenv("CARIS_VOICE_ENABLED", "false")
+		app = create_app(
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		with app.test_client() as client:
+			login_page = client.get("/login")
+			login_csrf = _extract_csrf_token(login_page.data)
+			client.post(
+				"/login",
+				data={
+					"username": "voiceoff",
+					"password": "correct horse battery staple",
+					"csrf_token": login_csrf,
+				},
+			)
+			account_page = client.get("/account")
+			account_csrf = _extract_csrf_token(account_page.data)
+			disabled_post = client.post(
+				"/account",
+				data={
+					"action": "phone_link_start",
+					"phone_number": "416-555-1234",
+					"csrf_token": account_csrf,
+				},
+			)
+
+		assert b'aria-label="Phone calling"' not in account_page.data
+		assert b"Phone calling is not enabled." in disabled_post.data
+		with connect_rag() as conn, conn.transaction():
+			attempt_count = conn.execute(
+				sql.SQL("SELECT count(*) FROM {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.phone_number_link_attempts)
+				)
+			).fetchone()[0]
+		assert attempt_count == 0
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def test_account_change_password_requires_current_password() -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)

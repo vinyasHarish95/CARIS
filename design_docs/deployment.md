@@ -157,6 +157,11 @@ CARIS_ACS_RESOURCE_ID=/subscriptions/.../resourceGroups/.../providers/Microsoft.
 CARIS_ACS_MEDIA_TOKEN_SECRET=<random 32+ byte secret>
 ```
 
+`CARIS_ACS_RESOURCE_ID` is the ACS resource's full Azure resource ID. Copy it
+from Azure's resource JSON/properties rather than inventing the string. ACS JWT
+validation compares this value to the token audience and normalizes Azure
+resource ID casing before comparison.
+
 For local tunnel development, point `CARIS_PUBLIC_BASE_URL`,
 `CARIS_ACS_CALLBACK_URL`, and `CARIS_ACS_MEDIA_WS_URL` at the tunnel's HTTPS/WSS
 URLs. `CARIS_ACS_WEBHOOK_AUTH_REQUIRED=false` and

@@ -27,7 +27,7 @@ import secrets
 import threading
 import time
 from typing import Any, Literal
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, urlencode, unquote, urlparse, urlunparse
 import wave
 
 import jwt
@@ -35,8 +35,10 @@ from jwt import PyJWKClient
 import phonenumbers
 from phonenumbers import PhoneNumberFormat, NumberParseException
 from psycopg import Connection, sql
+from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
+from backend.auth import has_user_data_consent
 from backend.llm import (
 	LLMStructuredResponse,
 	VOICE_GATE_MAX_OUTPUT_TOKENS,
@@ -106,8 +108,18 @@ CALL_AUDIO_FRAME_BYTES = (
 	* CALL_AUDIO_FRAME_DURATION_MS
 	// 1000
 )
+# Local energy is only a coarse speech/no-speech hint; semantic completion still
+# goes through the LLM gate. The threshold matches the barge-in cutoff so quiet
+# line noise does not reset pause tracking or interrupt playback.
+CALLER_SPEECH_ENERGY_THRESHOLD = 0.012
 MIN_UTTERANCE_AUDIO_SECONDS = 0.35
 SEMANTIC_GATE_PAUSE_SECONDS = 5.0
+# Gate checks run on a quiet-timeout loop rather than ACS silence alone. The
+# recheck and prompt intervals keep slow callers from being cut off while also
+# avoiding repeated spoken prompts during a thoughtful pause.
+SEMANTIC_GATE_RECHECK_SECONDS = 5.0
+CLARIFYING_PROMPT_MIN_INTERVAL_SECONDS = 12.0
+UTTERANCE_MONITOR_INTERVAL_SECONDS = 0.5
 MAX_UTTERANCE_SECONDS = 90.0
 _DTMF_DIGITS = set("0123456789*#")
 _JWT_CLIENT_LOCK = threading.Lock()
@@ -360,6 +372,14 @@ def find_linked_phone_number(
 		return _linked_phone_from_row(row) if row is not None else None
 
 	return run_rag_transaction(_load)
+
+
+def linked_phone_has_current_consent(
+	linked: LinkedPhoneNumber,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> bool:
+	"""Return whether a linked phone can currently personalize calls."""
+	return has_user_data_consent(linked.user_id, tables)
 
 
 def verify_phone_link_code(
@@ -631,26 +651,82 @@ class PhoneCallService:
 		incoming_call_context = data.get("incomingCallContext")
 		if not isinstance(incoming_call_context, str) or not incoming_call_context:
 			raise PhoneCallError("IncomingCall event is missing incomingCallContext")
+		existing_session = self._load_voice_call_session_by_incoming_event(
+			event_id=_event_id(event),
+			incoming_call_context=incoming_call_context,
+		)
+		retry_failed_session = (
+			existing_session is not None and existing_session.status == "failed"
+		)
+		if existing_session is not None and not retry_failed_session:
+			_log_phone_event(
+				"INFO",
+				"voice_call.incoming_duplicate",
+				{
+					"voice_call_id": existing_session.voice_call_id,
+					"chat_id": existing_session.chat_id,
+					"event_id": _event_id(event),
+				},
+			)
+			return {
+				"status": existing_session.status,
+				"voice_call_id": existing_session.voice_call_id,
+				"chat_id": existing_session.chat_id,
+				"duplicate": True,
+			}
 		caller_e164 = _extract_phone_number(data.get("from") or data.get("caller"))
 		caller_digest = phone_number_digest(caller_e164) if caller_e164 else None
 		caller_mask = mask_phone_number(caller_e164) if caller_e164 else None
-		linked = find_linked_phone_number(caller_e164, self.tables) if caller_e164 else None
-		chat_id = new_rag_id()
-		voice_call_id = new_rag_id()
-		self._ensure_voice_chat(chat_id, user_id=linked.user_id if linked else None)
-		session = self._create_voice_call_session(
-			voice_call_id=voice_call_id,
-			chat_id=chat_id,
-			linked=linked,
-			caller_digest=caller_digest,
-			caller_mask=caller_mask,
-			event=event,
-		)
-		callback_url = _acs_callback_url()
-		media_url = self._media_transport_url(voice_call_id)
-		client = self.call_automation_client_factory()
-		media_options = _build_media_streaming_options(media_url)
+		if retry_failed_session:
+			assert existing_session is not None
+			voice_call_id = existing_session.voice_call_id
+			chat_id = existing_session.chat_id
+			if chat_id is None:
+				raise PhoneCallError("Failed voice call session is missing chat_id.")
+			session = existing_session
+		else:
+			linked = find_linked_phone_number(caller_e164, self.tables) if caller_e164 else None
+			session_details: dict[str, Any] = {}
+			if linked is not None and not linked_phone_has_current_consent(
+				linked,
+				self.tables,
+			):
+				session_details["linked_account_requires_current_consent"] = True
+				session_details["linked_phone_id_digest"] = hashlib.sha3_256(
+					linked.phone_id.encode("utf-8")
+				).hexdigest()
+				linked = None
+			chat_id = new_rag_id()
+			voice_call_id = new_rag_id()
+			self._ensure_voice_chat(chat_id, user_id=linked.user_id if linked else None)
+			try:
+				session = self._create_voice_call_session(
+					voice_call_id=voice_call_id,
+					chat_id=chat_id,
+					linked=linked,
+					caller_digest=caller_digest,
+					caller_mask=caller_mask,
+					event=event,
+					details=session_details,
+				)
+			except UniqueViolation:
+				existing_after_conflict = self._load_voice_call_session_by_incoming_event(
+					event_id=_event_id(event),
+					incoming_call_context=incoming_call_context,
+				)
+				if existing_after_conflict is None:
+					raise
+				return {
+					"status": existing_after_conflict.status,
+					"voice_call_id": existing_after_conflict.voice_call_id,
+					"chat_id": existing_after_conflict.chat_id,
+					"duplicate": True,
+				}
 		try:
+			callback_url = _acs_callback_url()
+			media_url = self._media_transport_url(voice_call_id)
+			client = self.call_automation_client_factory()
+			media_options = _build_media_streaming_options(media_url)
 			result = client.answer_call(
 				incoming_call_context,
 				callback_url,
@@ -682,6 +758,7 @@ class PhoneCallService:
 			voice_call_id,
 			status="answered",
 			answered=True,
+			clear_ended=True,
 			acs_server_call_id=acs_ids.get("server_call_id") or data.get("serverCallId"),
 			acs_call_connection_id=acs_ids.get("call_connection_id")
 			or data.get("callConnectionId"),
@@ -690,6 +767,7 @@ class PhoneCallService:
 				"callback_url": callback_url,
 				"media_url_configured": bool(media_url),
 				"acs_answer_result": acs_ids,
+				"acs_answer_retry": retry_failed_session,
 			},
 		)
 		_log_phone_event(
@@ -753,6 +831,40 @@ class PhoneCallService:
 
 		return run_rag_transaction(_load)
 
+	def _load_voice_call_session_by_incoming_event(
+		self,
+		*,
+		event_id: str | None,
+		incoming_call_context: str,
+	) -> VoiceCallSession | None:
+		if not event_id and not incoming_call_context:
+			return None
+
+		def _load(conn: Connection) -> VoiceCallSession | None:
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT voice_call_id, user_id, chat_id, phone_id,
+						caller_phone_digest, caller_phone_mask, status, link_status,
+						consent_status, details
+					FROM {}
+					WHERE (%s::text IS NOT NULL AND acs_event_id = %s)
+					OR (%s::text IS NOT NULL AND acs_incoming_call_context = %s)
+					ORDER BY started_at ASC
+					LIMIT 1
+					"""
+				).format(sql.Identifier(self.tables.voice_call_sessions)),
+				(
+					event_id,
+					event_id,
+					incoming_call_context,
+					incoming_call_context,
+				),
+			).fetchone()
+			return _voice_session_from_row(row) if row is not None else None
+
+		return run_rag_transaction(_load)
+
 	def update_voice_call_session(
 		self,
 		voice_call_id: str,
@@ -764,6 +876,7 @@ class PhoneCallService:
 		consent_status: str | None = None,
 		answered: bool = False,
 		ended: bool = False,
+		clear_ended: bool = False,
 		acs_server_call_id: str | None = None,
 		acs_call_connection_id: str | None = None,
 		acs_correlation_id: str | None = None,
@@ -780,7 +893,11 @@ class PhoneCallService:
 						link_status = COALESCE(%s, link_status),
 						consent_status = COALESCE(%s, consent_status),
 						answered_at = CASE WHEN %s THEN COALESCE(answered_at, now()) ELSE answered_at END,
-						ended_at = CASE WHEN %s THEN COALESCE(ended_at, now()) ELSE ended_at END,
+						ended_at = CASE
+							WHEN %s THEN NULL
+							WHEN %s THEN COALESCE(ended_at, now())
+							ELSE ended_at
+						END,
 						acs_server_call_id = COALESCE(%s, acs_server_call_id),
 						acs_call_connection_id = COALESCE(%s, acs_call_connection_id),
 						acs_correlation_id = COALESCE(%s, acs_correlation_id),
@@ -796,6 +913,7 @@ class PhoneCallService:
 					link_status,
 					consent_status,
 					answered,
+					clear_ended,
 					ended,
 					acs_server_call_id,
 					acs_call_connection_id,
@@ -881,6 +999,7 @@ class PhoneCallService:
 		caller_digest: str | None,
 		caller_mask: str | None,
 		event: Mapping[str, Any],
+		details: Mapping[str, Any] | None = None,
 	) -> VoiceCallSession:
 		user_id = linked.user_id if linked is not None else None
 		phone_id = linked.phone_id if linked is not None else None
@@ -890,7 +1009,9 @@ class PhoneCallService:
 			"event_id": _event_id(event),
 			"event_type": _event_type(event),
 			"subject": _event_subject(event),
+			**dict(details or {}),
 		}
+		data = _event_data(event)
 		def _insert(conn: Connection) -> None:
 			conn.execute(
 				sql.SQL(
@@ -902,13 +1023,15 @@ class PhoneCallService:
 						phone_id,
 						caller_phone_digest,
 						caller_phone_mask,
+						acs_event_id,
+						acs_incoming_call_context,
 						status,
 						link_status,
 						consent_status,
 						details,
 						caris_version
 					)
-					VALUES (%s, %s, %s, %s, %s, %s, 'incoming', %s, %s, %s, %s)
+					VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'incoming', %s, %s, %s, %s)
 					"""
 				).format(sql.Identifier(self.tables.voice_call_sessions)),
 				(
@@ -918,6 +1041,8 @@ class PhoneCallService:
 					phone_id,
 					caller_digest,
 					caller_mask,
+					_event_id(event),
+					data.get("incomingCallContext"),
 					link_status,
 					consent_status,
 					Jsonb(details),
@@ -944,6 +1069,7 @@ class PhoneCallService:
 		call_connection_id = data.get("callConnectionId")
 		server_call_id = data.get("serverCallId")
 		correlation_id = data.get("correlationId")
+		operation_context = data.get("operationContext") or data.get("operation_context")
 		event_type = _event_type(event)
 		status = _status_for_acs_callback_event(event_type)
 		if status is None:
@@ -958,9 +1084,10 @@ class PhoneCallService:
 						ended_at = CASE WHEN %s THEN COALESCE(ended_at, now()) ELSE ended_at END,
 						details = details || %s::jsonb,
 						caris_version = %s
-					WHERE (%s IS NOT NULL AND acs_call_connection_id = %s)
-					OR (%s IS NOT NULL AND acs_server_call_id = %s)
-					OR (%s IS NOT NULL AND acs_correlation_id = %s)
+					WHERE (%s::text IS NOT NULL AND acs_call_connection_id = %s)
+					OR (%s::text IS NOT NULL AND acs_server_call_id = %s)
+					OR (%s::text IS NOT NULL AND acs_correlation_id = %s)
+					OR (%s::text IS NOT NULL AND voice_call_id = %s)
 					"""
 				).format(sql.Identifier(self.tables.voice_call_sessions)),
 				(
@@ -974,6 +1101,8 @@ class PhoneCallService:
 					server_call_id,
 					correlation_id,
 					correlation_id,
+					operation_context if _is_hex_id(str(operation_context or "")) else None,
+					operation_context if _is_hex_id(str(operation_context or "")) else None,
 				),
 			)
 
@@ -1015,6 +1144,9 @@ class VoiceMediaSession:
 		self.session = session
 		self.utterance_audio = bytearray()
 		self.utterance_started_at: float | None = None
+		self.last_audio_received_at: float | None = None
+		self.next_gate_check_at: float = 0.0
+		self.last_clarifying_prompt_at: float = 0.0
 		self.latest_transcript = ""
 		self.turn_idx = 0
 		self.speaking = False
@@ -1054,7 +1186,14 @@ class VoiceMediaSession:
 						},
 					)
 				while True:
-					message = await message_queue.get()
+					try:
+						message = await asyncio.wait_for(
+							message_queue.get(),
+							timeout=UTTERANCE_MONITOR_INTERVAL_SECONDS,
+						)
+					except TimeoutError:
+						await self._maybe_finalize_utterance(pressed_completion_key=False)
+						continue
 					if message is None:
 						break
 					await self._handle_media_message(message)
@@ -1086,8 +1225,10 @@ class VoiceMediaSession:
 			return
 		if message.audio:
 			await self._maybe_interrupt_playback(message)
-			self._append_audio(message.audio)
-			await self._feed_realtime_transcription(message.audio)
+			speech_detected = _pcm_energy(message.audio) > CALLER_SPEECH_ENERGY_THRESHOLD
+			if self._append_audio(message.audio, speech_detected=speech_detected):
+				await self._feed_realtime_transcription(message.audio)
+				await self._maybe_finalize_utterance(pressed_completion_key=False)
 		if message.silent:
 			await self._maybe_finalize_utterance(pressed_completion_key=False)
 
@@ -1096,7 +1237,7 @@ class VoiceMediaSession:
 			message.audio
 			and self.speaking
 			and not self.interrupt_requested.is_set()
-			and _pcm_energy(message.audio) > 0.012
+			and _pcm_energy(message.audio) > CALLER_SPEECH_ENERGY_THRESHOLD
 		):
 			self.interrupt_requested.set()
 			await self._send_stop_audio()
@@ -1135,6 +1276,24 @@ class VoiceMediaSession:
 		if linked is None:
 			await self._speak("That verification code did not match or has expired.")
 			return
+		if not linked_phone_has_current_consent(linked, self.service.tables):
+			self.service.update_voice_call_session(
+				self.session.voice_call_id,
+				details={
+					"phone_link_verified_during_call": True,
+					"linked_account_requires_current_consent": True,
+					"linked_phone_id_digest": hashlib.sha3_256(
+						linked.phone_id.encode("utf-8")
+					).hexdigest(),
+				},
+			)
+			await self._speak(
+				"Your phone number is linked, but your CARIS account needs the "
+				"updated agreement in the web app before personalized phone calls "
+				"can continue. This call is still not personalized. To continue "
+				"without personalization, say yes, I consent."
+			)
+			return
 		self.session = VoiceCallSession(
 			voice_call_id=self.session.voice_call_id,
 			user_id=linked.user_id,
@@ -1157,10 +1316,17 @@ class VoiceMediaSession:
 		)
 		await self._speak("Your phone number is now linked. This call can use your CARIS account.")
 
-	def _append_audio(self, audio: bytes) -> None:
+	def _append_audio(self, audio: bytes, *, speech_detected: bool = True) -> bool:
+		if not speech_detected and not self.utterance_audio:
+			return False
+		now = time.monotonic()
 		if not self.utterance_audio:
-			self.utterance_started_at = time.monotonic()
+			self.utterance_started_at = now
+			self.next_gate_check_at = now + SEMANTIC_GATE_PAUSE_SECONDS
 		self.utterance_audio.extend(audio)
+		if speech_detected:
+			self.last_audio_received_at = now
+		return True
 
 	async def _feed_realtime_transcription(self, audio: bytes) -> None:
 		if self.realtime_transcription is None:
@@ -1227,12 +1393,28 @@ class VoiceMediaSession:
 		duration = _pcm_duration_seconds(bytes(self.utterance_audio))
 		if duration < MIN_UTTERANCE_AUDIO_SECONDS:
 			return
+		now = time.monotonic()
 		utterance_elapsed = (
-			time.monotonic() - self.utterance_started_at
+			now - self.utterance_started_at
 			if self.utterance_started_at is not None
 			else duration
 		)
-		if not pressed_completion_key and utterance_elapsed < SEMANTIC_GATE_PAUSE_SECONDS:
+		pause_duration = (
+			now - self.last_audio_received_at
+			if self.last_audio_received_at is not None
+			else utterance_elapsed
+		)
+		if (
+			not pressed_completion_key
+			and utterance_elapsed < MAX_UTTERANCE_SECONDS
+			and pause_duration < SEMANTIC_GATE_PAUSE_SECONDS
+		):
+			return
+		if (
+			not pressed_completion_key
+			and utterance_elapsed < MAX_UTTERANCE_SECONDS
+			and now < self.next_gate_check_at
+		):
 			return
 		if not pressed_completion_key:
 			await self._commit_realtime_transcription()
@@ -1245,18 +1427,24 @@ class VoiceMediaSession:
 			)
 			transcript_for_gate = fallback_final_transcript
 		if not pressed_completion_key and utterance_elapsed < MAX_UTTERANCE_SECONDS:
+			self.next_gate_check_at = now + SEMANTIC_GATE_RECHECK_SECONDS
 			decision = await asyncio.to_thread(
 				judge_voice_turn_completion,
 				partial_transcript=transcript_for_gate,
-				pause_duration_seconds=SEMANTIC_GATE_PAUSE_SECONDS,
+				pause_duration_seconds=pause_duration,
 				utterance_duration_seconds=utterance_elapsed,
 				pressed_completion_key=False,
 			)
 			if decision.state != "complete":
-				prompt = decision.clarifying_prompt.strip() or (
-					"Take your time. You can keep speaking, or press pound when you are done."
-				)
-				await self._speak(prompt)
+				if (
+					now - self.last_clarifying_prompt_at
+					>= CLARIFYING_PROMPT_MIN_INTERVAL_SECONDS
+				):
+					prompt = decision.clarifying_prompt.strip() or (
+						"Take your time. You can keep speaking, or press pound when you are done."
+					)
+					self.last_clarifying_prompt_at = now
+					await self._speak(prompt)
 				return
 		transcript = (
 			fallback_final_transcript
@@ -1269,6 +1457,9 @@ class VoiceMediaSession:
 		clean_transcript = transcript.strip()
 		self.utterance_audio.clear()
 		self.utterance_started_at = None
+		self.last_audio_received_at = None
+		self.next_gate_check_at = 0.0
+		self.last_clarifying_prompt_at = 0.0
 		self.latest_transcript = ""
 		if not clean_transcript:
 			await self._speak("I did not catch that. Please say it again, or press pound when you are done.")
@@ -1306,6 +1497,8 @@ class VoiceMediaSession:
 			adapt_spoken_response,
 			canonical_response=result.response,
 			final_user_transcript=clean_transcript,
+			escalation_count=result.escalation_count,
+			citation_count=result.citation_count,
 		)
 		playback = await self._speak(adapted.spoken_text)
 		if playback.interrupted:
@@ -1435,6 +1628,15 @@ class VoiceMediaSession:
 				"Hello. Welcome to CARIS. CARIS is informational and is not an "
 				"emergency line. If this is an emergency, hang up and call 911."
 			)
+		if self.session.details.get("linked_account_requires_current_consent"):
+			return (
+				"Your phone number is linked to a CARIS account, but that account "
+				"needs the updated agreement in the web app before personalized "
+				"phone calls can continue. This call will not be personalized. "
+				"CARIS is informational and is not an emergency line. If this is "
+				"an emergency, hang up and call 911. To continue without "
+				"personalization, say yes, I consent."
+			)
 		return (
 			"Your phone number is not linked to a CARIS account, so this call will "
 			"not be personalized. CARIS is informational and is not an emergency "
@@ -1455,22 +1657,38 @@ def parse_acs_media_message(raw_message: str | bytes | Mapping[str, Any]) -> Acs
 	else:
 		text = raw_message.decode("utf-8") if isinstance(raw_message, bytes) else raw_message
 		payload = json.loads(text)
-	kind = str(payload.get("kind") or payload.get("type") or "")
-	audio_payload = payload.get("audioData") or payload.get("audio") or {}
+	kind = str(_mapping_get(payload, "kind", "Kind", "type", "Type") or "")
+	audio_payload = _mapping_get(payload, "audioData", "AudioData", "audio", "Audio") or {}
 	audio_bytes = b""
 	silent = False
 	if isinstance(audio_payload, Mapping):
-		data = audio_payload.get("data")
+		data = _mapping_get(audio_payload, "data", "Data")
 		if isinstance(data, str) and data:
 			audio_bytes = base64.b64decode(data)
-		silent = bool(audio_payload.get("silent"))
-	dtmf_payload = payload.get("dtmfData") or payload.get("dtmf") or {}
+		silent = bool(_mapping_get(audio_payload, "silent", "Silent"))
+	dtmf_payload = _mapping_get(payload, "dtmfData", "DtmfData", "dtmf", "Dtmf") or {}
 	dtmf_tone = None
 	if isinstance(dtmf_payload, Mapping):
-		candidate = dtmf_payload.get("tone") or dtmf_payload.get("digit")
+		candidate = _mapping_get(
+			dtmf_payload,
+			"data",
+			"Data",
+			"tone",
+			"Tone",
+			"digit",
+			"Digit",
+		)
 		dtmf_tone = str(candidate) if candidate is not None else None
 	if dtmf_tone is None and "dtmf" in kind.lower():
-		candidate = payload.get("tone") or payload.get("digit")
+		candidate = _mapping_get(
+			payload,
+			"data",
+			"Data",
+			"tone",
+			"Tone",
+			"digit",
+			"Digit",
+		)
 		dtmf_tone = str(candidate) if candidate is not None else None
 	return AcsMediaMessage(
 		kind=kind,
@@ -1484,17 +1702,25 @@ def parse_acs_media_message(raw_message: str | bytes | Mapping[str, Any]) -> Acs
 def build_acs_audio_message(pcm_audio: bytes) -> str:
 	return json.dumps(
 		{
-			"kind": "AudioData",
-			"audioData": {
-				"data": base64.b64encode(bytes(pcm_audio)).decode("ascii"),
+			"Kind": "AudioData",
+			"AudioData": {
+				"Data": base64.b64encode(bytes(pcm_audio)).decode("ascii"),
 			},
+			"StopAudio": None,
 		},
 		separators=(",", ":"),
 	)
 
 
 def build_acs_stop_audio_message() -> str:
-	return json.dumps({"kind": "StopAudio"}, separators=(",", ":"))
+	return json.dumps(
+		{
+			"Kind": "StopAudio",
+			"AudioData": None,
+			"StopAudio": {},
+		},
+		separators=(",", ":"),
+	)
 
 
 def sign_media_token(
@@ -1555,23 +1781,29 @@ def validate_media_token_from_path(path: str, *, secret: str) -> str:
 
 
 def validate_acs_jwt_headers(headers: Mapping[str, str]) -> dict[str, Any]:
-	auth_header = _header_value(headers, "authorization")
+	auth_header = _header_value(headers, "authorization") or _header_value(
+		headers,
+		"authentication",
+	)
 	if not auth_header.lower().startswith("bearer "):
 		raise PhoneSecurityError("Missing ACS bearer token.")
 	token = auth_header.split(" ", 1)[1].strip()
-	audience = os.environ.get(ACS_RESOURCE_ID_ENV, "").strip()
-	if not audience:
+	expected_audiences = _expected_acs_audiences()
+	if not expected_audiences:
 		raise PhoneConfigurationError("CARIS_ACS_RESOURCE_ID is required for ACS auth.")
 	jwks_client = _acs_jwks_client()
 	signing_key = jwks_client.get_signing_key_from_jwt(token)
-	return jwt.decode(
+	decoded = jwt.decode(
 		token,
 		signing_key.key,
 		algorithms=["RS256"],
-		audience=audience,
 		issuer=ACS_OIDC_ISSUER,
 		leeway=60,
+		options={"verify_aud": False},
 	)
+	if not _acs_audience_matches(decoded.get("aud"), expected_audiences):
+		raise jwt.InvalidAudienceError("Audience doesn't match")
+	return decoded
 
 
 def load_waiting_sound_pcm(
@@ -1774,11 +2006,64 @@ def _acs_jwks_client() -> PyJWKClient:
 	return _JWT_CLIENT
 
 
+def _expected_acs_audiences() -> tuple[str, ...]:
+	raw_value = os.environ.get(ACS_RESOURCE_ID_ENV, "").strip()
+	if not raw_value:
+		return ()
+	parts = re.split(r"[,;]", raw_value)
+	return tuple(part.strip() for part in parts if part.strip())
+
+
+def _acs_audience_matches(aud_claim: Any, expected_audiences: tuple[str, ...]) -> bool:
+	if isinstance(aud_claim, str):
+		actual_audiences = (aud_claim,)
+	elif isinstance(aud_claim, list):
+		actual_audiences = tuple(value for value in aud_claim if isinstance(value, str))
+	else:
+		actual_audiences = ()
+	for actual in actual_audiences:
+		for expected in expected_audiences:
+			if hmac.compare_digest(actual, expected):
+				return True
+			# ACS uses the Azure resource ID as `aud`. Azure resource IDs are
+			# semantically case-insensitive, but JWT libraries compare `aud`
+			# byte-for-byte. Normalize only ARM-looking IDs so arbitrary audiences
+			# still require exact matching.
+			actual_resource_id = _normalized_azure_resource_id(actual)
+			expected_resource_id = _normalized_azure_resource_id(expected)
+			if (
+				actual_resource_id is not None
+				and expected_resource_id is not None
+				and hmac.compare_digest(actual_resource_id, expected_resource_id)
+			):
+				return True
+	return False
+
+
+def _normalized_azure_resource_id(value: str) -> str | None:
+	clean_value = unquote(str(value).strip()).rstrip("/")
+	lower_value = clean_value.lower()
+	if not lower_value.startswith("/subscriptions/") or "/providers/" not in lower_value:
+		return None
+	return lower_value
+
+
 def _header_value(headers: Mapping[str, str], name: str) -> str:
 	for key, value in headers.items():
 		if key.lower() == name.lower():
 			return str(value)
 	return ""
+
+
+def _mapping_get(mapping: Mapping[str, Any], *keys: str) -> Any:
+	for key in keys:
+		if key in mapping:
+			return mapping[key]
+	for actual_key, value in mapping.items():
+		actual_key_str = str(actual_key)
+		if any(actual_key_str.lower() == key.lower() for key in keys):
+			return value
+	return None
 
 
 def _merge_partial_transcript(current: str, delta: str) -> str:
@@ -1892,24 +2177,43 @@ def _pcm_energy(pcm_audio: bytes) -> float:
 
 async def _iter_tts_pcm_chunks(text: str):
 	chunk_queue: queue.Queue[bytes | BaseException | None] = queue.Queue(maxsize=32)
+	cancel_event = threading.Event()
 
 	def _produce() -> None:
 		try:
 			for chunk in stream_speech_pcm_chunks(text):
-				chunk_queue.put(chunk)
+				if cancel_event.is_set():
+					break
+				_put_tts_queue_item(chunk_queue, chunk, cancel_event)
 		except BaseException as exc:  # propagate to the async consumer
-			chunk_queue.put(exc)
+			_put_tts_queue_item(chunk_queue, exc, cancel_event)
 		finally:
-			chunk_queue.put(None)
+			_put_tts_queue_item(chunk_queue, None, cancel_event)
 
 	threading.Thread(target=_produce, name="caris-phone-tts", daemon=True).start()
-	while True:
-		item = await asyncio.to_thread(chunk_queue.get)
-		if item is None:
-			break
-		if isinstance(item, BaseException):
-			raise item
-		yield item
+	try:
+		while True:
+			item = await asyncio.to_thread(chunk_queue.get)
+			if item is None:
+				break
+			if isinstance(item, BaseException):
+				raise item
+			yield item
+	finally:
+		cancel_event.set()
+
+
+def _put_tts_queue_item(
+	chunk_queue: queue.Queue[bytes | BaseException | None],
+	item: bytes | BaseException | None,
+	cancel_event: threading.Event,
+) -> None:
+	while not cancel_event.is_set():
+		try:
+			chunk_queue.put(item, timeout=0.1)
+			return
+		except queue.Full:
+			continue
 
 
 def _iter_spoken_phrases(text: str) -> Iterable[tuple[str, int]]:

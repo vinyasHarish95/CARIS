@@ -825,6 +825,59 @@ def test_incoming_call_answer_failure_marks_session_failed(monkeypatch) -> None:
 		drop_rag_schema(TEST_TABLES)
 
 
+def test_stale_incoming_call_context_is_handled_without_raising(monkeypatch) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+
+		class StaleContextError(Exception):
+			error = SimpleNamespace(
+				code="8523",
+				message="Incoming Call Context is invalid.",
+			)
+
+		class StaleContextCallClient:
+			def answer_call(self, incoming_call_context, callback_url, **kwargs):
+				raise StaleContextError()
+
+		monkeypatch.setenv("CARIS_ACS_CALLBACK_URL", "https://example.test/acs/callback")
+		monkeypatch.setenv("CARIS_ACS_MEDIA_WS_URL", "wss://example.test/acs/media")
+		service = PhoneCallService(
+			tables=TEST_OBSERVABILITY_TABLES,
+			voice_enabled=True,
+			media_token_secret="secret",
+			call_automation_client_factory=lambda: StaleContextCallClient(),
+		)
+		result = service.answer_incoming_call(
+			{
+				"eventType": "Microsoft.Communication.IncomingCall",
+				"id": "event-stale",
+				"data": {
+					"incomingCallContext": "ctx-stale",
+					"from": {"phoneNumber": {"value": "+14165551234"}},
+				},
+			}
+		)
+
+		assert result["status"] == "stale_incoming_call_context"
+		assert result["stale"] is True
+		with connect_rag() as conn, conn.transaction():
+			row = conn.execute(
+				sql.SQL("SELECT status, ended_at IS NOT NULL, details FROM {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)
+				)
+			).fetchone()
+		assert row is not None
+		assert row[0] == "failed"
+		assert row[1] is True
+		assert row[2]["acs_answer_failed"] is True
+		assert row[2]["acs_answer_stale_incoming_context"] is True
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def test_unlinked_consent_classifier_requires_clear_consent() -> None:
 	assert phone_calls._classify_unlinked_consent("yes, I consent") == "accept"
 	assert phone_calls._classify_unlinked_consent("no, do not continue") == "decline"
@@ -1016,8 +1069,6 @@ def test_utterance_monitor_can_finalize_after_pause_without_silent_flag(monkeypa
 		handled["gate_kwargs"] = kwargs
 		return phone_calls.VoiceTurnCompletionDecision(
 			state="complete",
-			confidence=90,
-			reason="complete question",
 			clarifying_prompt="",
 		)
 

@@ -37,6 +37,7 @@ from phonenumbers import PhoneNumberFormat, NumberParseException
 from psycopg import Connection, sql
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
+from websockets.exceptions import ConnectionClosed
 
 from backend.auth import has_user_data_consent
 from backend.llm import (
@@ -147,6 +148,10 @@ class PhoneSecurityError(PhoneCallError):
 	"""Raised when an ACS webhook or WebSocket security check fails."""
 
 
+class PhoneCallDisconnected(PhoneCallError):
+	"""Raised when ACS closes the media WebSocket during call handling."""
+
+
 @dataclass(frozen=True)
 class PhoneLinkAttempt:
 	attempt_id: str
@@ -183,8 +188,6 @@ class VoiceCallSession:
 @dataclass(frozen=True)
 class VoiceTurnCompletionDecision:
 	state: Literal["complete", "incomplete", "unclear"]
-	confidence: int
-	reason: str
 	clarifying_prompt: str
 	usage: dict[str, Any] | None = None
 
@@ -558,8 +561,6 @@ def judge_voice_turn_completion(
 		raise PhoneCallError("voice gate returned invalid state")
 	return VoiceTurnCompletionDecision(
 		state=state,
-		confidence=_bounded_int(payload.get("confidence"), default=0),
-		reason=str(payload.get("reason") or ""),
 		clarifying_prompt=str(payload.get("clarifying_prompt") or ""),
 		usage=_usage_details(response),
 	)
@@ -751,6 +752,7 @@ class PhoneCallService:
 				media_streaming=media_options,
 			)
 		except Exception as exc:
+			is_stale_context = _is_invalid_incoming_call_context_error(exc)
 			self.update_voice_call_session(
 				voice_call_id,
 				status="failed",
@@ -758,17 +760,29 @@ class PhoneCallService:
 				details={
 					"acs_answer_failed": True,
 					"acs_answer_error_type": type(exc).__name__,
+					"acs_answer_stale_incoming_context": is_stale_context,
 				},
 			)
 			_log_phone_event(
-				"ERROR",
-				"voice_call.answer_failed",
+				"WARNING" if is_stale_context else "ERROR",
+				(
+					"voice_call.answer_stale_incoming_context"
+					if is_stale_context
+					else "voice_call.answer_failed"
+				),
 				{
 					"voice_call_id": voice_call_id,
 					"chat_id": chat_id,
 					"error_type": type(exc).__name__,
 				},
 			)
+			if is_stale_context:
+				return {
+					"status": "stale_incoming_call_context",
+					"voice_call_id": voice_call_id,
+					"chat_id": chat_id,
+					"stale": True,
+				}
 			raise
 		acs_ids = _call_connection_ids(result)
 		self.update_voice_call_session(
@@ -1231,6 +1245,16 @@ class VoiceMediaSession:
 					if message is None:
 						break
 					await self._handle_media_message(message)
+		except PhoneCallDisconnected as exc:
+			_log_phone_event(
+				"INFO",
+				"voice_call.media_disconnected",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"status": self.session.status,
+					"reason": str(exc),
+				},
+			)
 		finally:
 			receiver_task.cancel()
 			with contextlib.suppress(asyncio.CancelledError):
@@ -1594,7 +1618,10 @@ class VoiceMediaSession:
 
 	async def _send_websocket_message(self, message: str) -> None:
 		async with self.websocket_send_lock:
-			await self.websocket.send(message)
+			try:
+				await self.websocket.send(message)
+			except ConnectionClosed as exc:
+				raise PhoneCallDisconnected(str(exc)) from exc
 
 	async def _handle_unlinked_consent_response(self, transcript: str) -> None:
 		decision = _classify_unlinked_consent(transcript)
@@ -1998,6 +2025,17 @@ def _call_connection_ids(result: Any) -> dict[str, str | None]:
 	}
 
 
+def _is_invalid_incoming_call_context_error(exc: BaseException) -> bool:
+	error = getattr(exc, "error", None)
+	code = str(getattr(error, "code", "") or getattr(exc, "error_code", "") or "")
+	message = str(
+		getattr(error, "message", "")
+		or getattr(exc, "message", "")
+		or exc
+	)
+	return code == "8523" or "Incoming Call Context is invalid" in message
+
+
 def _object_value(obj: Any, key: str) -> str | None:
 	if isinstance(obj, Mapping):
 		value = obj.get(key)
@@ -2349,7 +2387,8 @@ def _is_hex_id(value: str | None) -> bool:
 
 _VOICE_GATE_INSTRUCTIONS = (
 	"Decide whether a phone caller has completed a formulated utterance. "
-	"Be patient with pauses and slow speech. Return strict JSON only."
+	"Be patient with pauses and slow speech. Keep any clarifying_prompt to one "
+	"short spoken sentence. Return strict JSON only."
 )
 
 _VOICE_GATE_SCHEMA = {
@@ -2357,11 +2396,9 @@ _VOICE_GATE_SCHEMA = {
 	"additionalProperties": False,
 	"properties": {
 		"state": {"type": "string", "enum": ["complete", "incomplete", "unclear"]},
-		"confidence": {"type": "integer", "minimum": 0, "maximum": 100},
-		"reason": {"type": "string"},
 		"clarifying_prompt": {"type": "string"},
 	},
-	"required": ["state", "confidence", "reason", "clarifying_prompt"],
+	"required": ["state", "clarifying_prompt"],
 }
 
 _VOICE_RESPONSE_INSTRUCTIONS = (

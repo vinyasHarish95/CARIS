@@ -232,6 +232,10 @@ events.
 The gateway keeps per-call state under explicit locks or asyncio task ownership.
 It never holds database transactions while receiving audio, calling OpenAI, or
 sending audio.
+The media gateway disables its own WebSocket keepalive pings because ACS call
+media is already the active peer and may not respond to generic server ping
+frames during long CARIS processing turns; call liveness is instead inferred
+from ACS media/callback closure and send failures.
 
 ## Greeting and disclosure
 
@@ -311,8 +315,6 @@ whether the caller pressed a completion key. It emits:
 ```json
 {
 	"state": "complete | incomplete | unclear",
-	"confidence": 0,
-	"reason": "brief operational reason",
 	"clarifying_prompt": "brief prompt or empty string"
 }
 ```
@@ -632,6 +634,9 @@ The phone UX must fail plainly and briefly:
   conversation, explain how to link the number and end the call.
 - If media streaming fails, play a short apology through ACS call control if
   possible and end the call.
+- If ACS redelivers or delays an incoming-call event until its
+  `incomingCallContext` is no longer answerable, treat the provider's invalid
+  context response as a stale event and acknowledge it rather than retrying.
 - If realtime transcription fails but call media is still connected, ask the
   caller to repeat once; repeated failure ends the call.
 - If final transcription is empty or uncertain, ask the caller to repeat rather

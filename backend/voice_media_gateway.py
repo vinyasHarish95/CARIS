@@ -92,7 +92,10 @@ async def serve_media_gateway(
 		except NotImplementedError:
 			pass
 
-	async with websockets.serve(handler, host, port):
+	# ACS is already the active media peer and may keep a call open through
+	# audio frames rather than WebSocket pong replies. The default websockets
+	# keepalive can close a valid long-running call while CARIS is thinking.
+	async with websockets.serve(handler, host, port, ping_interval=None):
 		logger.info("CARIS ACS media gateway listening: host=%s port=%s", host, port)
 		await stop_event.wait()
 

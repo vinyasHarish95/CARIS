@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import backend.realtime_transcription as realtime_transcription
 from psycopg import sql
 import pytest
+from websockets.exceptions import ConnectionClosedError
 
 import backend.phone_calls as phone_calls
 from backend.auth import create_user, record_user_data_consent
@@ -76,6 +77,10 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 	voice_call_turns="test_phone_voice_call_turns",
 	admin_dashboard_preferences="test_phone_admin_dashboard_preferences",
 )
+
+
+def _pcm_frame(amplitude: int, *, samples: int = 480) -> bytes:
+	return amplitude.to_bytes(2, byteorder="little", signed=True) * samples
 
 
 def test_phone_number_linking_stores_digest_and_mask_only() -> None:
@@ -980,11 +985,16 @@ def test_realtime_transcription_session_configures_phone_pcm(monkeypatch) -> Non
 
 
 def test_media_receiver_interrupts_playback_while_speaking() -> None:
-	audio = b"\xff\x7f" * 100
+	audio = _pcm_frame(1800)
 
 	class FakeWebSocket:
 		def __init__(self):
-			self._messages = iter([build_acs_audio_message(audio)])
+			self._messages = iter(
+				[
+					build_acs_audio_message(audio)
+					for _ in range(phone_calls.CALLER_BARGE_IN_FRAME_COUNT)
+				]
+			)
 			self.sent = []
 
 		def __aiter__(self):
@@ -1018,16 +1028,69 @@ def test_media_receiver_interrupts_playback_while_speaking() -> None:
 		voice_session,
 	)
 	media_session.speaking = True
-	message_queue = asyncio.Queue(maxsize=2)
+	message_queue = asyncio.Queue(maxsize=10)
 
 	asyncio.run(media_session._receive_media_messages(message_queue))
 
-	queued_message = message_queue.get_nowait()
-	assert queued_message is not None
-	assert queued_message.audio == audio
+	queued_messages = [
+		message_queue.get_nowait()
+		for _ in range(phone_calls.CALLER_BARGE_IN_FRAME_COUNT)
+	]
+	assert all(message is not None for message in queued_messages)
+	assert all(message.audio == audio for message in queued_messages if message is not None)
 	assert message_queue.get_nowait() is None
 	assert media_session.interrupt_requested.is_set()
 	assert websocket.sent == [{"Kind": "StopAudio", "AudioData": None, "StopAudio": {}}]
+
+
+def test_media_receiver_treats_websocket_close_as_disconnect(monkeypatch) -> None:
+	events = []
+
+	def fake_log(level, event, details):
+		events.append((level, event, details))
+
+	class ClosedWebSocket:
+		def __aiter__(self):
+			return self
+
+		async def __anext__(self):
+			raise ConnectionClosedError(None, None)
+
+	voice_session = VoiceCallSession(
+		voice_call_id="a" * 64,
+		user_id=None,
+		chat_id="b" * 64,
+		phone_id=None,
+		caller_phone_digest=None,
+		caller_phone_mask=None,
+		status="media_connected",
+		link_status="unlinked",
+		consent_status="pending",
+		details={},
+	)
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		ClosedWebSocket(),
+		voice_session,
+	)
+	message_queue = asyncio.Queue(maxsize=2)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", fake_log)
+
+	asyncio.run(media_session._receive_media_messages(message_queue))
+
+	assert message_queue.get_nowait() is None
+	assert events == [
+		(
+			"INFO",
+			"voice_call.media_disconnected",
+			{
+				"voice_call_id": "a" * 64,
+				"status": "media_connected",
+				"direction": "receive",
+				"reason": "no close frame received or sent",
+			},
+		)
+	]
 
 
 def test_low_energy_audio_does_not_start_or_reset_utterance_pause() -> None:
@@ -1052,12 +1115,22 @@ def test_low_energy_audio_does_not_start_or_reset_utterance_pause() -> None:
 		FakeWebSocket(),
 		voice_session,
 	)
-	assert not media_session._append_audio(b"\x00\x00" * 100, speech_detected=False)
+	fan_like_audio = _pcm_frame(600)
+	speech_audio = _pcm_frame(1200)
+
+	for _ in range(20):
+		assert media_session._append_audio(fan_like_audio, energy=0.018) is None
 	assert not media_session.utterance_audio
 
-	assert media_session._append_audio(b"\xff\x7f" * 100, speech_detected=True)
+	for _ in range(phone_calls.CALLER_SPEECH_START_FRAME_COUNT - 1):
+		assert media_session._append_audio(speech_audio, energy=0.037) is None
+	assert not media_session.utterance_audio
+
+	buffered_start = media_session._append_audio(speech_audio, energy=0.037)
+	assert buffered_start == speech_audio * phone_calls.CALLER_SPEECH_START_FRAME_COUNT
+	assert media_session.utterance_audio == bytearray(buffered_start)
 	last_audio_received_at = media_session.last_audio_received_at
-	assert media_session._append_audio(b"\x00\x00" * 100, speech_detected=False)
+	assert media_session._append_audio(b"\x00\x00" * 100, energy=0.0) == b"\x00\x00" * 100
 	assert media_session.last_audio_received_at == last_audio_received_at
 
 

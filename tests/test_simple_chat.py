@@ -3063,7 +3063,9 @@ def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> No
 	error_payload = json.loads(chat.messages[-2]["content"])
 	assert error_payload["error_type"] == "SimpleChatEvidenceError"
 	assert error_payload["violations"][0]["type"] == "missing_cited_chunk_text"
-	assert "required_tool_calls" in error_payload
+	assert error_payload["required_tool_calls"] == []
+	assert "your next assistant JSON must be a rag_query" in error_payload["retry_instruction"]
+	assert "removing every unsupported citation" in error_payload["retry_instruction"]
 
 
 def test_simple_chat_allows_citation_after_chunk_read_without_rendered_page_view(
@@ -3266,6 +3268,7 @@ def test_simple_chat_rejects_image_embed_before_exact_image_viewed(monkeypatch) 
 	assert error_payloads[0]["required_tool_calls"] == [
 		{"type": "view_image_by_id", "image_id": image.image_id}
 	]
+	assert "call each required view_image_by_id" in error_payloads[0]["retry_instruction"]
 
 
 def test_evidence_scanner_ignores_persisted_image_replay_marker() -> None:

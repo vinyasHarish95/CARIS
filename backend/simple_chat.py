@@ -6501,13 +6501,61 @@ def _evidence_tool_error_payload(exc: SimpleChatToolInputError) -> dict[str, Any
 		"message": str(exc),
 	}
 	if isinstance(exc, SimpleChatEvidenceError):
-		payload["violations"] = list(exc.violations)
+		violations = list(exc.violations)
+		payload["violations"] = violations
 		payload["required_tool_calls"] = list(exc.required_tool_calls)
-		payload["retry_instruction"] = (
-			"Call the missing tool(s) first. Do not repeat response_to_user until "
-			"each violation is resolved in this chat transcript."
+		payload["retry_instruction"] = _evidence_retry_instruction(
+			violations,
+			exc.required_tool_calls,
 		)
 	return payload
+
+
+def _evidence_retry_instruction(
+	violations: Sequence[Mapping[str, Any]],
+	required_tool_calls: Sequence[Mapping[str, Any]],
+) -> str:
+	has_missing_citations = any(
+		violation.get("type") == "missing_cited_chunk_text"
+		for violation in violations
+	)
+	has_missing_images = any(
+		violation.get("type") == "missing_embedded_image_view"
+		for violation in violations
+	)
+	instructions: list[str] = []
+	if has_missing_citations:
+		# Missing citations are usually hallucinated compact aliases. There is no
+		# exact tool call CARIS can prescribe from an invented ID, so the retry
+		# contract must force a fresh evidence search or a genuinely source-free
+		# fallback rather than letting the model silently reuse the bad alias.
+		instructions.append(
+			"For missing_cited_chunk_text, do not reuse the rejected citation "
+			"aliases. If the answer still needs source-backed facts, your next "
+			"assistant JSON must be a rag_query, or a batch containing rag_query "
+			"calls, that searches for source evidence for the claim. After CARIS "
+			"returns chunks, cite only chunk aliases that appeared in those "
+			"rag_query/rag_neighbor results. If you can safely answer without "
+			"source-backed facts, you may retry response_to_user only after "
+			"removing every unsupported citation and every unsupported factual "
+			"or source-specific claim."
+		)
+	if has_missing_images:
+		instructions.append(
+			"For missing_embedded_image_view, call each required view_image_by_id "
+			"tool first and inspect the returned image before retrying "
+			"response_to_user with that image."
+		)
+	if not instructions:
+		instructions.append(
+			"Resolve each violation before retrying response_to_user."
+		)
+	if required_tool_calls:
+		instructions.append(
+			"Exact required_tool_calls are listed in this error payload; call them "
+			"before retrying response_to_user."
+		)
+	return " ".join(instructions)
 
 
 def _memory_tool_error_payload(exc: GlobalMemoryError) -> dict[str, Any]:

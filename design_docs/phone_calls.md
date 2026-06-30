@@ -322,6 +322,12 @@ whether the caller pressed a completion key. It emits:
 Default behavior:
 
 - Short pauses do not end the turn.
+- Local voice activity detection uses normalized PCM energy as a coarse gate:
+  speech must remain above a higher start threshold for several consecutive
+  frames before an utterance begins, while a lower continuation threshold keeps
+  quiet trailing speech from being cut off once the caller is already speaking.
+  Barge-in uses a separate higher threshold and sustained-frame check so steady
+  room noise does not interrupt CARIS playback.
 - Pressing `#` means "I am done" and forces completion when there is non-empty
   speech.
 - Saying a clear completion phrase such as "that's all" strongly favors

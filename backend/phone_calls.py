@@ -115,9 +115,20 @@ CALL_AUDIO_FRAME_BYTES = (
 	// 1000
 )
 # Local energy is only a coarse speech/no-speech hint; semantic completion still
-# goes through the LLM gate. The threshold matches the barge-in cutoff so quiet
-# line noise does not reset pause tracking or interrupt playback.
-CALLER_SPEECH_ENERGY_THRESHOLD = 0.012
+# goes through the LLM gate. RMS values are normalized to full-scale 16-bit PCM.
+# A higher start threshold avoids beginning an utterance on common room noise
+# such as a fan, while a lower continuation threshold preserves quiet syllables
+# after the caller is already speaking. Start/barge-in confirmation uses several
+# 20 ms frames so isolated clicks and breaths do not trigger the state machine.
+# The thresholds are conservative normalized RMS levels for phone PCM: start is
+# deliberately above low steady appliance noise, continuation is more permissive
+# after speech is established, and barge-in is higher because interrupting CARIS
+# playback is more disruptive than waiting for a new caller turn.
+CALLER_SPEECH_START_ENERGY_THRESHOLD = 0.028
+CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD = 0.016
+CALLER_BARGE_IN_ENERGY_THRESHOLD = 0.04
+CALLER_SPEECH_START_FRAME_COUNT = 6
+CALLER_BARGE_IN_FRAME_COUNT = 4
 MIN_UTTERANCE_AUDIO_SECONDS = 0.35
 SEMANTIC_GATE_PAUSE_SECONDS = 5.0
 # Gate checks run on a quiet-timeout loop rather than ACS silence alone. The
@@ -1204,6 +1215,9 @@ class VoiceMediaSession:
 		self.last_interruption_context: str | None = None
 		self.realtime_transcription: OpenAIRealtimeTranscriptionSession | None = None
 		self.realtime_uncommitted_audio_bytes = 0
+		self.pending_speech_start_audio = bytearray()
+		self.speech_start_candidate_frames = 0
+		self.barge_in_candidate_frames = 0
 
 	async def run(self) -> None:
 		self.service.update_voice_call_session(
@@ -1252,6 +1266,7 @@ class VoiceMediaSession:
 				{
 					"voice_call_id": self.session.voice_call_id,
 					"status": self.session.status,
+					"direction": "send",
 					"reason": str(exc),
 				},
 			)
@@ -1274,6 +1289,17 @@ class VoiceMediaSession:
 				message = parse_acs_media_message(raw_message)
 				await self._maybe_interrupt_playback(message)
 				await message_queue.put(message)
+		except ConnectionClosed as exc:
+			_log_phone_event(
+				"INFO",
+				"voice_call.media_disconnected",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"status": self.session.status,
+					"direction": "receive",
+					"reason": str(exc),
+				},
+			)
 		finally:
 			_put_queue_sentinel(message_queue)
 
@@ -1282,21 +1308,26 @@ class VoiceMediaSession:
 			await self._handle_dtmf(message.dtmf_tone)
 			return
 		if message.audio:
-			await self._maybe_interrupt_playback(message)
-			speech_detected = _pcm_energy(message.audio) > CALLER_SPEECH_ENERGY_THRESHOLD
-			if self._append_audio(message.audio, speech_detected=speech_detected):
-				await self._feed_realtime_transcription(message.audio)
+			audio_for_stt = self._append_audio(
+				message.audio,
+				energy=_pcm_energy(message.audio),
+			)
+			if audio_for_stt:
+				await self._feed_realtime_transcription(audio_for_stt)
 				await self._maybe_finalize_utterance(pressed_completion_key=False)
 		if message.silent:
 			await self._maybe_finalize_utterance(pressed_completion_key=False)
 
 	async def _maybe_interrupt_playback(self, message: AcsMediaMessage) -> None:
-		if (
-			message.audio
-			and self.speaking
-			and not self.interrupt_requested.is_set()
-			and _pcm_energy(message.audio) > CALLER_SPEECH_ENERGY_THRESHOLD
-		):
+		if not message.audio or not self.speaking or self.interrupt_requested.is_set():
+			self.barge_in_candidate_frames = 0
+			return
+		if _pcm_energy(message.audio) > CALLER_BARGE_IN_ENERGY_THRESHOLD:
+			self.barge_in_candidate_frames += 1
+		else:
+			self.barge_in_candidate_frames = 0
+		if self.barge_in_candidate_frames >= CALLER_BARGE_IN_FRAME_COUNT:
+			self.barge_in_candidate_frames = 0
 			self.interrupt_requested.set()
 			await self._send_stop_audio()
 
@@ -1374,17 +1405,34 @@ class VoiceMediaSession:
 		)
 		await self._speak("Your phone number is now linked. This call can use your CARIS account.")
 
-	def _append_audio(self, audio: bytes, *, speech_detected: bool = True) -> bool:
-		if not speech_detected and not self.utterance_audio:
-			return False
+	def _append_audio(self, audio: bytes, *, energy: float) -> bytes | None:
+		if not self.utterance_audio:
+			if energy <= CALLER_SPEECH_START_ENERGY_THRESHOLD:
+				self.pending_speech_start_audio.clear()
+				self.speech_start_candidate_frames = 0
+				return None
+			self.pending_speech_start_audio.extend(audio)
+			self.speech_start_candidate_frames += 1
+			if self.speech_start_candidate_frames < CALLER_SPEECH_START_FRAME_COUNT:
+				return None
+			audio_to_append = bytes(self.pending_speech_start_audio)
+			self.pending_speech_start_audio.clear()
+			self.speech_start_candidate_frames = 0
+		else:
+			audio_to_append = audio
 		now = time.monotonic()
 		if not self.utterance_audio:
-			self.utterance_started_at = now
+			self.utterance_started_at = now - _pcm_duration_seconds(audio_to_append)
 			self.next_gate_check_at = now + SEMANTIC_GATE_PAUSE_SECONDS
-		self.utterance_audio.extend(audio)
-		if speech_detected:
+		self.utterance_audio.extend(audio_to_append)
+		if energy > CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD:
 			self.last_audio_received_at = now
-		return True
+		return audio_to_append
+
+	def _reset_voice_activity_gate(self) -> None:
+		self.pending_speech_start_audio.clear()
+		self.speech_start_candidate_frames = 0
+		self.barge_in_candidate_frames = 0
 
 	async def _feed_realtime_transcription(self, audio: bytes) -> None:
 		if self.realtime_transcription is None:
@@ -1519,6 +1567,7 @@ class VoiceMediaSession:
 		self.next_gate_check_at = 0.0
 		self.last_clarifying_prompt_at = 0.0
 		self.latest_transcript = ""
+		self._reset_voice_activity_gate()
 		if not clean_transcript:
 			await self._speak("I did not catch that. Please say it again, or press pound when you are done.")
 			return

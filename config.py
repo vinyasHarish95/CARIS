@@ -27,10 +27,13 @@ TRANSCRIPTION_MODEL: str = "gpt-4o-transcribe"
 REALTIME_TRANSCRIPTION_MODEL: str = "gpt-realtime-whisper"
 
 # Text-to-speech model/voice for reading CARIS responses aloud. TTS is not a
-# generative completion call; see policies/llm.md and design_docs/tts.md. The
-# pinned snapshot avoids the deprecated gpt-4o-mini-tts-2025-03-20 snapshot.
-TTS_MODEL: str = "gpt-4o-mini-tts-2025-12-15"
-TTS_VOICE: str = "alloy"
+# generative completion call; see policies/llm.md and design_docs/tts.md.
+TTS_MODEL: str = "gpt-4o-mini-tts"
+TTS_VOICE: str = "cedar"
+# OpenAI speech supports speed values from 0.25 to 4.0. CARIS uses a modest
+# faster-than-default pace because cedar remains clear at this speed while
+# reducing phone-call dead air and browser read-aloud duration.
+TTS_SPEED: float = 1.2
 TTS_AUDIO_FORMAT: str = "mp3"
 TTS_AUDIO_MIME: str = "audio/mpeg"
 VOICE_CALL_TTS_AUDIO_FORMAT: str = "pcm"

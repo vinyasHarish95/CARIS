@@ -16,7 +16,13 @@ import logging
 from collections.abc import Iterator
 
 from backend.openai_client import get_openai_client
-from config import TTS_AUDIO_FORMAT, TTS_MODEL, TTS_VOICE, VOICE_CALL_TTS_AUDIO_FORMAT
+from config import (
+	TTS_AUDIO_FORMAT,
+	TTS_MODEL,
+	TTS_SPEED,
+	TTS_VOICE,
+	VOICE_CALL_TTS_AUDIO_FORMAT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +39,7 @@ def synthesize_speech(
 	text: str,
 	*,
 	voice: str = TTS_VOICE,
+	speed: float = TTS_SPEED,
 	response_format: str = TTS_AUDIO_FORMAT,
 ) -> bytes:
 	"""Synthesize ``text`` to speech audio bytes via the OpenAI speech endpoint.
@@ -45,11 +52,13 @@ def synthesize_speech(
 		raise EmptyTTSTextError("text must be a non-empty string")
 
 	clean_voice = voice or TTS_VOICE
+	clean_speed = _validate_tts_speed(speed)
 	logger.info(
-		"Synthesizing speech: chars=%s model=%s voice=%s format=%s",
+		"Synthesizing speech: chars=%s model=%s voice=%s speed=%s format=%s",
 		len(text),
 		TTS_MODEL,
 		clean_voice,
+		clean_speed,
 		response_format,
 	)
 
@@ -58,6 +67,7 @@ def synthesize_speech(
 		model=TTS_MODEL,
 		voice=clean_voice,
 		input=text,
+		speed=clean_speed,
 		response_format=response_format,
 	)
 
@@ -73,6 +83,7 @@ def stream_speech_pcm_chunks(
 	text: str,
 	*,
 	voice: str = TTS_VOICE,
+	speed: float = TTS_SPEED,
 	chunk_size: int = 4096,
 ) -> Iterator[bytes]:
 	"""Yield OpenAI TTS chunks as raw PCM for ACS phone-call playback.
@@ -88,11 +99,13 @@ def stream_speech_pcm_chunks(
 		raise TTSError("chunk_size must be a positive integer")
 
 	clean_voice = voice or TTS_VOICE
+	clean_speed = _validate_tts_speed(speed)
 	logger.info(
-		"Streaming phone speech: chars=%s model=%s voice=%s format=%s",
+		"Streaming phone speech: chars=%s model=%s voice=%s speed=%s format=%s",
 		len(text),
 		TTS_MODEL,
 		clean_voice,
+		clean_speed,
 		VOICE_CALL_TTS_AUDIO_FORMAT,
 	)
 	client = get_openai_client()
@@ -102,6 +115,7 @@ def stream_speech_pcm_chunks(
 			model=TTS_MODEL,
 			voice=clean_voice,
 			input=text,
+			speed=clean_speed,
 			response_format=VOICE_CALL_TTS_AUDIO_FORMAT,
 		) as response:
 			for chunk in response.iter_bytes(chunk_size=chunk_size):
@@ -113,6 +127,7 @@ def stream_speech_pcm_chunks(
 		model=TTS_MODEL,
 		voice=clean_voice,
 		input=text,
+		speed=clean_speed,
 		response_format=VOICE_CALL_TTS_AUDIO_FORMAT,
 	)
 	audio = _audio_bytes(response)
@@ -120,6 +135,22 @@ def stream_speech_pcm_chunks(
 		raise TTSError("speech synthesis returned no audio")
 	for offset in range(0, len(audio), chunk_size):
 		yield audio[offset : offset + chunk_size]
+
+
+def _validate_tts_speed(speed: float) -> float:
+	"""Return a valid OpenAI speech speed value.
+
+	The public speech API accepts values from 0.25 to 4.0 inclusive. Enforcing the
+	range locally keeps misconfiguration from reaching both browser and phone TTS
+	paths as a provider-side request failure.
+	"""
+	try:
+		clean_speed = float(speed)
+	except (TypeError, ValueError) as exc:
+		raise TTSError("speed must be a number") from exc
+	if not 0.25 <= clean_speed <= 4.0:
+		raise TTSError("speed must be between 0.25 and 4.0")
+	return clean_speed
 
 
 def _audio_bytes(response: object) -> bytes:

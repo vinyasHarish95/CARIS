@@ -4500,10 +4500,11 @@ def _fake_speech_client(audio: bytes) -> SimpleNamespace:
 	captured: dict = {}
 
 	class _FakeSpeech:
-		def create(self, *, model, voice, input, response_format):
+		def create(self, *, model, voice, input, speed, response_format):
 			captured["model"] = model
 			captured["voice"] = voice
 			captured["input"] = input
+			captured["speed"] = speed
 			captured["response_format"] = response_format
 			return SimpleNamespace(content=audio)
 
@@ -4516,13 +4517,28 @@ def test_synthesize_speech_returns_audio_and_uses_pinned_model(monkeypatch) -> N
 	client = _fake_speech_client(b"FAKE-MP3")
 	monkeypatch.setattr(tts_module, "get_openai_client", lambda: client)
 
-	audio = synthesize_speech("Walk daily.", voice="alloy")
+	audio = synthesize_speech("Walk daily.")
 
 	assert audio == b"FAKE-MP3"
-	assert client.captured["model"] == "gpt-4o-mini-tts-2025-12-15"
-	assert client.captured["voice"] == "alloy"
+	assert client.captured["model"] == "gpt-4o-mini-tts"
+	assert client.captured["voice"] == "cedar"
 	assert client.captured["input"] == "Walk daily."
+	assert client.captured["speed"] == 1.2
 	assert client.captured["response_format"] == "mp3"
+
+
+def test_stream_speech_pcm_chunks_uses_phone_tts_settings(monkeypatch) -> None:
+	client = _fake_speech_client(b"FAKE-PCM")
+	monkeypatch.setattr(tts_module, "get_openai_client", lambda: client)
+
+	chunks = list(tts_module.stream_speech_pcm_chunks("Phone playback."))
+
+	assert chunks == [b"FAKE-PCM"]
+	assert client.captured["model"] == "gpt-4o-mini-tts"
+	assert client.captured["voice"] == "cedar"
+	assert client.captured["input"] == "Phone playback."
+	assert client.captured["speed"] == 1.2
+	assert client.captured["response_format"] == "pcm"
 
 
 def test_synthesize_speech_rejects_empty_text() -> None:
@@ -4553,23 +4569,35 @@ def test_cap_spoken_text_prefers_sentence_boundary() -> None:
 
 def test_service_synthesize_logs_metadata_not_audio(monkeypatch) -> None:
 	logged: list[tuple[str, dict]] = []
+	captured_synthesis: dict[str, object] = {}
 	monkeypatch.setattr(
 		simple_chat_module,
 		"try_write_rag_log",
 		lambda level, event, details, source=None: logged.append((event, details)),
 	)
+
+	def fake_synthesizer(text, *, voice=None, speed=None):
+		captured_synthesis["text"] = text
+		captured_synthesis["voice"] = voice
+		captured_synthesis["speed"] = speed
+		return b"AUDIO-BYTES"
+
 	service = SimpleChatService(
-		synthesizer=lambda text, *, voice=None: b"AUDIO-BYTES"
+		synthesizer=fake_synthesizer
 	)
 
-	audio = service.synthesize(
-		"Recovery takes time.", voice="alloy", user_id=None, chat_id="c1"
-	)
+	audio = service.synthesize("Recovery takes time.", user_id=None, chat_id="c1")
 
 	assert audio == b"AUDIO-BYTES"
+	assert captured_synthesis == {
+		"text": "Recovery takes time.",
+		"voice": "cedar",
+		"speed": 1.2,
+	}
 	details = next(d for event, d in logged if event == "simple_chat.tts.synthesized")
-	assert details["model"] == "gpt-4o-mini-tts-2025-12-15"
-	assert details["voice"] == "alloy"
+	assert details["model"] == "gpt-4o-mini-tts"
+	assert details["voice"] == "cedar"
+	assert details["speed"] == 1.2
 	assert details["audio_bytes"] == len(b"AUDIO-BYTES")
 	assert details["text_sha3_256"] == simple_chat_module.hash_text("Recovery takes time.")
 
@@ -4582,20 +4610,20 @@ def test_service_synthesize_logs_failure_and_reraises(monkeypatch) -> None:
 		lambda level, event, details, source=None: logged.append(event),
 	)
 
-	def boom(text, *, voice=None):
+	def boom(text, *, voice=None, speed=None):
 		raise RuntimeError("tts down")
 
 	service = SimpleChatService(synthesizer=boom)
 
 	with pytest.raises(RuntimeError):
-		service.synthesize("hello", voice="alloy")
+		service.synthesize("hello")
 
 	assert "simple_chat.tts.failed" in logged
 
 
 def test_tts_job_queue_runs_and_holds_audio() -> None:
 	service = SimpleChatService(
-		synthesizer=lambda text, *, voice=None: b"MP3:" + text.encode("utf-8")
+		synthesizer=lambda text, *, voice=None, speed=None: b"MP3:" + text.encode("utf-8")
 	)
 	queue = simple_chat_module.TTSJobQueue(
 		service, max_workers=2, retention_seconds=60.0
@@ -4609,7 +4637,7 @@ def test_tts_job_queue_runs_and_holds_audio() -> None:
 
 
 def test_tts_job_queue_marks_failure_without_audio() -> None:
-	def boom(text, *, voice=None):
+	def boom(text, *, voice=None, speed=None):
 		raise RuntimeError("tts down")
 
 	service = SimpleChatService(synthesizer=boom)
@@ -4625,7 +4653,7 @@ def test_tts_job_queue_marks_failure_without_audio() -> None:
 
 
 def test_tts_job_queue_rejects_empty_text() -> None:
-	service = SimpleChatService(synthesizer=lambda text, *, voice=None: b"x")
+	service = SimpleChatService(synthesizer=lambda text, *, voice=None, speed=None: b"x")
 	queue = simple_chat_module.TTSJobQueue(
 		service, max_workers=1, retention_seconds=60.0
 	)
@@ -4642,7 +4670,7 @@ def _seed_assistant_message(client, chat_id: str) -> None:
 def test_simple_chat_tts_route_synthesizes_and_serves_audio() -> None:
 	service = SimpleChatService(
 		llm_responder=lambda messages: _response_to_user_json("Hello from CARIS."),
-		synthesizer=lambda text, *, voice=None: b"FAKE-MP3-BYTES",
+		synthesizer=lambda text, *, voice=None, speed=None: b"FAKE-MP3-BYTES",
 	)
 	app = create_app(simple_chat_service=service, auth_enabled=False)
 
@@ -4663,7 +4691,7 @@ def test_simple_chat_tts_route_synthesizes_and_serves_audio() -> None:
 def test_simple_chat_tts_route_rejects_non_assistant_message() -> None:
 	service = SimpleChatService(
 		llm_responder=lambda messages: _response_to_user_json("Hello from CARIS."),
-		synthesizer=lambda text, *, voice=None: b"FAKE-MP3-BYTES",
+		synthesizer=lambda text, *, voice=None, speed=None: b"FAKE-MP3-BYTES",
 	)
 	app = create_app(simple_chat_service=service, auth_enabled=False)
 
@@ -4682,7 +4710,7 @@ def test_simple_chat_tts_route_rejects_non_assistant_message() -> None:
 
 def test_simple_chat_tts_audio_404_for_unknown_job() -> None:
 	service = SimpleChatService(
-		synthesizer=lambda text, *, voice=None: b"FAKE-MP3-BYTES"
+		synthesizer=lambda text, *, voice=None, speed=None: b"FAKE-MP3-BYTES"
 	)
 	app = create_app(simple_chat_service=service, auth_enabled=False)
 

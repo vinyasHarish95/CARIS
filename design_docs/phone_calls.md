@@ -455,8 +455,9 @@ synthesized on demand like other voice output.
 For calls, CARIS requests OpenAI TTS as streaming PCM 24 kHz, 16-bit little-endian
 audio and sends the chunks to ACS over the bidirectional media WebSocket. PCM 24
 kHz avoids compressed-audio decoding and matches an ACS-supported streaming
-format. The call TTS path uses the same pinned model family and voice policy as
-browser TTS unless `config.py` adds explicit voice-call overrides.
+format. The call TTS path uses the same pinned model, `cedar` voice, and `1.2`
+speech speed as browser TTS unless `config.py` adds explicit voice-call
+overrides.
 
 Playback behavior:
 
@@ -560,8 +561,9 @@ CREATE TABLE voice_call_turns (
 
 `details` stores structured operational metrics such as realtime transcription
 model, final transcription model, partial/final transcript latency, gate
-decision counts, TTS model/voice/format, audio duration, ACS call identifiers,
-and error codes. Every persistent voice record stores `caris_version`.
+decision counts, TTS model/voice/speed/format, audio duration, ACS call
+identifiers, and error codes. Every persistent voice record stores
+`caris_version`.
 
 ---
 

@@ -121,6 +121,7 @@ from config import (
 	TTS_JOB_WORKERS_ENV,
 	TTS_MAX_INPUT_CHARS,
 	TTS_MODEL,
+	TTS_SPEED,
 	TTS_VOICE,
 )
 from constants import MAX_RAG_RESULTS
@@ -4006,15 +4007,15 @@ class SimpleChatService:
 		"""Synthesize spoken audio for chat text-to-speech, logging the operation.
 
 		Delegates to the injected synthesizer (the canonical
-		``backend.tts.synthesize_speech`` by default). The voiced text is
-		CARIS-generated response content, so only its length/hash and audio size
-		are logged.
+		``backend.tts.synthesize_speech`` by default) with the configured voice
+		and speed. The voiced text is CARIS-generated response content, so only
+		its length/hash and audio size are logged.
 		"""
 		clean_voice = voice or TTS_VOICE
 		chat_id_hash = _chat_hash(chat_id) if chat_id else None
 		started_at = time.perf_counter()
 		try:
-			audio = self.synthesizer(text, voice=clean_voice)
+			audio = self.synthesizer(text, voice=clean_voice, speed=TTS_SPEED)
 		except Exception as exc:
 			_log_simple_chat_event(
 				"WARNING",
@@ -4024,6 +4025,7 @@ class SimpleChatService:
 					"user_id": user_id,
 					"model": TTS_MODEL,
 					"voice": clean_voice,
+					"speed": TTS_SPEED,
 					"text_chars": len(text) if isinstance(text, str) else 0,
 					"error_type": type(exc).__name__,
 					"duration_ms": (time.perf_counter() - started_at) * 1000.0,
@@ -4038,6 +4040,7 @@ class SimpleChatService:
 				"user_id": user_id,
 				"model": TTS_MODEL,
 				"voice": clean_voice,
+				"speed": TTS_SPEED,
 				"text_chars": len(text) if isinstance(text, str) else 0,
 				"text_sha3_256": hash_text(text) if isinstance(text, str) else None,
 				"audio_bytes": len(audio) if isinstance(audio, (bytes, bytearray)) else 0,

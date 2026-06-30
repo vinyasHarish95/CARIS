@@ -102,14 +102,15 @@ sees written.
 
 # Synthesis Model and Contract
 
-- Model: `gpt-4o-mini-tts` (pinned to a dated snapshot in `config.py`, currently
-  `gpt-4o-mini-tts-2025-12-15`) via OpenAI's `/v1/audio/speech` endpoint. Pinned
+- Model: `gpt-4o-mini-tts` via OpenAI's `/v1/audio/speech` endpoint. Pinned
   model names live in `config.py`, consistent with the other model pins.
 - Browser output format: `mp3` (`audio/mpeg`), for broad `<audio>` playback
   support.
-- Voice: a config-pinned `TTS_VOICE` (defaulting to a calm, clear voice from the
-  supported set in OpenAI's text-to-speech guide, e.g. `alloy`), tunable without
-  a code change to the call site.
+- Voice: config-pinned `TTS_VOICE = "cedar"` for clear browser and phone
+  playback.
+- Speed: config-pinned `TTS_SPEED = 1.2`. This is modestly faster than default
+  while staying within OpenAI's supported speech speed range and preserving
+  clarity with the selected voice.
 - **Browser non-streaming.** `/v1/audio/speech` supports HTTP chunked streaming,
   but the browser read-aloud feature requests the complete MP3 file. Held-open
   browser streaming responses are discouraged by `policies/concurrency.md` (Rule
@@ -197,7 +198,7 @@ Decision: **on-demand synthesis, no server-side audio storage.**
 Consistent with `policies` and `design_docs/observability.md`:
 
 - TTS usage is recorded as an operational event (e.g. in `rag_logs`): the
-  model, voice, character count, audio byte size, synthesis latency, and
+  model, voice, speed, character count, audio byte size, synthesis latency, and
   success/failure.
 - The voiced text is CARIS-generated content (already stored as the turn's
   response), not user-secret input, so it does not require the user-input
@@ -263,7 +264,7 @@ Consistent with `policies` and `design_docs/observability.md`:
 
 - **OpenAI text-to-speech guide** (`/v1/audio/speech`, models, voices, formats,
   streaming): <https://developers.openai.com/api/docs/guides/text-to-speech>
-- **gpt-4o-mini-tts model reference** (status, snapshots, ~2000-token input
+- **gpt-4o-mini-tts model reference** (status, ~2000-token input
   limit): <https://developers.openai.com/api/docs/models/gpt-4o-mini-tts>
 - **MDN - HTMLAudioElement / `Audio()` playback:**
   <https://developer.mozilla.org/en-US/docs/Web/API/HTMLAudioElement>

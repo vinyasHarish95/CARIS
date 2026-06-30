@@ -53,6 +53,8 @@ REBOOT_REQUEST_TIMEOUT_SECONDS = 10
 REBOOT_WAIT_TIMEOUT_SECONDS = 5 * 60
 REBOOT_RETRY_SECONDS = 10
 MAX_CAPTURE_BYTES = 4 * 1024 * 1024
+LOG_TAIL_LINES = 300
+LIVE_LOG_INITIAL_LINES = 120
 
 
 def q(value):
@@ -1027,16 +1029,16 @@ def reboot_and_reconnect(ssh, host, user, password):
 
 
 def view_logs(ssh):
-    print("Fetching last 50 lines of CARIS service logs...")
+    print(f"Fetching last {LOG_TAIL_LINES} lines of CARIS service logs...")
 
-    cmd = """
+    cmd = f"""
 cd ~
 found=0
 for log_file in server.log media-gateway.log; do
     if [ -f "$log_file" ]; then
         found=1
         echo "===== $log_file ====="
-        tail -n 50 "$log_file"
+        tail -n {LOG_TAIL_LINES} "$log_file"
     else
         echo "$log_file does not exist." >&2
     fi
@@ -1071,14 +1073,14 @@ def live_tail_logs(ssh):
         "Press Ctrl+C to stop and return to the menu.\n"
     )
 
-    cmd = """
+    cmd = f"""
 cd ~
 if [ ! -f server.log ] && [ ! -f media-gateway.log ]; then
     echo "No CARIS service logs exist." >&2
     exit 1
 fi
 
-tail -n 50 -F server.log media-gateway.log
+tail -n {LIVE_LOG_INITIAL_LINES} -F server.log media-gateway.log
 """
 
     command, input_data = _flaskapp_command_for_context(cmd)
@@ -1681,7 +1683,7 @@ def main():
             print("2. Start Services")
             print("3. Stop Services")
             print("4. Restart Services")
-            print("5. View Logs (last 50 lines)")
+            print(f"5. View Logs (last {LOG_TAIL_LINES} lines)")
             print("6. System Stats (RAM/CPU/Disk)")
             print("7. Ensure uv Installed")
             print("8. Clean Directory")

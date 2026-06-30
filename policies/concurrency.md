@@ -16,7 +16,7 @@ state, `threading.Condition`, and `threading.Lock`.
 # Rule 3: Waitress Serves A Bounded Request Thread Pool
 
 Run Waitress with one process and `CARIS_WAITRESS_THREADS` request threads,
-defaulting to 64. Do not rely on request-thread serialization for correctness;
+defaulting to 16. Do not rely on request-thread serialization for correctness;
 shared mutable state must still be protected by narrow `threading.Lock`
 critical sections.
 
@@ -33,7 +33,7 @@ performing LLM/API calls, database queries, PDF rendering/extraction, or other
 blocking work.
 
 SimpleChat uses a keyed background scheduler. The default
-`CARIS_SIMPLE_CHAT_JOB_WORKERS` value is 32, so independent chats can progress
+`CARIS_SIMPLE_CHAT_JOB_WORKERS` value is 4, so independent chats can progress
 in parallel. Jobs for a single chat are serialized FIFO under the scheduler
 lock to preserve turn order. Terminal job snapshots are retained for one day by
 default; queued jobs are never TTL-evicted. Running jobs have a separate

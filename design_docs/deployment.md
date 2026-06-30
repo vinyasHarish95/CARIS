@@ -136,6 +136,11 @@ CARIS_HOST=127.0.0.1
 CARIS_PORT=5000
 CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT=true
 CARIS_SESSION_COOKIE_SECURE=true
+CARIS_WAITRESS_THREADS=16
+CARIS_SIMPLE_CHAT_JOB_WORKERS=4
+CARIS_TTS_JOB_WORKERS=2
+CARIS_POSTGRES_POOL_MIN_SIZE=1
+CARIS_POSTGRES_POOL_MAX_SIZE=8
 CARIS_VOICE_ENABLED=false
 EOF
 ```
@@ -143,6 +148,12 @@ EOF
 Replace `OPENAI_API_KEY` before starting the app. `CARIS_SESSION_COOKIE_SECURE`
 should stay `true` for the nginx/HTTPS deployment above; set it to `false` only
 for direct local HTTP development.
+
+The worker and Postgres pool values above are sized for the small single-VM
+deployment where Flask and the ACS media gateway both use the same local
+Postgres instance. Each process owns its own pool, so raising
+`CARIS_POSTGRES_POOL_MAX_SIZE` multiplies total possible database connections.
+Increase these values only with matching Postgres capacity.
 
 Enable phone calls only after the ACS number, callbacks, and media gateway are
 configured:
@@ -225,6 +236,10 @@ The ad-hoc `utils/deploy.py` VM helper starts, stops, restarts, and tails logs
 for both runtime processes. Flask writes to `server.log`; the media gateway
 writes to `media-gateway.log`. Both processes run as `flaskapp` under `nohup`,
 not as systemd services.
+
+The menu log view shows the last 300 lines of each service log by default so
+tracebacks from ACS webhook retries are not truncated to the point of losing the
+underlying error message.
 
 ---
 

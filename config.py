@@ -57,11 +57,14 @@ ADMIN_LOW_AGREEMENT_THRESHOLD: int = 60
 ADMIN_LOW_RETRIEVAL_SCORE_THRESHOLD: float = 0.50
 
 WAITRESS_THREADS_ENV: str = "CARIS_WAITRESS_THREADS"
-WAITRESS_THREADS_DEFAULT: int = 64
+# Defaults are sized for the current small single-VM deployment where Flask and
+# the ACS media gateway are sibling processes sharing one local Postgres
+# instance. Environment variables can raise these for a larger database.
+WAITRESS_THREADS_DEFAULT: int = 16
 POSTGRES_POOL_MIN_SIZE_ENV: str = "CARIS_POSTGRES_POOL_MIN_SIZE"
-POSTGRES_POOL_MIN_SIZE_DEFAULT: int = 8
+POSTGRES_POOL_MIN_SIZE_DEFAULT: int = 1
 POSTGRES_POOL_MAX_SIZE_ENV: str = "CARIS_POSTGRES_POOL_MAX_SIZE"
-POSTGRES_POOL_MAX_SIZE_DEFAULT: int = 64
+POSTGRES_POOL_MAX_SIZE_DEFAULT: int = 8
 
 # 30 MiB. Raised from 1 MB to accommodate speech-to-text audio uploads (see
 # design_docs/stt.md). Sits just above OpenAI's 25 MB transcription cap to leave
@@ -77,7 +80,7 @@ SESSION_COOKIE_SECURE_ENV: str = "CARIS_SESSION_COOKIE_SECURE"
 SESSION_COOKIE_SECURE_DEFAULT: bool = True
 
 SIMPLE_CHAT_JOB_WORKERS_ENV: str = "CARIS_SIMPLE_CHAT_JOB_WORKERS"
-SIMPLE_CHAT_JOB_WORKERS_DEFAULT: int = 32
+SIMPLE_CHAT_JOB_WORKERS_DEFAULT: int = 4
 SIMPLE_CHAT_MAX_QUEUED_JOBS_ENV: str = "CARIS_SIMPLE_CHAT_MAX_QUEUED_JOBS"
 SIMPLE_CHAT_MAX_QUEUED_JOBS_DEFAULT: int = 1024
 SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_ENV: str = (
@@ -92,7 +95,7 @@ SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_DEFAULT: float = 1_200.0
 # per-chat ordering. Synthesized audio is transient and evicted after the
 # retention window. See design_docs/tts.md.
 TTS_JOB_WORKERS_ENV: str = "CARIS_TTS_JOB_WORKERS"
-TTS_JOB_WORKERS_DEFAULT: int = 8
+TTS_JOB_WORKERS_DEFAULT: int = 2
 TTS_JOB_RETENTION_SECONDS_ENV: str = "CARIS_TTS_JOB_RETENTION_SECONDS"
 TTS_JOB_RETENTION_SECONDS_DEFAULT: float = 600.0
 

@@ -344,11 +344,13 @@ Default behavior:
 
 - Short pauses do not end the turn.
 - Local voice activity detection uses normalized PCM energy as a coarse gate:
-  speech must remain above a higher start threshold for several consecutive
-  frames before an utterance begins, while a lower continuation threshold keeps
-  quiet trailing speech from being cut off once the caller is already speaking.
-  Barge-in uses a separate higher threshold and sustained-frame check so steady
-  room noise does not interrupt CARIS playback.
+  speech must remain above a conservative threshold for several consecutive
+  frames before an utterance begins. Once an utterance has started, CARIS buffers
+  all frames for final transcription, but only start-level energy resets the
+  quiet-timeout clock or marks an in-flight decision stale; this prevents steady
+  room noise from holding a turn open indefinitely. Barge-in uses a separate
+  higher threshold and sustained-frame check so steady room noise does not
+  interrupt CARIS playback.
 - Pressing `#` means "I am done" and forces completion when there is non-empty
   speech. Before an unlinked caller has provided consent, digit sequences
   followed by `#` are reserved for phone-link verification. Keypad consent is
@@ -360,6 +362,16 @@ Default behavior:
   utterance, CARIS stays silent and keeps listening so it does not interrupt a
   thoughtful pause. A long unclear pause can produce a gentle prompt such as
   "Take your time. You can keep speaking, or press pound when you are done."
+- If the gate still classifies a quiet fragment as incomplete after a much longer
+  pause, CARIS finalizes the buffered audio instead of leaving the caller in
+  indefinite silence. This recovery path is deliberately slower than the normal
+  semantic-gate pause so thoughtful callers are not cut off, but a misclassified
+  fragment cannot make the call feel dead.
+- If new caller speech arrives while a realtime-transcription commit, fallback
+  transcription, semantic gate, or final high-accuracy transcription call is in
+  flight, CARIS treats the pending result or error as stale. It keeps the current
+  utterance buffer, drains the queued audio into that buffer, and decides again
+  from the combined utterance instead of answering a fragment.
 - A maximum utterance duration prevents unbounded buffering. At the cap, CARIS
   finalizes and answers the buffered utterance instead of waiting indefinitely;
   if the resulting transcript is empty or fails, CARIS asks the caller to repeat.
@@ -467,9 +479,10 @@ synthesized on demand like other voice output.
 For calls, CARIS requests OpenAI TTS as streaming PCM 24 kHz, 16-bit little-endian
 audio and sends the chunks to ACS over the bidirectional media WebSocket. PCM 24
 kHz avoids compressed-audio decoding and matches an ACS-supported streaming
-format. The call TTS path uses the same configured model, `cedar` voice, and
-`1.2` speech speed as browser TTS unless `config.py` adds explicit voice-call
-overrides.
+format. The media gateway frames outbound PCM into ACS's 20 ms packet cadence
+before sending it into the call. The call TTS path uses the same configured
+model, `cedar` voice, and `1.1` speech speed as browser TTS unless `config.py`
+adds explicit voice-call overrides.
 
 Playback behavior:
 
@@ -484,6 +497,12 @@ Playback behavior:
 - If the caller starts speaking while CARIS is talking, the media gateway sends
   an ACS stop-audio message, cancels the current TTS stream, and returns to
   listening.
+- If the caller starts speaking while CARIS is still generating or adapting an
+  answer, CARIS does not start playing that answer afterward. The completed
+  canonical chat turn remains in the web transcript, the voice-call turn records
+  that playback was skipped before any audio was delivered, and the next caller
+  turn receives explicit context that the prior answer should not be assumed to
+  have been heard.
 - Interruptions preserve conversational context. The media gateway streams TTS
   in sentence- or phrase-aligned chunks and tracks the highest character offset
   that was sent to ACS. When the caller interrupts, CARIS records the full
@@ -649,6 +668,8 @@ Voice-call observability uses structured persistent events and turn details:
 - realtime transcription start/stop/error;
 - final transcription success/failure;
 - turn-boundary gate decisions and latency;
+- stale turn decisions or skipped playback caused by newly received caller
+  speech;
 - SimpleChat turn ID and status;
 - spoken-response adapter usage and token/cost metrics;
 - TTS latency, audio duration, byte count, and playback interruption;
@@ -678,13 +699,18 @@ The phone UX must fail plainly and briefly:
   context response as a stale event and acknowledge it rather than retrying.
 - If realtime transcription fails but call media is still connected, ask the
   caller to repeat once; repeated failure ends the call.
-- If the turn-boundary LLM gate fails, preserve the current utterance buffer,
-  ask the caller to continue or press pound when done, and retry gate checks
-  later rather than ending the call.
-- If final transcription is empty or fails, ask the caller to repeat rather than
-  sending a guessed turn to SimpleChat.
-- If SimpleChat fails or times out, apologize, do not invent medical guidance,
-  and suggest trying again or using the web chat.
+- If the turn-boundary LLM gate fails and the caller has not resumed speaking,
+  preserve the current utterance buffer, ask the caller to continue or press
+  pound when done, and retry gate checks later rather than ending the call. If
+  new caller speech has arrived, keep listening instead of playing the prompt.
+- If final transcription is empty or fails and the caller has not resumed
+  speaking, ask the caller to repeat rather than sending a guessed turn to
+  SimpleChat. If new caller speech has arrived, keep the buffered audio and
+  retry turn detection after queued audio is drained.
+- If SimpleChat fails or times out and the caller has not resumed speaking,
+  apologize, do not invent medical guidance, and suggest trying again or using
+  the web chat. If the caller has already started a new utterance, skip the
+  error prompt and process the new speech.
 - If spoken-response adaptation fails after SimpleChat succeeds, apologize
   briefly instead of speaking raw Markdown/citations.
 - If TTS fails, retry once with a shorter spoken fallback; repeated failure ends

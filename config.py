@@ -33,7 +33,7 @@ TTS_VOICE: str = "cedar"
 # OpenAI speech supports speed values from 0.25 to 4.0. CARIS uses a modest
 # faster-than-default pace because cedar remains clear at this speed while
 # reducing phone-call dead air and browser read-aloud duration.
-TTS_SPEED: float = 1.2
+TTS_SPEED: float = 1.1
 TTS_AUDIO_FORMAT: str = "mp3"
 TTS_AUDIO_MIME: str = "audio/mpeg"
 VOICE_CALL_TTS_AUDIO_FORMAT: str = "pcm"

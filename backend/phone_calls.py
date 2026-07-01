@@ -119,16 +119,15 @@ CALL_AUDIO_FRAME_BYTES = (
 )
 # Local energy is only a coarse speech/no-speech hint; semantic completion still
 # goes through the LLM gate. RMS values are normalized to full-scale 16-bit PCM.
-# A higher start threshold avoids beginning an utterance on common room noise
-# such as a fan, while a lower continuation threshold preserves quiet syllables
-# after the caller is already speaking. Start/barge-in confirmation uses several
-# 20 ms frames so isolated clicks and breaths do not trigger the state machine.
-# The thresholds are conservative normalized RMS levels for phone PCM: start is
-# deliberately above low steady appliance noise, continuation is more permissive
-# after speech is established, and barge-in is higher because interrupting CARIS
-# playback is more disruptive than waiting for a new caller turn.
+# A higher speech threshold avoids treating common steady room noise, such as a
+# fan, as caller speech. Once an utterance has started, CARIS still buffers all
+# frames for final STT, but only start-level energy resets the quiet-timeout
+# clock or marks an in-flight LLM/STT decision stale. That favors an occasional
+# extra semantic-gate check over a worse failure mode where appliance noise keeps
+# the call open indefinitely. Start/barge-in confirmation uses several 20 ms
+# frames so isolated clicks and breaths do not trigger the state machine.
 CALLER_SPEECH_START_ENERGY_THRESHOLD = 0.028
-CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD = 0.016
+CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD = CALLER_SPEECH_START_ENERGY_THRESHOLD
 CALLER_BARGE_IN_ENERGY_THRESHOLD = 0.04
 CALLER_SPEECH_START_FRAME_COUNT = 6
 CALLER_BARGE_IN_FRAME_COUNT = 4
@@ -138,6 +137,12 @@ SEMANTIC_GATE_PAUSE_SECONDS = 5.0
 # recheck and prompt intervals keep slow callers from being cut off while also
 # avoiding repeated spoken prompts during a thoughtful pause.
 SEMANTIC_GATE_RECHECK_SECONDS = 5.0
+# If the LLM gate still treats a quiet fragment as incomplete after a much
+# longer silent pause, CARIS finalizes instead of leaving the caller in dead air.
+# Twenty seconds is intentionally far above the normal five-second semantic
+# gate pause so slow speakers can think mid-turn, while still giving the system
+# a deterministic recovery path.
+SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS = 20.0
 CLARIFYING_PROMPT_MIN_INTERVAL_SECONDS = 12.0
 UTTERANCE_MONITOR_INTERVAL_SECONDS = 0.5
 MAX_UTTERANCE_SECONDS = 90.0
@@ -1070,6 +1075,14 @@ class PhoneCallService:
 		spoken_details = user_input_log_details(spoken_response or "")
 		should_store_spoken = spoken_details.get("mode") == "plaintext"
 		delivered_text = playback.delivered_text if playback is not None else None
+		# A pre-playback skip may have no intended spoken response yet, but the
+		# delivered marker still uses the spoken-response plaintext gate and must
+		# satisfy the voice_call_turns delivered-text CHECK constraint.
+		spoken_logging_mode = (
+			spoken_details["mode"]
+			if spoken_response or (delivered_text and should_store_spoken)
+			else None
+		)
 		def _insert(conn: Connection) -> None:
 			conn.execute(
 				sql.SQL(
@@ -1105,7 +1118,7 @@ class PhoneCallService:
 					transcript_details["mode"],
 					transcript_details.get("text"),
 					spoken_details["sha3_256"] if spoken_response else None,
-					spoken_details["mode"] if spoken_response else None,
+					spoken_logging_mode,
 					spoken_response if should_store_spoken else None,
 					bool(playback.interrupted) if playback is not None else False,
 					playback.delivered_chars if playback is not None else None,
@@ -1299,6 +1312,13 @@ class VoiceMediaSession:
 		self.pending_speech_start_audio = bytearray()
 		self.speech_start_candidate_frames = 0
 		self.barge_in_candidate_frames = 0
+		# The receiver task updates this monotonic counter before queuing audio.
+		# Long-running STT/LLM decisions snapshot it so stale results cannot
+		# finalize or play over speech that arrived while the await was pending.
+		# Idle-state updates require sustained speech so one isolated click does
+		# not make CARIS skip a completed answer and leave the caller in silence.
+		self.received_speech_sequence = 0
+		self.received_speech_candidate_frames = 0
 
 	async def run(self) -> None:
 		self.service.update_voice_call_session(
@@ -1392,7 +1412,9 @@ class VoiceMediaSession:
 		try:
 			async for raw_message in self.websocket:
 				message = parse_acs_media_message(raw_message)
-				await self._maybe_interrupt_playback(message)
+				energy = _pcm_energy(message.audio) if message.audio else None
+				self._observe_received_audio_energy(energy)
+				await self._maybe_interrupt_playback(message, energy=energy)
 				await message_queue.put(message)
 		except ConnectionClosed as exc:
 			_log_phone_event(
@@ -1423,11 +1445,18 @@ class VoiceMediaSession:
 		if message.silent:
 			await self._maybe_finalize_utterance(pressed_completion_key=False)
 
-	async def _maybe_interrupt_playback(self, message: AcsMediaMessage) -> None:
+	async def _maybe_interrupt_playback(
+		self,
+		message: AcsMediaMessage,
+		*,
+		energy: float | None = None,
+	) -> None:
 		if not message.audio or not self.speaking or self.interrupt_requested.is_set():
 			self.barge_in_candidate_frames = 0
 			return
-		if _pcm_energy(message.audio) > CALLER_BARGE_IN_ENERGY_THRESHOLD:
+		if energy is None:
+			energy = _pcm_energy(message.audio)
+		if energy > CALLER_BARGE_IN_ENERGY_THRESHOLD:
 			self.barge_in_candidate_frames += 1
 		else:
 			self.barge_in_candidate_frames = 0
@@ -1548,6 +1577,23 @@ class VoiceMediaSession:
 		self.pending_speech_start_audio.clear()
 		self.speech_start_candidate_frames = 0
 		self.barge_in_candidate_frames = 0
+		self.received_speech_candidate_frames = 0
+
+	def _observe_received_audio_energy(self, energy: float | None) -> None:
+		if energy is None:
+			self.received_speech_candidate_frames = 0
+			return
+		if self.utterance_audio:
+			self.received_speech_candidate_frames = 0
+			if energy > CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD:
+				self.received_speech_sequence += 1
+			return
+		if energy <= CALLER_SPEECH_START_ENERGY_THRESHOLD:
+			self.received_speech_candidate_frames = 0
+			return
+		self.received_speech_candidate_frames += 1
+		if self.received_speech_candidate_frames >= CALLER_SPEECH_START_FRAME_COUNT:
+			self.received_speech_sequence += 1
 
 	def _clear_utterance_state(self) -> None:
 		self.realtime_stale_item_ids.update(self.realtime_active_item_ids)
@@ -1679,23 +1725,50 @@ class VoiceMediaSession:
 			and now < self.next_gate_check_at
 		):
 			return
+		decision_speech_sequence = self.received_speech_sequence
 		if not pressed_completion_key:
 			await self._commit_realtime_transcription()
+			if self._defer_turn_decision_if_new_speech(
+				decision_speech_sequence,
+				stage="realtime_commit",
+				transcript_for_gate=self.latest_transcript.strip(),
+				pause_duration=pause_duration,
+				utterance_elapsed=utterance_elapsed,
+			):
+				return
 		transcript_for_gate = self.latest_transcript.strip()
 		fallback_final_transcript: str | None = None
 		if not transcript_for_gate:
+			fallback_speech_sequence = self.received_speech_sequence
 			try:
 				fallback_final_transcript = await asyncio.to_thread(
 					_transcribe_phone_pcm,
 					bytes(self.utterance_audio),
 				)
 			except TranscriptionError as exc:
+				if self._defer_turn_decision_if_new_speech(
+					fallback_speech_sequence,
+					stage="fallback_transcription_error",
+					transcript_for_gate="",
+					pause_duration=pause_duration,
+					utterance_elapsed=utterance_elapsed,
+				):
+					return
 				await self._handle_transcription_failure(exc)
+				return
+			if self._defer_turn_decision_if_new_speech(
+				fallback_speech_sequence,
+				stage="fallback_transcription",
+				transcript_for_gate=fallback_final_transcript,
+				pause_duration=pause_duration,
+				utterance_elapsed=utterance_elapsed,
+			):
 				return
 			transcript_for_gate = fallback_final_transcript
 			self.latest_transcript = transcript_for_gate.strip()
 		if not pressed_completion_key and utterance_elapsed < MAX_UTTERANCE_SECONDS:
 			self.next_gate_check_at = now + SEMANTIC_GATE_RECHECK_SECONDS
+			gate_speech_sequence = self.received_speech_sequence
 			try:
 				decision = await asyncio.to_thread(
 					judge_voice_turn_completion,
@@ -1705,6 +1778,14 @@ class VoiceMediaSession:
 					pressed_completion_key=False,
 				)
 			except Exception as exc:
+				if self._defer_turn_decision_if_new_speech(
+					gate_speech_sequence,
+					stage="semantic_gate_error",
+					transcript_for_gate=transcript_for_gate,
+					pause_duration=pause_duration,
+					utterance_elapsed=utterance_elapsed,
+				):
+					return
 				_log_phone_event(
 					"WARNING",
 					"voice_call.turn_gate_failed",
@@ -1724,8 +1805,35 @@ class VoiceMediaSession:
 						"Please keep speaking, or press pound when you are done."
 					)
 				return
-			if decision.state == "incomplete":
+			if self._defer_turn_decision_if_new_speech(
+				gate_speech_sequence,
+				stage="semantic_gate",
+				transcript_for_gate=transcript_for_gate,
+				pause_duration=pause_duration,
+				utterance_elapsed=utterance_elapsed,
+				decision_state=decision.state,
+			):
 				return
+			self._log_turn_gate_decision(
+				decision,
+				transcript_for_gate=transcript_for_gate,
+				pause_duration=pause_duration,
+				utterance_elapsed=utterance_elapsed,
+				pressed_completion_key=False,
+			)
+			if decision.state == "incomplete":
+				if pause_duration < SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS:
+					return
+				_log_phone_event(
+					"INFO",
+					"voice_call.turn_gate_force_finalized",
+					{
+						"voice_call_id": self.session.voice_call_id,
+						"pause_duration_seconds": round(pause_duration, 2),
+						"utterance_duration_seconds": round(utterance_elapsed, 2),
+						"partial_transcript": user_input_log_details(transcript_for_gate),
+					},
+				)
 			if decision.state == "unclear":
 				if (
 					now - self.last_clarifying_prompt_at
@@ -1737,14 +1845,34 @@ class VoiceMediaSession:
 					self.last_clarifying_prompt_at = now
 					await self._speak_with_tts_retry(prompt)
 				return
+		final_speech_sequence = self.received_speech_sequence
 		try:
 			transcript = (
 				fallback_final_transcript
 				if fallback_final_transcript is not None
-				else await asyncio.to_thread(_transcribe_phone_pcm, bytes(self.utterance_audio))
+				else await asyncio.to_thread(
+					_transcribe_phone_pcm,
+					bytes(self.utterance_audio),
+				)
 			)
 		except TranscriptionError as exc:
+			if self._defer_turn_decision_if_new_speech(
+				final_speech_sequence,
+				stage="final_transcription_error",
+				transcript_for_gate="",
+				pause_duration=pause_duration,
+				utterance_elapsed=utterance_elapsed,
+			):
+				return
 			await self._handle_transcription_failure(exc)
+			return
+		if self._defer_turn_decision_if_new_speech(
+			final_speech_sequence,
+			stage="final_transcription",
+			transcript_for_gate=transcript,
+			pause_duration=pause_duration,
+			utterance_elapsed=utterance_elapsed,
+		):
 			return
 		await self._handle_final_transcript(transcript)
 
@@ -1788,6 +1916,7 @@ class VoiceMediaSession:
 				"I'm sorry, the phone chat is not available right now."
 			)
 			return
+		response_generation_speech_sequence = self.received_speech_sequence
 		waiting_task = asyncio.create_task(self._play_waiting_sound())
 		simple_chat_error: Exception | None = None
 		try:
@@ -1807,6 +1936,13 @@ class VoiceMediaSession:
 			with contextlib.suppress(asyncio.CancelledError):
 				await waiting_task
 		if simple_chat_error is not None:
+			if self._skip_error_prompt_for_new_speech(
+				response_generation_speech_sequence,
+				clean_transcript=clean_transcript,
+				error=simple_chat_error,
+				stage="simple_chat",
+			):
+				return
 			_log_phone_event(
 				"ERROR",
 				"voice_call.simple_chat_failed",
@@ -1821,6 +1957,15 @@ class VoiceMediaSession:
 				"I'm sorry, CARIS could not complete that answer by phone right now. "
 				"Please try again in a moment or use the web chat if you can."
 			)
+			return
+		if self._record_spoken_response_skipped_for_new_speech(
+			response_generation_speech_sequence,
+			clean_transcript=clean_transcript,
+			result=result,
+			spoken_text=None,
+			adapter_failed=False,
+			adapter_usage=None,
+		):
 			return
 		adapter_failed = False
 		adapter_usage = None
@@ -1852,6 +1997,15 @@ class VoiceMediaSession:
 					"canonical_response_chars": len(result.response),
 				},
 			)
+		if self._record_spoken_response_skipped_for_new_speech(
+			response_generation_speech_sequence,
+			clean_transcript=clean_transcript,
+			result=result,
+			spoken_text=spoken_text,
+			adapter_failed=adapter_failed,
+			adapter_usage=adapter_usage,
+		):
+			return
 		spoken_playback = await self._speak_with_tts_retry(spoken_text)
 		if spoken_playback is None:
 			return
@@ -1893,7 +2047,7 @@ class VoiceMediaSession:
 			for phrase, phrase_end in _iter_spoken_phrases(text):
 				if self.interrupt_requested.is_set():
 					break
-				async for chunk in _iter_tts_pcm_chunks(phrase):
+				async for chunk in _iter_tts_pcm_frames(phrase):
 					if self.interrupt_requested.is_set():
 						break
 					await self._send_websocket_message(build_acs_audio_message(chunk))
@@ -2101,6 +2255,144 @@ class VoiceMediaSession:
 			return None
 		first_name = " ".join(profile.first_name.split())
 		return first_name or None
+
+	def _log_turn_gate_decision(
+		self,
+		decision: VoiceTurnCompletionDecision,
+		*,
+		transcript_for_gate: str,
+		pause_duration: float,
+		utterance_elapsed: float,
+		pressed_completion_key: bool,
+	) -> None:
+		_log_phone_event(
+			"INFO",
+			"voice_call.turn_gate_decision",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"state": decision.state,
+				"pause_duration_seconds": round(pause_duration, 2),
+				"utterance_duration_seconds": round(utterance_elapsed, 2),
+				"pressed_completion_key": pressed_completion_key,
+				"partial_transcript": user_input_log_details(transcript_for_gate),
+				"clarifying_prompt_chars": len(decision.clarifying_prompt),
+				"usage": decision.usage,
+			},
+		)
+
+	def _defer_turn_decision_if_new_speech(
+		self,
+		speech_sequence: int,
+		*,
+		stage: str,
+		transcript_for_gate: str,
+		pause_duration: float,
+		utterance_elapsed: float,
+		decision_state: str | None = None,
+	) -> bool:
+		if self.received_speech_sequence == speech_sequence:
+			return False
+		details: dict[str, Any] = {
+			"voice_call_id": self.session.voice_call_id,
+			"stage": stage,
+			"speech_sequence_before": speech_sequence,
+			"speech_sequence_after": self.received_speech_sequence,
+			"pause_duration_seconds": round(pause_duration, 2),
+			"utterance_duration_seconds": round(utterance_elapsed, 2),
+			"partial_transcript": user_input_log_details(transcript_for_gate),
+		}
+		if decision_state is not None:
+			details["decision_state"] = decision_state
+		_log_phone_event(
+			"INFO",
+			"voice_call.turn_decision_deferred_for_new_speech",
+			details,
+		)
+		return True
+
+	def _record_spoken_response_skipped_for_new_speech(
+		self,
+		speech_sequence: int,
+		*,
+		clean_transcript: str,
+		result: Any,
+		spoken_text: str | None,
+		adapter_failed: bool,
+		adapter_usage: dict[str, Any] | None,
+	) -> bool:
+		if self.received_speech_sequence == speech_sequence:
+			return False
+		playback = PlaybackResult(
+			delivered_chars=0,
+			interrupted=True,
+			delivered_text="[interrupted by caller before playback]",
+		)
+		self.last_interruption_context = (
+			"[Phone-call context: CARIS completed an answer to the previous caller "
+			"turn, but the caller started speaking again before that answer was "
+			"played. Do not assume the caller heard it.]"
+		)
+		_log_phone_event(
+			"INFO",
+			"voice_call.spoken_response_skipped_for_new_speech",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"chat_id": self.session.chat_id,
+				"turn_id": result.turn_id,
+				"speech_sequence_before": speech_sequence,
+				"speech_sequence_after": self.received_speech_sequence,
+				"spoken_response_chars": len(spoken_text or ""),
+				"transcript": user_input_log_details(clean_transcript),
+			},
+		)
+		self.service.insert_voice_call_turn(
+			voice_call_id=self.session.voice_call_id,
+			turn_id=result.turn_id,
+			turn_idx=self.turn_idx,
+			transcript=clean_transcript,
+			spoken_response=spoken_text,
+			playback=playback,
+			details={
+				"canonical_response_chars": len(result.response),
+				"tool_iterations": result.tool_iterations,
+				"spoken_adapter_failed": adapter_failed,
+				"spoken_adapter_usage": adapter_usage,
+				"spoken_playback_skipped_for_new_speech": True,
+				"realtime_transcription_model": REALTIME_TRANSCRIPTION_MODEL,
+				"transcription_model": TRANSCRIPTION_MODEL,
+				"tts_model": TTS_MODEL,
+				"tts_speed": TTS_SPEED,
+				"tts_voice": TTS_VOICE,
+				"tts_format": VOICE_CALL_TTS_AUDIO_FORMAT,
+			},
+		)
+		self.turn_idx += 1
+		return True
+
+	def _skip_error_prompt_for_new_speech(
+		self,
+		speech_sequence: int,
+		*,
+		clean_transcript: str,
+		error: Exception,
+		stage: str,
+	) -> bool:
+		if self.received_speech_sequence == speech_sequence:
+			return False
+		_log_phone_event(
+			"INFO",
+			"voice_call.error_prompt_skipped_for_new_speech",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"chat_id": self.session.chat_id,
+				"stage": stage,
+				"error_type": type(error).__name__,
+				"speech_sequence_before": speech_sequence,
+				"speech_sequence_after": self.received_speech_sequence,
+				"transcript": user_input_log_details(clean_transcript),
+			},
+		)
+		return True
 
 	def _phone_model_context_prefix(self) -> str:
 		context = self.last_interruption_context
@@ -2683,6 +2975,21 @@ async def _iter_tts_pcm_chunks(text: str):
 			yield item
 	finally:
 		cancel_event.set()
+
+
+async def _iter_tts_pcm_frames(text: str):
+	buffer = bytearray()
+	async for chunk in _iter_tts_pcm_chunks(text):
+		buffer.extend(chunk)
+		while len(buffer) >= CALL_AUDIO_FRAME_BYTES:
+			frame = bytes(buffer[:CALL_AUDIO_FRAME_BYTES])
+			del buffer[:CALL_AUDIO_FRAME_BYTES]
+			yield frame
+	if buffer:
+		# ACS media streaming is frame-oriented. Pad the final partial frame with
+		# silence so every outbound message uses the same 20 ms PCM cadence.
+		buffer.extend(b"\x00" * (CALL_AUDIO_FRAME_BYTES - len(buffer)))
+		yield bytes(buffer)
 
 
 def _put_tts_queue_item(

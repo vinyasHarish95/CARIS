@@ -108,7 +108,7 @@ sees written.
 - Browser output format: `mp3` (`audio/mpeg`), for broad `<audio>` playback
   support.
 - Voice: configured `TTS_VOICE = "cedar"` for clear browser and phone playback.
-- Speed: configured `TTS_SPEED = 1.2`. This is modestly faster than default while
+- Speed: configured `TTS_SPEED = 1.1`. This is modestly faster than default while
   staying within OpenAI's supported speech speed range and preserving clarity
   with the selected voice.
 - **Browser non-streaming.** `/v1/audio/speech` supports HTTP chunked streaming,

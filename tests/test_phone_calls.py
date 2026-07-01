@@ -83,6 +83,10 @@ def _pcm_frame(amplitude: int, *, samples: int = 480) -> bytes:
 	return amplitude.to_bytes(2, byteorder="little", signed=True) * samples
 
 
+async def _async_noop() -> None:
+	return None
+
+
 def _voice_session(
 	*,
 	link_status: str = "unlinked",
@@ -1682,8 +1686,37 @@ def test_low_energy_audio_does_not_start_or_reset_utterance_pause() -> None:
 	assert buffered_start == speech_audio * phone_calls.CALLER_SPEECH_START_FRAME_COUNT
 	assert media_session.utterance_audio == bytearray(buffered_start)
 	last_audio_received_at = media_session.last_audio_received_at
+	assert media_session._append_audio(fan_like_audio, energy=0.018) == fan_like_audio
+	assert media_session.last_audio_received_at == last_audio_received_at
 	assert media_session._append_audio(b"\x00\x00" * 100, energy=0.0) == b"\x00\x00" * 100
 	assert media_session.last_audio_received_at == last_audio_received_at
+
+
+def test_received_speech_sequence_requires_sustained_idle_speech() -> None:
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(consent_status="account"),
+	)
+
+	for _ in range(phone_calls.CALLER_SPEECH_START_FRAME_COUNT - 1):
+		media_session._observe_received_audio_energy(0.04)
+	assert media_session.received_speech_sequence == 0
+
+	media_session._observe_received_audio_energy(0.0)
+	for _ in range(phone_calls.CALLER_SPEECH_START_FRAME_COUNT):
+		media_session._observe_received_audio_energy(0.04)
+	assert media_session.received_speech_sequence == 1
+
+	media_session.utterance_audio.extend(_pcm_frame(1200))
+	media_session._observe_received_audio_energy(
+		phone_calls.CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD + 0.001
+	)
+	assert media_session.received_speech_sequence == 2
 
 
 def test_utterance_monitor_can_finalize_after_pause_without_silent_flag(monkeypatch) -> None:
@@ -1742,6 +1775,216 @@ def test_utterance_monitor_can_finalize_after_pause_without_silent_flag(monkeypa
 	assert handled["transcript"] == "My knee is sore."
 
 
+def test_turn_gate_defers_complete_decision_when_new_speech_arrives(monkeypatch) -> None:
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	events = []
+	handled = {}
+
+	def fake_gate(**kwargs):
+		handled["gate_kwargs"] = kwargs
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="complete",
+			clarifying_prompt="",
+		)
+
+	async def fake_handle_final_transcript(transcript):
+		raise AssertionError("stale gate decision must not finalize the utterance")
+
+	async def fake_to_thread(func, *args, **kwargs):
+		result = func(*args, **kwargs)
+		if func is fake_gate:
+			media_session.received_speech_sequence += 1
+		return result
+
+	def fake_log(level, event, details):
+		events.append((level, event, details))
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(consent_status="account"),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "I started asking something"
+	media_session._handle_final_transcript = fake_handle_final_transcript
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", fake_log)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert handled["gate_kwargs"]["partial_transcript"] == "I started asking something"
+	assert media_session.utterance_audio == bytearray(audio)
+	assert events[0][1] == "voice_call.turn_decision_deferred_for_new_speech"
+	assert events[0][2]["stage"] == "semantic_gate"
+	assert events[0][2]["decision_state"] == "complete"
+
+
+def test_final_transcription_defers_when_new_speech_arrives(monkeypatch) -> None:
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	events = []
+
+	def fake_gate(**kwargs):
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="complete",
+			clarifying_prompt="",
+		)
+
+	def fake_transcribe(pcm_audio):
+		return "old fragment"
+
+	async def fake_handle_final_transcript(transcript):
+		raise AssertionError("stale final transcription must not enter SimpleChat")
+
+	async def fake_to_thread(func, *args, **kwargs):
+		result = func(*args, **kwargs)
+		if func is fake_transcribe:
+			media_session.received_speech_sequence += 1
+		return result
+
+	def fake_log(level, event, details):
+		events.append((level, event, details))
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(consent_status="account"),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "old fragment"
+	media_session._handle_final_transcript = fake_handle_final_transcript
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls, "_transcribe_phone_pcm", fake_transcribe)
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", fake_log)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert media_session.utterance_audio == bytearray(audio)
+	assert events[-1][1] == "voice_call.turn_decision_deferred_for_new_speech"
+	assert events[-1][2]["stage"] == "final_transcription"
+
+
+def test_turn_gate_failure_defers_prompt_when_new_speech_arrives(monkeypatch) -> None:
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	events = []
+	spoken = []
+
+	def fail_gate(**kwargs):
+		raise RuntimeError("gate failed")
+
+	async def fake_speak_with_tts_retry(text, **kwargs):
+		spoken.append(text)
+		return text, phone_calls.PlaybackResult(
+			delivered_chars=len(text),
+			interrupted=False,
+			delivered_text=text,
+		)
+
+	async def fake_to_thread(func, *args, **kwargs):
+		if func is fail_gate:
+			media_session.received_speech_sequence += 1
+		return func(*args, **kwargs)
+
+	def fake_log(level, event, details):
+		events.append((level, event, details))
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("fake _speak_with_tts_retry should handle playback")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "I am still talking"
+	media_session._speak_with_tts_retry = fake_speak_with_tts_retry
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fail_gate)
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", fake_log)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert spoken == []
+	assert media_session.utterance_audio == bytearray(audio)
+	assert events[0][1] == "voice_call.turn_decision_deferred_for_new_speech"
+	assert events[0][2]["stage"] == "semantic_gate_error"
+
+
+def test_final_transcription_failure_defers_when_new_speech_arrives(monkeypatch) -> None:
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	events = []
+
+	def fake_gate(**kwargs):
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="complete",
+			clarifying_prompt="",
+		)
+
+	def fail_transcribe(pcm_audio):
+		raise phone_calls.TranscriptionError("transcription failed")
+
+	async def fake_handle_transcription_failure(exc):
+		raise AssertionError("stale transcription failure must not clear utterance")
+
+	async def fake_to_thread(func, *args, **kwargs):
+		if func is fail_transcribe:
+			media_session.received_speech_sequence += 1
+		return func(*args, **kwargs)
+
+	def fake_log(level, event, details):
+		events.append((level, event, details))
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(consent_status="account"),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "old fragment"
+	media_session._handle_transcription_failure = fake_handle_transcription_failure
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls, "_transcribe_phone_pcm", fail_transcribe)
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", fake_log)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert media_session.utterance_audio == bytearray(audio)
+	assert events[-1][1] == "voice_call.turn_decision_deferred_for_new_speech"
+	assert events[-1][2]["stage"] == "final_transcription_error"
+
+
 def test_incomplete_turn_gate_keeps_listening_silently(monkeypatch) -> None:
 	audio = b"\x01\x00" * int(24000 * 0.5)
 	spoken = []
@@ -1782,6 +2025,106 @@ def test_incomplete_turn_gate_keeps_listening_silently(monkeypatch) -> None:
 
 	assert spoken == []
 	assert media_session.utterance_audio == bytearray(audio)
+
+
+def test_long_incomplete_turn_gate_pause_finalizes_fragment(monkeypatch) -> None:
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	handled = {}
+	events = []
+
+	def fake_gate(**kwargs):
+		handled["gate_kwargs"] = kwargs
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="incomplete",
+			clarifying_prompt="",
+			usage={"total_tokens": 11},
+		)
+
+	def fake_transcribe(pcm_audio):
+		handled["audio_len"] = len(pcm_audio)
+		return "I want to ask about walking"
+
+	async def fake_handle_final_transcript(transcript):
+		handled["transcript"] = transcript
+
+	def fake_log(level, event, details):
+		events.append((level, event, details))
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		FakeWebSocket(),
+		_voice_session(),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - (
+		phone_calls.SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS + 2.0
+	)
+	media_session.last_audio_received_at = now - (
+		phone_calls.SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS + 1.0
+	)
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "I want to ask about walking"
+	media_session._handle_final_transcript = fake_handle_final_transcript
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls, "_transcribe_phone_pcm", fake_transcribe)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", fake_log)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert handled["gate_kwargs"]["pause_duration_seconds"] >= (
+		phone_calls.SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS
+	)
+	assert handled["audio_len"] == len(audio)
+	assert handled["transcript"] == "I want to ask about walking"
+	assert [event for _, event, _ in events] == [
+		"voice_call.turn_gate_decision",
+		"voice_call.turn_gate_force_finalized",
+	]
+	assert events[0][2]["state"] == "incomplete"
+	assert events[0][2]["usage"] == {"total_tokens": 11}
+
+
+def test_speak_frames_tts_pcm_into_acs_20ms_messages(monkeypatch) -> None:
+	frame_bytes = phone_calls.CALL_AUDIO_FRAME_BYTES
+	raw_audio = (b"\x01\x00" * (frame_bytes // 2)) + b"\x02\x00"
+
+	async def fake_iter_tts_pcm_chunks(text):
+		yield raw_audio[:7]
+		yield raw_audio[7:]
+
+	class FakeWebSocket:
+		def __init__(self):
+			self.sent = []
+
+		async def send(self, message):
+			self.sent.append(json.loads(message))
+
+	websocket = FakeWebSocket()
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		websocket,
+		_voice_session(),
+	)
+	monkeypatch.setattr(phone_calls, "_iter_tts_pcm_chunks", fake_iter_tts_pcm_chunks)
+	monkeypatch.setattr(phone_calls.asyncio, "sleep", lambda seconds: _async_noop())
+
+	result = asyncio.run(media_session._speak("Hello."))
+
+	sent_audio = [
+		base64.b64decode(message["AudioData"]["Data"])
+		for message in websocket.sent
+	]
+	assert [len(chunk) for chunk in sent_audio] == [frame_bytes, frame_bytes]
+	assert sent_audio[0] == raw_audio[:frame_bytes]
+	assert sent_audio[1].startswith(raw_audio[frame_bytes:])
+	assert sent_audio[1].endswith(b"\x00" * (frame_bytes - 2))
+	assert result.interrupted is False
+	assert result.delivered_text == "Hello."
 
 
 def test_turn_gate_failure_prompts_without_clearing_utterance(monkeypatch) -> None:
@@ -1828,3 +2171,141 @@ def test_turn_gate_failure_prompts_without_clearing_utterance(monkeypatch) -> No
 	assert "press pound when you are done" in spoken[0]
 	assert events[0][1] == "voice_call.turn_gate_failed"
 	assert events[0][2]["partial_transcript"]["sha3_256"]
+
+
+def test_response_playback_skips_when_caller_speaks_during_generation(monkeypatch) -> None:
+	inserted_turns = []
+	events = []
+
+	class FakeSimpleChatService:
+		def handle_user_message(self, *args, **kwargs):
+			return SimpleNamespace(
+				response="Use the special soap as instructed in your package.",
+				turn_id="c" * 64,
+				escalation_count=0,
+				citation_count=0,
+				tool_iterations=2,
+			)
+
+	async def fake_play_waiting_sound():
+		return None
+
+	async def fake_speak_with_tts_retry(text, **kwargs):
+		raise AssertionError("stale answer must not be spoken after caller resumes")
+
+	async def fake_to_thread(func, *args, **kwargs):
+		result = func(*args, **kwargs)
+		if getattr(func, "__name__", "") == "handle_user_message":
+			media_session.received_speech_sequence += 1
+		return result
+
+	def fake_insert_voice_call_turn(**kwargs):
+		inserted_turns.append(kwargs)
+
+	def fake_log(level, event, details):
+		events.append((level, event, details))
+
+	service = SimpleNamespace(
+		tables=TEST_OBSERVABILITY_TABLES,
+		simple_chat_service=FakeSimpleChatService(),
+		insert_voice_call_turn=fake_insert_voice_call_turn,
+		update_voice_call_session=lambda *args, **kwargs: None,
+	)
+
+	class FakeWebSocket:
+		async def send(self, message):
+			raise AssertionError("no playback expected")
+
+	media_session = phone_calls.VoiceMediaSession(
+		service,
+		FakeWebSocket(),
+		_voice_session(consent_status="account"),
+	)
+	media_session._play_waiting_sound = fake_play_waiting_sound
+	media_session._speak_with_tts_retry = fake_speak_with_tts_retry
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(phone_calls, "adapt_spoken_response", lambda **kwargs: None)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", fake_log)
+
+	asyncio.run(media_session._handle_final_transcript("What soap should I use?"))
+
+	assert len(inserted_turns) == 1
+	assert inserted_turns[0]["spoken_response"] is None
+	assert inserted_turns[0]["playback"].interrupted is True
+	assert inserted_turns[0]["details"]["spoken_playback_skipped_for_new_speech"] is True
+	assert media_session.turn_idx == 1
+	assert "before that answer was played" in media_session.last_interruption_context
+	assert events[0][1] == "voice_call.spoken_response_skipped_for_new_speech"
+
+
+def test_insert_voice_call_turn_allows_skipped_playback_without_spoken_response(
+	monkeypatch,
+) -> None:
+	monkeypatch.setenv("CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT", "true")
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		voice_call_id = "d" * 64
+		with connect_rag() as conn, conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					INSERT INTO {} (
+						voice_call_id,
+						status,
+						link_status,
+						consent_status,
+						details,
+						caris_version
+					)
+					VALUES (%s, 'active', 'unlinked', 'spoken', '{{}}'::jsonb, %s)
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)),
+				(voice_call_id, phone_calls.CARIS_VERSION),
+			)
+
+		service = PhoneCallService(tables=TEST_OBSERVABILITY_TABLES)
+		delivered_marker = "[interrupted by caller before playback]"
+		service.insert_voice_call_turn(
+			voice_call_id=voice_call_id,
+			turn_id=None,
+			turn_idx=0,
+			transcript="What soap should I use?",
+			spoken_response=None,
+			playback=phone_calls.PlaybackResult(
+				delivered_chars=0,
+				interrupted=True,
+				delivered_text=delivered_marker,
+			),
+			details={"spoken_playback_skipped_for_new_speech": True},
+		)
+
+		with connect_rag() as conn, conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT
+						spoken_response_hash,
+						spoken_response_logging_mode,
+						spoken_response_text,
+						spoken_response_interrupted,
+						spoken_response_delivered_chars,
+						spoken_response_delivered_text
+					FROM {}
+					WHERE voice_call_id = %s
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_turns)),
+				(voice_call_id,),
+			).fetchone()
+		assert row == (
+			None,
+			"plaintext",
+			None,
+			True,
+			0,
+			delivered_marker,
+		)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)

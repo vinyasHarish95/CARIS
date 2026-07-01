@@ -123,13 +123,27 @@ Production and local development use environment-configured public URLs:
   service audience are accepted as well because callback/media tokens may use
   any of these identifiers as `aud`.
 - `CARIS_ACS_MEDIA_TOKEN_SECRET`: secret used for short-lived media URL tokens.
+  When unset, both the Flask app and the media gateway fall back to the shared
+  Flask `.secret_key` file so local development still has one signing secret;
+  production deployments should set an explicit value.
 - `CARIS_ACS_WEBHOOK_AUTH_REQUIRED` and `CARIS_ACS_WEBSOCKET_AUTH_REQUIRED`:
   default to `true`; set to `false` only for local tunnel debugging paths where
   ACS JWT headers are unavailable.
+- `CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS`: SimpleChat deadline for voice
+  turns, defaulting to 180 seconds. Callers wait live on hold audio, so this is
+  deliberately far shorter than the browser job timeout; at the deadline the
+  call falls into the spoken-apology failure path.
 
 Local development uses a tunnel that supports HTTPS and WSS, such as ngrok,
-Cloudflare Tunnel, or Azure Dev Tunnels. Production nginx routes ordinary HTTP
-requests to Waitress and the media path to the WebSocket service:
+Cloudflare Tunnel, or Azure Dev Tunnels. Because the media gateway is a
+separate local process on its own port, a single tunnel hostname needs
+path-based routing to front both processes — for example Cloudflare Tunnel
+ingress rules mapping `/acs/media` to the gateway port and everything else to
+Flask, or a small local reverse proxy in front of one plain tunnel — mirroring
+the production nginx layout below. Without path routing, two tunnel addresses
+are required (one for HTTPS webhooks, one for the media WSS URL), which the
+separate `CARIS_ACS_MEDIA_WS_URL` setting supports. Production nginx routes
+ordinary HTTP requests to Waitress and the media path to the WebSocket service:
 
 ```
 /                  -> Waitress / Flask
@@ -241,8 +255,11 @@ It never holds database transactions while receiving audio, calling OpenAI, or
 sending audio.
 The media gateway disables its own WebSocket keepalive pings because ACS call
 media is already the active peer and may not respond to generic server ping
-frames during long CARIS processing turns; call liveness is instead inferred
-from ACS media/callback closure and send failures.
+frames during long CARIS processing turns. Call liveness is instead inferred
+from ACS media/callback closure, send failures, and an inbound-media inactivity
+timeout: ACS streams caller-side frames continuously even during silence, so a
+sustained absence of inbound frames means the transport died without a close
+frame and the session is ended rather than leaked.
 
 ## Greeting and disclosure
 
@@ -315,23 +332,25 @@ The media gateway maintains an utterance state machine:
 1. Audio frames are appended to a transient utterance buffer.
 2. Frames are streamed to an OpenAI realtime transcription session for partial
    transcript deltas.
-3. ACS `silent` flags, local energy checks, transcript stability, elapsed time,
-   and DTMF events update the caller-speaking state. Realtime transcription
-   events are reconciled by OpenAI audio item ID so late events for still-active
-   audio segments remain available to the same utterance, while a late
-   completion from a prior utterance cannot seed the next utterance's semantic
-   gate.
-4. After meaningful pauses or every few seconds while speech is accumulating,
-   CARIS asks a strict structured LLM gate whether the utterance appears
-   complete enough to answer.
+3. ACS `silent` flags, local energy checks, elapsed time, and DTMF events
+   update the caller-speaking state. Realtime transcription events are
+   reconciled by OpenAI audio item ID so late events for still-active audio
+   segments remain available to the same utterance, while a late completion
+   from a prior utterance cannot seed the next utterance's semantic gate.
+4. After a meaningful pause, and again every few seconds while that pause
+   persists, CARIS asks a strict structured LLM gate whether the utterance
+   appears complete enough to answer. If realtime partial transcription is
+   unavailable, the gate transcript comes from transcribing the buffered
+   utterance instead, refreshed whenever new speech has arrived since the last
+   fallback pass.
 5. If the gate says incomplete, CARIS keeps listening without interruption.
 6. If the gate says complete, CARIS finalizes the utterance and runs a final
    high-accuracy transcription pass over the full buffered audio before sending
    the user turn to SimpleChat.
 
 The gate is semantic, not just acoustic. It receives the rolling transcript,
-recent partial-transcript changes, pause duration, total utterance duration, and
-whether the caller pressed a completion key. It emits:
+pause duration, and total utterance duration; a caller pressing `#` forces
+completion directly without consulting the gate. It emits:
 
 ```json
 {
@@ -486,14 +505,14 @@ adds explicit voice-call overrides.
 
 Playback behavior:
 
-- CARIS sends a short "one moment" prompt if the chat turn may take noticeable
-  time.
-- CARIS may play a quiet waiting sound while SimpleChat is working so the caller
-  is not left in silence. The source asset should be a short WAV file encoded as
-  PCM 24 kHz mono, 16-bit little-endian audio. The media gateway can read that
-  format directly and stream the raw PCM payload to ACS without lossy
-  transcoding. MP3 is acceptable only for static prompts played through ACS call
-  control, not for native media-gateway output.
+- CARIS plays a quiet looping waiting sound while SimpleChat is working so the
+  caller is not left in silence; a spoken "one moment" prompt is deliberately
+  not used because it would add a TTS round trip of dead air to every turn.
+  The source asset should be a short WAV file encoded as PCM 24 kHz mono,
+  16-bit little-endian audio. The media gateway can read that format directly
+  and stream the raw PCM payload to ACS without lossy transcoding. MP3 is
+  acceptable only for static prompts played through ACS call control, not for
+  native media-gateway output.
 - If the caller starts speaking while CARIS is talking, the media gateway sends
   an ACS stop-audio message, cancels the current TTS stream, and returns to
   listening.
@@ -503,16 +522,17 @@ Playback behavior:
   that playback was skipped before any audio was delivered, and the next caller
   turn receives explicit context that the prior answer should not be assumed to
   have been heard.
-- Interruptions preserve conversational context. The media gateway streams TTS
-  in sentence- or phrase-aligned chunks and tracks the highest character offset
-  that was sent to ACS. When the caller interrupts, CARIS records the full
-  intended spoken response, the delivered prefix, the approximate interruption
-  point, and an explicit marker such as `[interrupted by caller]` in the
-  phone-call replay context. The next SimpleChat turn sees that the caller
-  interrupted during the prior spoken response instead of assuming the whole
-  answer was heard or deleting the answer entirely. This delivered-prefix
-  tracking is approximate because ACS and the PSTN do not provide exact
-  human-heard audio acknowledgements.
+- Interruptions preserve conversational context. The media gateway synthesizes
+  the spoken response in sentence-aligned groups (one TTS request per group, a
+  few sentences each, so barge-in offsets stay granular without a per-sentence
+  request gap) and tracks the highest character offset that was fully sent to
+  ACS. When the caller interrupts, CARIS records the full intended spoken
+  response, the delivered prefix, and the approximate interruption point, and
+  the next SimpleChat turn receives an explicit interruption note in the
+  phone-call replay context instead of assuming the whole answer was heard or
+  deleting the answer entirely. This delivered-prefix tracking is approximate
+  because ACS and the PSTN do not provide exact human-heard audio
+  acknowledgements.
 - TTS audio is transient. It is not persisted or cached server-side.
 
 ---
@@ -590,10 +610,12 @@ CREATE TABLE voice_call_turns (
 );
 ```
 
-`details` stores structured operational metrics such as realtime transcription
-model, final transcription model, partial/final transcript latency, gate
-decision counts, TTS model/voice/speed/format, audio duration, ACS call
-identifiers, and error codes. Every persistent voice record stores
+`details` stores structured operational metrics such as realtime/final
+transcription models, final-transcription latency, utterance audio duration,
+semantic-gate check and decision counts, SimpleChat and spoken-adapter latency,
+TTS model/voice/speed/format, first-audio latency, and sent audio bytes and
+duration. `started_at`/`completed_at` bound the turn from final-transcript
+acceptance to persistence. Every persistent voice record stores
 `caris_version`.
 
 ---
@@ -611,8 +633,11 @@ Design decisions:
 - Unlinked calls require spoken consent before any substantive anonymous
   conversation; otherwise CARIS only explains linking and ends the call.
 - Transcripts and spoken responses follow existing user-input/plaintext logging
-  rules: hash by default, plaintext only behind the explicit runtime toggle and
-  consent path.
+  rules: hash by default, plaintext only behind the explicit runtime toggle.
+  The toggle applies uniformly to phone speech, including utterances spoken
+  while the consent prompt itself is being answered; this is deliberate, and it
+  is covered by the greeting's disclosure that continuing means CARIS processes
+  the call audio and may store the transcript.
 - ACS processes call media as the telephony carrier/cloud service. OpenAI
   processes audio and text for STT, LLM gating/adaptation, chat generation, and
   TTS.
@@ -662,11 +687,11 @@ account-management actions through caller ID alone.
 Voice-call observability uses structured persistent events and turn details:
 
 - incoming call received/answered/rejected;
-- media WebSocket connected/disconnected;
+- media WebSocket connected/disconnected, including inactivity timeouts;
 - linked/unlinked caller path;
 - consent prompt outcome;
-- realtime transcription start/stop/error;
-- final transcription success/failure;
+- realtime transcription availability and errors;
+- final transcription success/failure and latency;
 - turn-boundary gate decisions and latency;
 - stale turn decisions or skipped playback caused by newly received caller
   speech;
@@ -707,10 +732,11 @@ The phone UX must fail plainly and briefly:
   speaking, ask the caller to repeat rather than sending a guessed turn to
   SimpleChat. If new caller speech has arrived, keep the buffered audio and
   retry turn detection after queued audio is drained.
-- If SimpleChat fails or times out and the caller has not resumed speaking,
-  apologize, do not invent medical guidance, and suggest trying again or using
-  the web chat. If the caller has already started a new utterance, skip the
-  error prompt and process the new speech.
+- If SimpleChat fails or exceeds the voice turn deadline
+  (`CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS`) and the caller has not resumed
+  speaking, apologize, do not invent medical guidance, and suggest trying again
+  or using the web chat. If the caller has already started a new utterance,
+  skip the error prompt and process the new speech.
 - If spoken-response adaptation fails after SimpleChat succeeds, apologize
   briefly instead of speaking raw Markdown/citations.
 - If TTS fails, retry once with a shorter spoken fallback; repeated failure ends
@@ -739,6 +765,10 @@ Focused coverage should include:
 - TTS PCM chunk framing into ACS outbound audio messages;
 - barge-in stop-audio behavior, delivered-prefix tracking, and replay context
   that includes an interruption marker;
+- spoken phrase grouping, including decimals that must not split sentences;
+- media transport inactivity detection and malformed-frame tolerance;
+- a live realtime transcription session smoke test, so the provider contract
+  cannot silently regress to fallback-only STT;
 - persistence of `caris_version` and absence of raw-audio storage;
 - local tunnel configuration for HTTPS and WSS.
 

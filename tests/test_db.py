@@ -455,7 +455,6 @@ def test_initialize_observability_schema_creates_supporting_indexes() -> None:
 			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_incoming_context_hash_key",
 			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_acs_connection_idx",
 			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_acs_correlation_idx",
-			f"{TEST_OBSERVABILITY_TABLES.voice_call_turns}_call_turn_idx",
 		}
 
 		with connect_rag() as conn:
@@ -483,6 +482,9 @@ def test_voice_call_session_migration_drops_direct_context_index() -> None:
 		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
 		old_index_name = f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_incoming_context_key"
 		new_index_name = f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_incoming_context_hash_key"
+		redundant_turn_index_name = (
+			f"{TEST_OBSERVABILITY_TABLES.voice_call_turns}_call_turn_idx"
+		)
 		with connect_rag() as conn, conn.transaction():
 			conn.execute(
 				sql.SQL(
@@ -493,6 +495,14 @@ def test_voice_call_session_migration_drops_direct_context_index() -> None:
 				).format(
 					sql.Identifier(old_index_name),
 					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions),
+				)
+			)
+			conn.execute(
+				sql.SQL(
+					"CREATE INDEX {} ON {} (voice_call_id, turn_idx)"
+				).format(
+					sql.Identifier(redundant_turn_index_name),
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_turns),
 				)
 			)
 
@@ -506,10 +516,64 @@ def test_voice_call_session_migration_drops_direct_context_index() -> None:
 				WHERE schemaname = current_schema()
 				AND indexname = ANY(%s)
 				""",
-				([old_index_name, new_index_name],),
+				([old_index_name, new_index_name, redundant_turn_index_name],),
 			).fetchall()
 
 		assert {row[0] for row in rows} == {new_index_name}
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_voice_call_sessions_consent_status_migration_removes_not_required() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		constraint_name = (
+			f"{TEST_OBSERVABILITY_TABLES.voice_call_sessions}_consent_status_check"
+		)
+		with connect_rag() as conn, conn.transaction():
+			conn.execute(
+				sql.SQL("ALTER TABLE {} DROP CONSTRAINT {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions),
+					sql.Identifier(constraint_name),
+				)
+			)
+			conn.execute(
+				sql.SQL(
+					"""
+					ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+						consent_status IN (
+							'account', 'spoken', 'declined', 'pending', 'not_required'
+						)
+					)
+					"""
+				).format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions),
+					sql.Identifier(constraint_name),
+				)
+			)
+
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+
+		with pytest.raises(CheckViolation):
+			with connect_rag() as conn, conn.transaction():
+				conn.execute(
+					sql.SQL(
+						"""
+						INSERT INTO {} (
+							voice_call_id, status, link_status, consent_status,
+							details, caris_version
+						)
+						VALUES (%s, 'incoming', 'unlinked', 'not_required',
+							'{{}}'::jsonb, %s)
+						"""
+					).format(
+						sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)
+					),
+					("f" * 64, CARIS_VERSION),
+				)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

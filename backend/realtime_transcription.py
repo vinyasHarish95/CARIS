@@ -9,11 +9,12 @@ patient-friendly, while final stored transcripts still go through
 from __future__ import annotations
 
 import base64
+import contextlib
 from dataclasses import dataclass
 import logging
 from typing import Any
 
-from backend.openai_client import get_openai_client
+from backend.openai_client import get_async_openai_client
 from config import REALTIME_TRANSCRIPTION_MODEL, VOICE_CALL_TTS_SAMPLE_RATE_HZ
 
 logger = logging.getLogger(__name__)
@@ -47,12 +48,29 @@ class OpenAIRealtimeTranscriptionSession:
 		self._connection: Any = None
 
 	async def __aenter__(self) -> "OpenAIRealtimeTranscriptionSession":
-		client = get_openai_client()
+		# The realtime connection must come from the async client: the sync
+		# client's realtime connection manager is a sync context manager with no
+		# __aenter__, so it cannot be opened from the gateway's event loop.
+		client = get_async_openai_client()
 		try:
-			self._manager = client.realtime.connect(model=self.model)
+			# Transcription sessions connect with intent=transcription and no
+			# `model` query parameter; the server rejects transcription model
+			# names there (invalid_model close). The transcription model is
+			# supplied through session.update below.
+			self._manager = client.realtime.connect(
+				extra_query={"intent": "transcription"}
+			)
 			self._connection = await self._manager.__aenter__()
 			await self._configure_transcription_session()
 		except Exception as exc:
+			# The exit stack only unwinds a successful __aenter__, so a
+			# connection that opened before configuration failed must be
+			# closed here or it leaks.
+			if self._connection is not None:
+				with contextlib.suppress(Exception):
+					await self._manager.__aexit__(None, None, None)
+			self._manager = None
+			self._connection = None
 			raise RealtimeTranscriptionError(
 				"failed to open OpenAI realtime transcription session"
 			) from exc
@@ -89,6 +107,22 @@ class OpenAIRealtimeTranscriptionSession:
 				"OpenAI realtime connection has no send method"
 			)
 		await send({"type": "input_audio_buffer.commit"})
+
+	async def clear_audio(self) -> None:
+		"""Discard provider-side audio that was appended but never committed.
+
+		Without this, audio left in the input buffer when an utterance is
+		abandoned (a ``#``-forced finalize skips the commit, and failure paths
+		reset locally) would be prepended into the next utterance's first commit
+		and pollute that turn's partial transcript.
+		"""
+		connection = self._require_connection()
+		send = getattr(connection, "send", None)
+		if not callable(send):
+			raise RealtimeTranscriptionError(
+				"OpenAI realtime connection has no send method"
+			)
+		await send({"type": "input_audio_buffer.clear"})
 
 	async def receive_delta(self) -> RealtimeTranscriptDelta | None:
 		connection = self._require_connection()

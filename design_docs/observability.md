@@ -597,7 +597,7 @@ CREATE TABLE voice_call_sessions (
 	),
 	link_status text NOT NULL CHECK (link_status IN ('linked', 'unlinked')),
 	consent_status text NOT NULL CHECK (
-		consent_status IN ('account', 'spoken', 'declined', 'pending', 'not_required')
+		consent_status IN ('account', 'spoken', 'declined', 'pending')
 	),
 	started_at timestamptz NOT NULL DEFAULT now(),
 	answered_at timestamptz,
@@ -664,7 +664,8 @@ CREATE UNIQUE INDEX voice_call_sessions_acs_event_id_key ON voice_call_sessions 
 CREATE UNIQUE INDEX voice_call_sessions_incoming_context_hash_key ON voice_call_sessions (acs_incoming_call_context_hash) WHERE acs_incoming_call_context_hash IS NOT NULL;
 CREATE INDEX voice_call_sessions_acs_connection_idx ON voice_call_sessions (acs_call_connection_id);
 CREATE INDEX voice_call_sessions_acs_correlation_idx ON voice_call_sessions (acs_correlation_id);
-CREATE INDEX voice_call_turns_call_turn_idx ON voice_call_turns (voice_call_id, turn_idx);
+-- voice_call_turns lookup by (voice_call_id, turn_idx) is served by that
+-- table's UNIQUE constraint index.
 CREATE INDEX chat_turn_themes_turn_id_idx ON chat_turn_themes (turn_id);
 CREATE INDEX chat_turn_themes_theme_key_idx ON chat_turn_themes (theme_key);
 CREATE INDEX chat_turn_themes_primary_theme_idx ON chat_turn_themes (is_primary, theme_key);

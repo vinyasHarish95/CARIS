@@ -6,7 +6,7 @@ import math
 import os
 import threading
 
-from openai import OpenAI
+from openai import AsyncOpenAI, OpenAI
 
 from config import (
 	OPENAI_MAX_RETRIES_DEFAULT,
@@ -17,6 +17,7 @@ from config import (
 
 
 _client: OpenAI | None = None
+_async_client: AsyncOpenAI | None = None
 _lock = threading.Lock()
 
 
@@ -38,6 +39,33 @@ def get_openai_client() -> OpenAI:
 					),
 				)
 	return _client
+
+
+def get_async_openai_client() -> AsyncOpenAI:
+	"""Async twin of ``get_openai_client`` for asyncio consumers.
+
+	The realtime WebSocket surface is only usable as an async context manager on
+	``AsyncOpenAI``; the sync client's realtime connection manager cannot be
+	entered from async code. Keep both singletons configured with the same
+	explicit network bounds.
+	"""
+	global _async_client
+	if _async_client is None:
+		with _lock:
+			if _async_client is None:
+				import _env  # noqa: F401
+
+				_async_client = AsyncOpenAI(
+					timeout=_read_positive_float_env(
+						OPENAI_TIMEOUT_SECONDS_ENV,
+						OPENAI_TIMEOUT_SECONDS_DEFAULT,
+					),
+					max_retries=_read_nonnegative_int_env(
+						OPENAI_MAX_RETRIES_ENV,
+						OPENAI_MAX_RETRIES_DEFAULT,
+					),
+				)
+	return _async_client
 
 
 def _read_positive_float_env(env_var: str, default: float) -> float:

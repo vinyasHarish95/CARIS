@@ -4858,7 +4858,7 @@ class SimpleChatService:
 							dispatch_result.visible_response,
 							"cite",
 						),
-						escalation_count=_optional_list_count(
+						escalation_count=_patient_facing_escalation_count(
 							tool_request.get("escalations")
 						),
 					)
@@ -6966,6 +6966,22 @@ def _new_chat_recommendation_log_details(value: Any) -> dict[str, Any] | None:
 
 def _optional_list_count(value: Any) -> int | None:
 	return len(value) if isinstance(value, list) else None
+
+
+def _patient_facing_escalation_count(escalations: Any) -> int:
+	"""Escalations the user was told about in the response.
+
+	`security` escalations are internal operational telemetry and are never
+	disclosed to the user, so downstream consumers (the phone spoken-response
+	adapter) must not treat them as safety content to preserve.
+	"""
+	if not isinstance(escalations, list):
+		return 0
+	return sum(
+		1
+		for item in escalations
+		if isinstance(item, Mapping) and item.get("type") != "security"
+	)
 
 
 def _optional_mapping_count(value: Any) -> int | None:

@@ -28,6 +28,10 @@ REALTIME_TRANSCRIPTION_MODEL: str = "gpt-realtime-whisper"
 
 # Text-to-speech model/voice for reading CARIS responses aloud. TTS is not a
 # generative completion call; see policies/llm.md and design_docs/tts.md.
+# Deliberately the unpinned alias rather than a dated snapshot: a published
+# snapshot has already been deprecated once, so pinning invites deprecation
+# churn, and TTS rendering (unlike the pinned generative tiers) is not
+# correctness-load-bearing.
 TTS_MODEL: str = "gpt-4o-mini-tts"
 TTS_VOICE: str = "cedar"
 # OpenAI speech supports speed values from 0.25 to 4.0. CARIS uses a modest
@@ -125,6 +129,12 @@ ACS_MEDIA_GATEWAY_PORT_ENV: str = "CARIS_ACS_MEDIA_GATEWAY_PORT"
 ACS_MEDIA_GATEWAY_PORT_DEFAULT: int = 8765
 PHONE_LINK_VERIFICATION_MINUTES: int = 15
 VOICE_CALL_WAITING_SOUND_RELATIVE_PATH: str = "backend/voice_assets/waiting_sound_24k_mono.wav"
+VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS_ENV: str = "CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS"
+# Phone turns run the same SimpleChat path as the browser, but the caller waits
+# live on hold audio, so the voice deadline is far shorter than the 1,200-second
+# browser job timeout. 180 seconds covers slow multi-tool RAG turns while
+# capping hold time at three minutes before the spoken apology path.
+VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS_DEFAULT: float = 180.0
 
 # Bumped from "2026-05-25" when the data-use consent was coupled with explicit
 # acceptance of the Terms of Service and Privacy Policy. Bumping the version

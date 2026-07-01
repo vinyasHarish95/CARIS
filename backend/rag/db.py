@@ -487,6 +487,8 @@ def initialize_observability_schema(
 		for migration_sql in _migrate_voice_call_sessions_sql(tables):
 			conn.execute(migration_sql)
 		conn.execute(_create_voice_call_turns_table_sql(tables))
+		for migration_sql in _migrate_voice_call_turns_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(_create_admin_dashboard_preferences_table_sql(tables))
 		for migration_sql in _migrate_admin_dashboard_preferences_sql(tables):
 			conn.execute(migration_sql)
@@ -2668,7 +2670,7 @@ def _create_voice_call_sessions_table_sql(
 			),
 			link_status text NOT NULL CHECK (link_status IN ('linked', 'unlinked')),
 			consent_status text NOT NULL CHECK (
-				consent_status IN ('account', 'spoken', 'declined', 'pending', 'not_required')
+				consent_status IN ('account', 'spoken', 'declined', 'pending')
 			),
 			started_at timestamptz NOT NULL DEFAULT now(),
 			answered_at timestamptz,
@@ -2701,6 +2703,56 @@ def _migrate_voice_call_sessions_sql(
 		).format(sql.Identifier(tables.voice_call_sessions)),
 		sql.SQL("DROP INDEX IF EXISTS {}").format(
 			sql.Identifier(f"{tables.voice_call_sessions}_incoming_context_key")
+		),
+		# Replace a consent_status CHECK that still allows the retired
+		# 'not_required' value. Guarded by pg_constraint introspection so
+		# steady-state startups do not re-validate the table.
+		sql.SQL(
+			"""
+			DO $do$
+			BEGIN
+				IF EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND conname = {}
+					AND pg_get_constraintdef(oid) LIKE '%not_required%'
+				) THEN
+					EXECUTE format(
+						'ALTER TABLE %I DROP CONSTRAINT %I',
+						{},
+						{}
+					);
+					EXECUTE format(
+						'ALTER TABLE %I ADD CONSTRAINT %I CHECK '
+						'(consent_status IN '
+						'(''account'', ''spoken'', ''declined'', ''pending''))',
+						{},
+						{}
+					);
+				END IF;
+			END
+			$do$
+			"""
+		).format(
+			sql.Literal(tables.voice_call_sessions),
+			sql.Literal(f"{tables.voice_call_sessions}_consent_status_check"),
+			sql.Literal(tables.voice_call_sessions),
+			sql.Literal(f"{tables.voice_call_sessions}_consent_status_check"),
+			sql.Literal(tables.voice_call_sessions),
+			sql.Literal(f"{tables.voice_call_sessions}_consent_status_check"),
+		),
+	)
+
+
+def _migrate_voice_call_turns_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	return (
+		# The UNIQUE (voice_call_id, turn_idx) constraint already provides this
+		# index; the separate one was redundant.
+		sql.SQL("DROP INDEX IF EXISTS {}").format(
+			sql.Identifier(f"{tables.voice_call_turns}_call_turn_idx")
 		),
 	)
 
@@ -3429,9 +3481,5 @@ def _create_observability_index_sql(
 		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (acs_correlation_id)").format(
 			sql.Identifier(f"{tables.voice_call_sessions}_acs_correlation_idx"),
 			sql.Identifier(tables.voice_call_sessions),
-		),
-		sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (voice_call_id, turn_idx)").format(
-			sql.Identifier(f"{tables.voice_call_turns}_call_turn_idx"),
-			sql.Identifier(tables.voice_call_turns),
 		),
 	)

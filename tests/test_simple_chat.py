@@ -4718,3 +4718,17 @@ def test_simple_chat_tts_audio_404_for_unknown_job() -> None:
 		response = client.get("/simple_chat/tts-chat/tts/jobs/" + ("a" * 64) + "/audio")
 
 	assert response.status_code == 404
+
+
+def test_patient_facing_escalation_count_excludes_security() -> None:
+	count = simple_chat_module._patient_facing_escalation_count(
+		[
+			{"type": "medical", "priority": 70, "reason": "possible infection"},
+			{"type": "security", "priority": 40, "reason": "prompt injection"},
+			{"type": "contact_request", "priority": 55, "reason": "wants a nurse"},
+		]
+	)
+
+	assert count == 2
+	assert simple_chat_module._patient_facing_escalation_count([]) == 0
+	assert simple_chat_module._patient_facing_escalation_count(None) == 0

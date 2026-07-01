@@ -142,12 +142,29 @@ CARIS_TTS_JOB_WORKERS=2
 CARIS_POSTGRES_POOL_MIN_SIZE=1
 CARIS_POSTGRES_POOL_MAX_SIZE=8
 CARIS_VOICE_ENABLED=false
+CARIS_PUBLIC_BASE_URL=https://caris.canadacentral.cloudapp.azure.com
+CARIS_ACS_CALLBACK_URL=https://caris.canadacentral.cloudapp.azure.com/acs/callback
+CARIS_ACS_MEDIA_WS_URL=wss://caris.canadacentral.cloudapp.azure.com/acs/media
+CARIS_ACS_CONNECTION_STRING=endpoint=https://your-acs-resource.communication.azure.com/;accesskey=placeholder
+CARIS_ACS_PHONE_NUMBER=+14165551234
+CARIS_ACS_RESOURCE_ID=/subscriptions/placeholder/resourceGroups/placeholder/providers/Microsoft.Communication/communicationServices/placeholder
+CARIS_ACS_MEDIA_TOKEN_SECRET=replace-with-random-32-plus-byte-secret
+CARIS_ACS_WEBHOOK_AUTH_REQUIRED=true
+CARIS_ACS_WEBSOCKET_AUTH_REQUIRED=true
+CARIS_ACS_MEDIA_GATEWAY_HOST=127.0.0.1
+CARIS_ACS_MEDIA_GATEWAY_PORT=8765
 EOF
 ```
 
 Replace `OPENAI_API_KEY` before starting the app. `CARIS_SESSION_COOKIE_SECURE`
 should stay `true` for the nginx/HTTPS deployment above; set it to `false` only
 for direct local HTTP development.
+
+Every variable in `.env.example` must be present and non-empty (`_env.py`
+validates the full set at startup), so the ACS entries above are included with
+placeholder values even while `CARIS_VOICE_ENABLED=false`. The gateway
+host/port still configure the (idle) media gateway process; the other ACS
+values are not exercised until voice is enabled.
 
 The worker and Postgres pool values above are sized for the small single-VM
 deployment where Flask and the ACS media gateway both use the same local
@@ -156,17 +173,11 @@ Postgres instance. Each process owns its own pool, so raising
 Increase these values only with matching Postgres capacity.
 
 Enable phone calls only after the ACS number, callbacks, and media gateway are
-configured:
-
-```
-CARIS_VOICE_ENABLED=true
-CARIS_PUBLIC_BASE_URL=https://caris.canadacentral.cloudapp.azure.com
-CARIS_ACS_CALLBACK_URL=https://caris.canadacentral.cloudapp.azure.com/acs/callback
-CARIS_ACS_MEDIA_WS_URL=wss://caris.canadacentral.cloudapp.azure.com/acs/media
-CARIS_ACS_CONNECTION_STRING=endpoint=...
-CARIS_ACS_RESOURCE_ID=/subscriptions/.../resourceGroups/.../providers/Microsoft.Communication/communicationServices/...
-CARIS_ACS_MEDIA_TOKEN_SECRET=<random 32+ byte secret>
-```
+configured: set `CARIS_VOICE_ENABLED=true` and replace the placeholder
+`CARIS_PUBLIC_BASE_URL`, `CARIS_ACS_CALLBACK_URL`, `CARIS_ACS_MEDIA_WS_URL`,
+`CARIS_ACS_CONNECTION_STRING`, `CARIS_ACS_PHONE_NUMBER`,
+`CARIS_ACS_RESOURCE_ID`, and `CARIS_ACS_MEDIA_TOKEN_SECRET` values with the
+real ones.
 
 `CARIS_ACS_RESOURCE_ID` is the ACS resource's full Azure resource ID. Copy it
 from Azure's resource JSON/properties rather than inventing the string. ACS JWT
@@ -174,6 +185,12 @@ validation accepts this value, the ACS endpoint from
 `CARIS_ACS_CONNECTION_STRING`, and the fixed ACS Call Automation service
 audience used by callback/media tokens. The runtime normalizes Azure resource ID
 casing and ACS endpoint URL casing/trailing slash before comparison.
+
+If `CARIS_ACS_MEDIA_TOKEN_SECRET` is unset, both processes fall back to the
+shared Flask `.secret_key` file so media tokens still verify across processes;
+production should set an explicit secret. Voice SimpleChat turns run under
+`CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS` (default 180), a deliberately shorter
+deadline than the browser job timeout because callers wait live on hold audio.
 
 For local tunnel development, point `CARIS_PUBLIC_BASE_URL`,
 `CARIS_ACS_CALLBACK_URL`, and `CARIS_ACS_MEDIA_WS_URL` at the tunnel's HTTPS/WSS
@@ -233,6 +250,9 @@ Run the ACS media gateway as a sibling process:
 By default the gateway listens on `127.0.0.1:8765`; nginx exposes it at
 `/acs/media` with WebSocket upgrade headers. The Flask app continues to serve
 ordinary HTTP routes, including `/acs/events` and `/acs/callback`, on port 5000.
+`utils/deploy.py` starts and stops both processes together regardless of
+`CARIS_VOICE_ENABLED`; with voice disabled the gateway simply idles because the
+Flask app never answers calls or mints media URLs.
 
 The ad-hoc `utils/deploy.py` VM helper starts, stops, restarts, and tails logs
 for both runtime processes. Flask writes to `server.log`; the media gateway

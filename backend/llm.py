@@ -1,12 +1,13 @@
 """Single entry point for all CARIS generative LLM calls.
 
-Every non-embedding call to the OpenAI API must go through
+Every generative completion call to the OpenAI API must go through
 `generate_structured_llm_response` so that policies in `policies/llm.md` -
-the two-tier model + reasoning-effort split, verbosity, structured-output
-schema, no server-side storage - apply uniformly. Embedding calls have
-their own canonical helper in `backend/rag/embeddings.py` (`embed_texts`);
-they are not in scope here because the Embeddings API has no notion of
-reasoning or verbosity.
+the model-tier + reasoning-effort split, verbosity, structured-output
+schema, no server-side storage - apply uniformly. Embeddings, audio
+transcription, and speech synthesis are not generative completion calls;
+they have their own canonical entry points (`backend.rag.embeddings`,
+`backend.transcription`, `backend.realtime_transcription`, `backend.tts`)
+carved out explicitly in `policies/llm.md`.
 
 Tiers
 =====
@@ -198,8 +199,8 @@ class LLMStructuredResponse:
 	JSON response. `output_items` is the full ordered list of items the API
 	returned (reasoning + message + any others), each as a JSON-safe dict
 	produced by the SDK's `model_dump`. Callers that maintain conversation
-	state should convert these items with `items_for_next_input`; see Rule 7 in
-	`policies/llm.md`.
+	state should convert these items with `items_for_next_input`; see the
+	Stateless Reasoning Replay section of `policies/llm.md`.
 	"""
 
 	output_text: str

@@ -121,6 +121,13 @@ def test_create_and_authenticate_user_live_tables() -> None:
 			"correct horse battery staple",
 			TEST_OBSERVABILITY_TABLES,
 		) == user
+		# Login folds case (usernames are stored canonical lowercase) so a
+		# mobile-autocapitalized "Patient" still signs in.
+		assert authenticate_user(
+			"Patient",
+			"correct horse battery staple",
+			TEST_OBSERVABILITY_TABLES,
+		) == user
 		assert authenticate_user("patient", "wrong", TEST_OBSERVABILITY_TABLES) is None
 		assert load_user(user.user_id, TEST_OBSERVABILITY_TABLES) == user
 		assert not has_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)

@@ -248,6 +248,12 @@ def _authenticate_stored_user(
 	tables: ObservabilityTableNames,
 ) -> _StoredUser | None:
 	tables.validate()
+	# Login is case-insensitive: stored usernames are canonical lowercase (DB
+	# CHECK + signup validation), and the lookup compares lower(username), so
+	# fold the typed value before validation. Mobile keyboards autocapitalize
+	# the first letter, and the target audience should not be locked out by it.
+	if isinstance(username, str):
+		username = username.lower()
 	try:
 		clean_username = _validate_username(username)
 	except AuthInputError:

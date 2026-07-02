@@ -5257,7 +5257,7 @@ def generate_simple_chat_llm_response(
 	All generative LLM calls must go through that helper - see `policies/llm.md`.
 	Returns the full `LLMStructuredResponse` so the SimpleChat loop can round-trip
 	`output_items` (reasoning items, phase values, etc.) into the next call,
-	per Rule 7 of the LLM policy.
+	per the Stateless Reasoning Replay section of `policies/llm.md`.
 	"""
 	try:
 		return generate_structured_llm_response(
@@ -6143,7 +6143,8 @@ def _coerce_llm_responder_result(
 	Production uses `generate_simple_chat_llm_response` which returns the full
 	`LLMStructuredResponse`; we use `items_for_next_input` to derive a
 	minimal-and-valid-as-input list (reasoning items + a single collapsed
-	assistant message), per Rule 7 of `policies/llm.md`. Test doubles may pass
+	assistant message), per the Stateless Reasoning Replay section of
+	`policies/llm.md`. Test doubles may pass
 	a plain JSON string; for them we synthesize the equivalent single
 	assistant-message item so the loop's bookkeeping is uniform.
 	"""
@@ -6659,10 +6660,11 @@ def _evidence_ids_from_messages(
 	messages: Sequence[dict[str, Any]],
 	reference_aliases: ReferenceAliaser | None = None,
 ) -> tuple[set[str], set[str], set[str]]:
-	# `chat.messages` now holds the raw Responses API output items (reasoning
-	# items + assistant message items + tool-result user messages), per
-	# `policies/llm.md` Rule 7. Filter to only the assistant/user event items
-	# so the existing pair-walk semantics still apply.
+	# `chat.messages` holds the raw Responses API output items (reasoning
+	# items + assistant message items + tool-result user messages), per the
+	# Stateless Reasoning Replay section of `policies/llm.md`. Filter to only
+	# the assistant/user event items so the existing pair-walk semantics still
+	# apply.
 	events = [m for m in messages if _is_evidence_event_message(m)]
 	read_chunk_ids: set[str] = set()
 	rendered_page_chunk_ids: set[str] = set()

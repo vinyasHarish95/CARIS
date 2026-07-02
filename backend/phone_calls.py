@@ -229,7 +229,7 @@ class VoiceCallSession:
 	caller_phone_mask: str | None
 	status: str
 	link_status: Literal["linked", "unlinked"]
-	consent_status: Literal["account", "spoken", "declined", "pending", "not_required"]
+	consent_status: Literal["account", "spoken", "declined", "pending"]
 	details: dict[str, Any]
 
 
@@ -1914,7 +1914,10 @@ class VoiceMediaSession:
 					_transcribe_phone_pcm,
 					bytes(self.utterance_audio),
 				)
-			except TranscriptionError as exc:
+			# Provider/network failures surface as raw SDK errors, not only
+			# TranscriptionError; every transcription failure takes the
+			# ask-to-repeat path instead of tearing down the live call.
+			except Exception as exc:
 				if self._defer_turn_decision_if_new_speech(
 					fallback_speech_sequence,
 					stage="fallback_transcription_error",
@@ -2034,7 +2037,10 @@ class VoiceMediaSession:
 					bytes(self.utterance_audio),
 				)
 			)
-		except TranscriptionError as exc:
+		# Provider/network failures surface as raw SDK errors, not only
+		# TranscriptionError; every transcription failure takes the
+		# ask-to-repeat path instead of tearing down the live call.
+		except Exception as exc:
 			if self._defer_turn_decision_if_new_speech(
 				final_speech_sequence,
 				stage="final_transcription_error",

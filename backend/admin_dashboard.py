@@ -45,6 +45,7 @@ ALL_TOOL_TYPES: tuple[str, ...] = (
 	"see_page_containing_chunk",
 	"image_ids_from_page_by_chunk",
 	"view_image_by_id",
+	"recall_past_chat",
 )
 SCORE_BUCKET_LABELS: tuple[str, ...] = (
 	"0-19",

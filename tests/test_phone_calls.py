@@ -2038,6 +2038,65 @@ def test_final_transcription_failure_defers_when_new_speech_arrives(monkeypatch)
 	assert events[-1][2]["stage"] == "final_transcription_error"
 
 
+def test_final_transcription_sdk_error_prompts_repeat_without_ending_call(
+	monkeypatch,
+) -> None:
+	# Raw provider/network errors are not TranscriptionError subclasses; they
+	# must still take the ask-to-repeat path instead of tearing down the call.
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	events = []
+	prompts = []
+
+	def fake_gate(**kwargs):
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="complete",
+			clarifying_prompt="",
+		)
+
+	def fail_transcribe(pcm_audio):
+		raise RuntimeError("provider connection dropped")
+
+	async def fake_to_thread(func, *args, **kwargs):
+		return func(*args, **kwargs)
+
+	async def fake_speak_with_tts_retry(text, **kwargs):
+		prompts.append(text)
+		return text, phone_calls.PlaybackResult(
+			delivered_chars=len(text),
+			interrupted=False,
+			delivered_text=text,
+		)
+
+	def fake_log(level, event, details):
+		events.append((level, event, details))
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		SimpleNamespace(),
+		_voice_session(consent_status="account"),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "old fragment"
+	media_session.fallback_transcript_taken_at = time.monotonic()
+	media_session._speak_with_tts_retry = fake_speak_with_tts_retry
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls, "_transcribe_phone_pcm", fail_transcribe)
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", fake_log)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert not media_session.utterance_audio
+	assert prompts and "say it again" in prompts[0].lower()
+	assert any(
+		event[1] == "voice_call.final_transcription_failed" for event in events
+	)
+
+
 def test_incomplete_turn_gate_keeps_listening_silently(monkeypatch) -> None:
 	audio = b"\x01\x00" * int(24000 * 0.5)
 	spoken = []

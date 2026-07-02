@@ -563,7 +563,7 @@ CREATE TABLE voice_call_sessions (
 	),
 	link_status text NOT NULL CHECK (link_status IN ('linked', 'unlinked')),
 	consent_status text NOT NULL CHECK (
-		consent_status IN ('account', 'spoken', 'declined', 'pending', 'not_required')
+		consent_status IN ('account', 'spoken', 'declined', 'pending')
 	),
 	started_at timestamptz NOT NULL DEFAULT now(),
 	answered_at timestamptz,

@@ -167,6 +167,7 @@ def render_page_containing_chunk(
 			"pdf_assets.page_render.missing_source",
 			source,
 			started_at,
+			tables=tables,
 		)
 		raise PdfPageRenderError(f"Source PDF is missing: {source.source_path}")
 
@@ -189,6 +190,7 @@ def render_page_containing_chunk(
 			source,
 			started_at,
 			{"exception_type": type(exc).__name__, "exception_message": str(exc)},
+			tables=tables,
 		)
 		raise PdfPageRenderError(
 			f"Failed to render PDF page {source.page_number} from {source.filename}"
@@ -210,6 +212,7 @@ def render_page_containing_chunk(
 		source,
 		started_at,
 		{"bytes": len(png_bytes), "width": width, "height": height, "scale": scale},
+		tables=tables,
 	)
 	return PdfRenderedPage(source=source, image=image)
 
@@ -228,6 +231,7 @@ def extract_images_from_page_by_chunk(
 			"pdf_assets.page_images.missing_source",
 			source,
 			started_at,
+			tables=tables,
 		)
 		raise PdfImageExtractionError(f"Source PDF is missing: {source.source_path}")
 
@@ -250,6 +254,7 @@ def extract_images_from_page_by_chunk(
 			source,
 			started_at,
 			{"exception_type": type(exc).__name__, "exception_message": str(exc)},
+			tables=tables,
 		)
 		raise
 
@@ -260,6 +265,7 @@ def extract_images_from_page_by_chunk(
 		source,
 		started_at,
 		{"count": len(images), "extractor": extractor},
+		tables=tables,
 	)
 	return tuple(images)
 
@@ -829,6 +835,7 @@ def _log_pdf_asset_event(
 	source: PdfChunkPageSource,
 	started_at: float,
 	extra_details: Mapping[str, object] | None = None,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
 ) -> None:
 	duration_ms = (time.perf_counter() - started_at) * 1000
 	details: dict[str, object] = {
@@ -844,6 +851,7 @@ def _log_pdf_asset_event(
 		level,  # type: ignore[arg-type]
 		event,
 		details,
+		tables=tables,
 		source=__name__,
 	)
 

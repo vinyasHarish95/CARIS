@@ -50,6 +50,18 @@ Relevant live OpenAI tests are in `tests/test_augmentation.py` and
 `tests/test_embeddings.py`; live Postgres coverage is spread across the database,
 auth, observability, ingestion, retrieval, and SimpleChat tests.
 
+## Offline QA / Evaluation
+
+The isolated synthetic-case generator and real-loop replay harness live in
+`qa/`. See `qa/README.md` for its corpus, safety boundaries, CLI, interactive UI,
+and test commands. Start with:
+
+```powershell
+uv run python -m qa.cli --help
+uv run python -m qa.cli status --run-id smoke
+uv run python -m qa.interactive
+```
+
 # Running CARIS
 
 First, copy `.env.example` into `.env` and fill it out with real values.

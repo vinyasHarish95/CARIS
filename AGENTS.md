@@ -168,3 +168,50 @@ there are no further issues to be found.
 As well, if your changes involve/touch external APIs, libraries, etc., you
 should read the latest web docs as well to confirm correct usage if they are
 available and applicable.
+
+---
+
+## QA / evaluation component (`qa/`)
+
+Everything under `qa/` is CARIS' offline QA / evaluation component: it samples
+personas, seeds, and modifiers (see `qa/README.md`), generates synthetic user
+state and blind multi-turn scripts, and replays them through the real CARIS chat
+loop to capture outputs for later grading. It is **not** part of the
+production, user-facing product surface.
+
+Because it is a separate, internal, non-user-facing tool, `qa/` is **explicitly
+exempt** from the core backend policies that govern the product, specifically:
+
+- `policies/llm.md` (it may call OpenAI/LLM providers with its own client and
+  its own model/tier configuration instead of routing through
+  `backend.llm.generate_structured_llm_response`);
+- `policies/cache.md`, `policies/concurrency.md`, `policies/network_identity.md`;
+- the `version.py` bump requirement (QA changes need not bump the CARIS product
+  version);
+- the "read all `*.md` before acting" pass does **not** require reading the
+  hand-maintained corpus JSON under `qa/docs/corpus/`, which is structured
+  reference data, not docs. The PDF checkpoint under `qa/docs/` is a reference
+  archive only; no code reads it. See `qa/docs/README.md`.
+
+`qa/` may `uv add` its own pinned dependencies (kept inside the project `.venv`)
+and manage its own Postgres schemas.
+
+These boundaries are **hard and non-negotiable**, and exist because `qa/` shares
+the same deployment/database credentials as the product:
+
+- **Never touch production user data.** `qa/` must not read for exfiltration,
+  modify, or delete any real user's rows, and must not write into the product's
+  default (unprefixed, `public`) product tables except for the configured-corpus
+  ingestion explicitly sanctioned below.
+- **All QA reads/writes are isolated to QA-owned Postgres schemas.** The only
+  sanctioned interaction with product tables is (a) triggering the existing
+  idempotent RAG ingestion to populate the shared corpus, and (b) copying
+  compact corpus metadata and exposing shared embeddings through a QA-owned,
+  non-updatable read-only view. See `qa/SPEC.md`.
+- **`qa/` must not modify `backend/` product code** to accommodate itself; it
+  integrates by constructing and driving the existing public classes/functions.
+- Secrets are read from the existing `.env`; never hard-code or commit secrets.
+
+When working inside `qa/`, follow `qa/SPEC.md` and `qa/README.md`. When a change
+spans both `qa/` and `backend/`, the `backend/` part still follows all core
+policies above.

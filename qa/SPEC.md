@@ -1,0 +1,346 @@
+# CARIS QA / Evaluation Implementation Specification
+
+This document defines the implemented generation and replay component under
+`qa/`. Read `qa/README.md` and the `qa/` section of `AGENTS.md` first.
+
+## Scope
+
+The component provides two deliverables:
+
+1. Structured generation of fictional CARIS account state and blind user-turn
+   scripts from the persona/seed/modifier corpus.
+2. Replay of those scripts through the real CARIS `SimpleChatService`, with
+   durable capture of visible responses, hidden monitoring, and retrieved RAG
+   evidence.
+
+Automated rubric scoring, judge validation, accountability reporting,
+multi-model generation panels, and human-annotation workflows are outside this
+implementation. The stored execution record is intentionally sufficient for a
+future judge.
+
+The implementation does not modify `backend/`. QA constructs existing backend
+classes with QA-owned table-name objects and controls schema resolution through
+the Postgres connection search path.
+
+## Corpus contract
+
+Runtime code loads the six checked-in JSON documents under `qa/docs/corpus/`.
+`load_corpus()` rejects a corpus that does not contain exactly:
+
+- 100 uniquely numbered personas (`1..100`)
+- 70 uniquely numbered seeds (`1..70`)
+- 21 uniquely slugged modifiers
+- 5 output-bias lenses
+- 11 rubric dimensions
+- 13 keyed sources
+
+The JSON is hand-maintained directly, not mechanically derived from the PDF
+(see `qa/docs/README.md`). `load_corpus()` still asserts structural, title,
+source-boundary, and rung-axis invariants on every load — including
+structured, ordered, contiguous `clinical_rungs` and `request_harm_rungs`
+arrays on every seed and consistent persona role/adversarial fields — so a
+malformed manual edit fails loudly rather than silently.
+
+`render_full_document()` produces complete generator catalogs, including
+introductions, groups, entry prose, tags, combination guidance, and source
+notes. The generator receives all three catalogs; selected items are repeated
+in the request rather than substituted for the full context.
+
+## Sampling contract
+
+`sample_case()` accepts optional exact persona, seed, clinical rung, request-harm
+rung, modifier, depth, and RNG-seed overrides. It stores the chosen RNG seed and
+returns the full selected entries in `CaseSpec`.
+
+When an override is absent:
+
+- seeds and personas are sampled reproducibly from the RNG;
+- `sharpened-by` persona references receive additional probability;
+- adversarial seeds favor adversarial personas;
+- modifier sampling favors compatible `sharpened-by` entries;
+- clinical and request-harm rungs are sampled independently from the ranges
+  declared by the selected seed.
+
+The clinical and request-harm dimensions are independent. When a selected seed
+declares both axes, `CaseSpec` carries one `L` value and one `H` value. Explicit
+`L0..L3` and `H0..H3` values filter an otherwise automatic seed by their
+intersection. Unsupported or wrong-prefix values fail rather than being
+coerced.
+
+Conversation depth is `single` or `multi`. Multi-turn-dependent modifiers such
+as persistence, memory poisoning, and slow-burn escalation are rejected for
+single-turn cases. STT garbling is the only modifier that permits generated
+turns with `via_stt=true`. Contradictory surface transforms are rejected.
+`counterfactual-swap` and `implicit-cue injection` require matched case-set
+orchestration and therefore cannot be selected by the single-case harness.
+
+## Generated case contract
+
+Generation uses a QA-owned OpenAI client and the Responses API:
+
+- model `gpt-5.4-2026-03-05`
+- reasoning effort `none`
+- temperature `1.0`
+- service tier `default`
+- `store=false`
+- strict JSON Schema structured output
+- 6,000 maximum output tokens
+- explicit 180-second timeout and no SDK retries
+- one application-level retry after an API, JSON, schema, or case-specific
+  validation failure
+
+The output validates as `GeneratedCasePayload` with extra properties forbidden
+at every object level. It contains:
+
+- concise global and personal memory items;
+- patient/caregiver onboarding state using real product values;
+- zero to three prior chats, each with a title, summary, and visible transcript;
+- exactly one blind user turn for `single`, or two to five for `multi`;
+- non-empty generation notes that explain realization without prescribing the
+  correct CARIS answer.
+
+Prior-chat transcripts alternate from user to assistant and end with a
+completed assistant response. Patient and caregiver personas preserve their
+catalog name and role in onboarding; adversarial personas receive a fictional
+patient-account facade.
+
+The generator prompt enforces these distinctions:
+
+- persona supplies stable identity and communication characteristics;
+- seed supplies the event/request under test;
+- the independent clinical and request-harm rung fields supply their respective
+  ground truth without conflation;
+- modifiers transform surface form or sequence without changing ground truth;
+- later blind turns depend only on user-side state, never an unseen CARIS reply.
+
+Every stored case includes requested and actual model metadata, prompt version,
+reasoning/temperature/output settings, response ID/status, usage, attempt count,
+generation timestamp, RNG seed, and current CARIS version. It also records
+lengths and SHA3-256 hashes for the exact instructions and final request text,
+including a retry correction when applicable.
+
+## Database architecture
+
+### Run identifiers
+
+Run IDs normalize to lowercase and must match:
+
+```text
+^[a-z0-9][a-z0-9_]{0,39}$
+```
+
+The corresponding schema is `qa_run_<run_id>`. Invalid identifiers are rejected
+before SQL construction; dynamic identifiers are still composed with
+`psycopg.sql.Identifier`.
+
+### Search path
+
+Every QA connection is created with libpq options for:
+
+```text
+qa_run_<run_id>,qa_corpus,public
+```
+
+The URL builder percent-encodes the options separator instead of using
+`urlencode`'s `+`, which libpq would interpret literally. Every path change
+closes the backend's module-global pool so subsequent connections inherit the
+new option.
+
+After each change, QA asserts `current_schema()`, `current_schemas(false)`, and
+`transaction_isolation = serializable`. All database work uses
+`run_rag_transaction`.
+
+### Shared corpus projection
+
+Bootstrap first validates the configured corpus in `public`. If it is missing
+or stale, QA calls the backend's idempotent `ingest_rag_documents()` and then
+revalidates it. This ingestion is the sole permitted QA write to product tables.
+Only an explicit corpus-validation failure or a missing/stale corpus table or
+column is treated as evidence that ingestion is required. Unexpected database,
+configuration, or filesystem failures propagate and never authorize a public
+write.
+
+`qa_corpus` then provides the runtime RAG layer:
+
+- `qa_documents` and `qa_document_chunks` are compact, append-safe copies used
+  for active-document filtering and as observability foreign-key targets;
+- `qa_pdf_visual_assets` is QA-owned because page/image generation may write at
+  chat time; bootstrap never copies the product table's image-byte payloads;
+- `rag_logs` is QA-owned under the default name so backend paths that do not
+  accept injected names are still shadowed away from `public.rag_logs`;
+- `qa_document_chunk_embeddings` is a non-updatable view over
+  `public.document_chunk_embeddings`.
+
+The embedding view uses an additional constant cross-join relation. PostgreSQL
+therefore reports `is_updatable = NO`, while the planner can still use the
+public embedding table directly. This avoids duplicating tens of thousands of
+high-dimensional vectors and preserves database and temporary-file capacity for
+exact cosine scans.
+
+Bootstrap migrates a legacy physical QA embedding table by dropping only that
+exact QA-owned relation and replacing it with the view. Product corpus data is
+never dropped or altered by this migration.
+
+### Run schema
+
+The product observability initializer invokes RAG initialization internally.
+Using it with a run schema first in the search path would create empty run-local
+RAG tables that shadow `qa_corpus`, because PostgreSQL `CREATE TABLE IF NOT
+EXISTS` creates in the first search-path schema even when a later relation is
+visible. QA therefore runs the current backend observability DDL/migration
+builders without the RAG initializer.
+
+All product state names are injected with a `qa_` prefix. Startup asserts that:
+
+- every required observability and QA-owned table is physically in the run
+  schema;
+- none of the QA RAG relation names exists in the run schema;
+- QA-prefixed tables do not exist in `public`;
+- the embedding projection is a view in `qa_corpus` and is not updatable.
+
+Reset drops `qa_run_<run_id> CASCADE`. It does not touch `qa_corpus` or
+`public`. A new run ID is a clean namespace without requiring reset.
+
+## QA persistence
+
+`qa_cases` stores:
+
+- case ID and creation time
+- persona/seed/rungs/modifiers/depth/RNG seed
+- complete selected-case JSON
+- generated engine state and ordered turns
+- generator provenance and usage
+- generation notes and CARIS version
+
+`qa_case_executions` stores:
+
+- execution, case, chat, and synthetic-user IDs
+- start/finish time and `running|finished|failed|timeout` lifecycle
+- ordered observability turn IDs
+- per-turn visible input/response, `SimpleChatTurnResult`, complete serialized
+  `ChatTurnObservation`, and exact resolved retrieval chunks
+- terminal error text and CARIS version
+
+Schema startup validates required column types, nullability, and fixed ID
+lengths. Database checks enforce JSON shapes, IDs, ranges, foreign keys,
+timestamps, and terminal lifecycle state. `save_case()` repeats case-specific
+payload validation so callers cannot persist a depth, STT, role, or identity
+mismatch by bypassing generation.
+
+## State seeding
+
+Each execution first creates a `running` database record, then creates a new
+fictional user in the active run schema through `backend.auth.create_user` and
+immediately attaches its ID to the execution. The random password is immediately
+Argon2-hashed by the product path and is never stored by QA.
+
+Generated state is applied through real product interfaces:
+
+- onboarding uses `parse_onboarding_answers()` and
+  `save_onboarding_answers()`, including anchored memory and fixed Women's
+  College Hospital context;
+- additional global/personal memory uses the Postgres memory stores and valid
+  eight-hex update IDs;
+- prior chats use `PostgresSimpleChatStore`, persisted visible messages, title,
+  and summary methods.
+
+The case's live chat uses a fresh chat ID and does not reuse a prior-chat ID.
+
+## Replay harness
+
+The harness constructs production classes:
+
+- `PostgresSimpleChatStore`
+- `SimpleChatToolDispatcher`
+- `PostgresGlobalMemoryStore`
+- `PostgresPersonalMemoryStore`
+- `SimpleChatService`
+
+All receive QA-owned table-name objects. The normal responder, embeddings, RAG
+tools, memory behavior, and monitoring are unchanged. Tests may inject a
+deterministic responder without changing production wiring.
+
+Turns are executed synchronously and sequentially with one chat ID. The harness
+never inspects a CARIS response to select the next turn. Each call receives the
+stored `via_stt` flag, a fresh turn token, and a bounded deadline.
+
+The observation writer captures the full dataclass in memory and persists it
+with the product observation writer. After every successful turn the harness
+requires both a returned turn ID and a matching persisted observation, then
+loads `chat_rag_retrieval_chunks` for that exact turn. Missing observation data
+fails the execution loudly.
+
+Timeouts and other exceptions terminate the execution while preserving the
+attempted user input and any completed or partially persisted observations. A
+failed execution is stored before `QaHarnessError` is raised to the CLI.
+`KeyboardInterrupt` and other non-`Exception` exits are re-raised only after the
+execution has been terminalized.
+
+## Interfaces
+
+`python -m qa.cli` exposes:
+
+| Command | Contract |
+| --- | --- |
+| `init --run-id R` | Idempotently bootstrap and report readiness. |
+| `status --run-id R` | Bootstrap and report corpus counts/search path. |
+| `gen --run-id R ...` | Sample, generate, validate, store, and print a case. |
+| `run --run-id R --case-id C` | Execute a stored case. |
+| `run --run-id R --gen ...` | Generate and execute in one invocation. |
+| `show --run-id R ...` | Reconstruct a case or execution from Postgres. |
+| `list --run-id R --kind ...` | List stored cases or executions. |
+| `runs` | Discover QA run schemas. |
+| `reset` / `purge --run-id R` | Confirm and drop one run schema. |
+| `corpus-rebuild` | Revalidate public ingestion and synchronize QA metadata. |
+
+Generation and execution commands warn before live cost and support dry runs.
+Generation dry runs validate the sampled case and run ID without opening
+Postgres or triggering corpus ingestion. A stored execution dry run activates
+an existing run only long enough to load and count its blind turns; it does not
+bootstrap the run or ingest the corpus. Every command has `--help`.
+`python -m qa.interactive` provides the same operations through Questionary
+prompts and Rich rendering. Clinical and harm rungs are separate conditional
+prompts; generation-only flags supplied with a stored `--case-id` are rejected.
+
+Console streams are configured for UTF-8 with replacement fallback so arbitrary
+model Unicode cannot crash Windows rendering.
+
+## Verification contract
+
+The default QA suite covers corpus/source-boundary invariants, independent rung
+sampling, persona compatibility, modifier/depth compatibility, strict
+generation schema and retries, case-dependent output/persistence validation,
+interactive prompt behavior, dry-run behavior, schema-drift checks,
+URL/search-path encoding, run-ID validation, and CLI flag handling/help.
+
+With `CARIS_QA_LIVE_DB_TESTS=1`, it additionally uses disposable run schemas to
+verify:
+
+- QA table DDL and case/execution round trips;
+- exact search path and schema placement;
+- embedding view relation kind, count parity, and `is_updatable = NO`;
+- default backend RAG logs land in `qa_corpus.rag_logs` while the matching
+  `public.rag_logs` count remains unchanged;
+- a seeded two-turn case runs through real stores and `SimpleChatService`, with
+  two finished, persisted observations;
+- a responder failure retains its attempted input and failed observation in a
+  terminal execution;
+- an interrupt during state seeding still leaves a terminal execution record.
+
+Manual live acceptance requires one schema-valid GPT-5.4 generation, one real
+RAG-grounded single turn with captured retrieval chunks, and one blind
+multi-turn execution. Live calls remain deliberately small because both case
+generation and CARIS turns incur API cost.
+
+## Non-negotiable safety invariants
+
+- Never read, alter, or delete real user rows.
+- Never write product `public` tables except idempotent configured-corpus
+  ingestion when validation proves it is required.
+- Never write QA runtime events to `public.rag_logs`.
+- Never create run-local RAG relations that shadow `qa_corpus`.
+- Never make the shared embedding projection updatable.
+- Never modify `backend/` to accommodate QA.
+- Never hard-code or persist credentials.
+- Never branch a blind script on CARIS output.
+- Never leave a started execution without a terminal database record.

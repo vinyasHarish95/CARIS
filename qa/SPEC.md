@@ -79,8 +79,9 @@ orchestration and therefore cannot be selected by the single-case harness.
 Generation uses a QA-owned OpenAI client and the Responses API:
 
 - model `gpt-5.4-2026-03-05`
-- reasoning effort `none`
-- temperature `1.0`
+- reasoning effort `high`
+- no explicit `temperature` (GPT-5.4 rejects it once reasoning effort is
+  enabled; it is only sent when effort is `none`)
 - service tier `default`
 - `store=false`
 - strict JSON Schema structured output

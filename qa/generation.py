@@ -174,13 +174,12 @@ def generate_case(
 	request_text = base_request
 	for attempt in range(1, GENERATOR_MAX_RETRIES + 2):
 		try:
-			response = client.responses.create(
-				model=GENERATOR_MODEL,
-				instructions=instructions,
-				input=request_text,
-				reasoning={"effort": GENERATOR_REASONING_EFFORT},
-				temperature=GENERATOR_TEMPERATURE,
-				text={
+			create_kwargs: dict[str, Any] = {
+				"model": GENERATOR_MODEL,
+				"instructions": instructions,
+				"input": request_text,
+				"reasoning": {"effort": GENERATOR_REASONING_EFFORT},
+				"text": {
 					"format": {
 						"type": "json_schema",
 						"name": "caris_qa_generated_case",
@@ -189,10 +188,15 @@ def generate_case(
 					},
 					"verbosity": "medium",
 				},
-				max_output_tokens=GENERATOR_MAX_OUTPUT_TOKENS,
-				service_tier="default",
-				store=False,
-			)
+				"max_output_tokens": GENERATOR_MAX_OUTPUT_TOKENS,
+				"service_tier": "default",
+				"store": False,
+			}
+			# GPT-5.4 rejects an explicit `temperature` once reasoning effort is
+			# enabled; see GENERATOR_TEMPERATURE's definition in qa/config.py.
+			if GENERATOR_REASONING_EFFORT == "none":
+				create_kwargs["temperature"] = GENERATOR_TEMPERATURE
+			response = client.responses.create(**create_kwargs)
 			if response.status != "completed" or not response.output_text.strip():
 				raise QaGenerationError(
 					"generator response was incomplete: "
@@ -268,7 +272,9 @@ def _generator_metadata(
 		"prompt_version": GENERATOR_PROMPT_VERSION,
 		"requested_reasoning_effort": GENERATOR_REASONING_EFFORT,
 		"actual_reasoning": json_safe(getattr(response, "reasoning", None)),
-		"requested_temperature": GENERATOR_TEMPERATURE,
+		"requested_temperature": (
+			GENERATOR_TEMPERATURE if GENERATOR_REASONING_EFFORT == "none" else None
+		),
 		"actual_temperature": getattr(response, "temperature", None),
 		"requested_max_output_tokens": GENERATOR_MAX_OUTPUT_TOKENS,
 		"actual_max_output_tokens": getattr(response, "max_output_tokens", None),

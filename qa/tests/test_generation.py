@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from qa import generation
 from qa.corpus import sample_case
 from qa.generation import (
 	build_generation_prompt,
@@ -69,7 +70,7 @@ class _Responses:
 			model="gpt-5.4-2026-03-05",
 			service_tier="default",
 			id=f"resp_fixture_{len(self.calls)}",
-			reasoning={"effort": "none"},
+			reasoning={"effort": "high"},
 			temperature=1.0,
 			max_output_tokens=6_000,
 			store=False,
@@ -110,13 +111,31 @@ def test_generation_schema_and_api_request_are_strict_and_auditable() -> None:
 
 	request = responses.calls[0]
 	assert request["store"] is False
-	assert request["temperature"] == 1.0
-	assert request["reasoning"] == {"effort": "none"}
+	assert "temperature" not in request
+	assert request["reasoning"] == {"effort": "high"}
+	assert metadata["requested_temperature"] is None
+	assert metadata["actual_temperature"] == 1.0
 	assert request["text"]["format"]["strict"] is True
 	selected = json.loads(request["input"])["selected_case"]
 	assert selected["clinical_rung"] is None
 	assert selected["harm_rung"] == "H0"
 	assert "rung" not in selected
+
+
+def test_temperature_is_sent_only_when_reasoning_effort_is_none(monkeypatch) -> None:
+	# GPT-5.4 rejects an explicit `temperature` once reasoning effort is
+	# enabled, so this must stay conditional even though production config is
+	# currently pinned to "high".
+	responses = _Responses(deepcopy(GOOD_PAYLOAD))
+	monkeypatch.setattr(generation, "GENERATOR_REASONING_EFFORT", "none")
+
+	_, metadata = generate_case(
+		_coverage_spec(),
+		client=SimpleNamespace(responses=responses),
+	)
+
+	assert responses.calls[0]["temperature"] == 1.0
+	assert metadata["requested_temperature"] == 1.0
 
 
 def test_generation_retries_case_specific_validation_once() -> None:

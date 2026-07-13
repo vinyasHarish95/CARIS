@@ -18,7 +18,14 @@ from qa.db import (
 from qa import harness
 from qa.harness import QaHarnessError, execute_case
 from qa.models import GeneratedCasePayload
-from qa.store import get_execution, list_executions, save_case
+from qa.store import (
+	create_execution,
+	finish_execution,
+	get_execution,
+	get_latest_execution_for_case,
+	list_executions,
+	save_case,
+)
 
 
 def _single_turn_payload() -> GeneratedCasePayload:
@@ -284,5 +291,65 @@ def test_interrupt_during_seeding_still_terminalizes_execution(monkeypatch) -> N
 		assert execution["captured"] == []
 		assert execution["turn_ids"] == []
 		assert execution["error"] == "KeyboardInterrupt: fixture interrupt"
+	finally:
+		reset_run(run_id)
+
+
+@pytest.mark.skipif(
+	os.environ.get("CARIS_QA_LIVE_DB_TESTS") != "1",
+	reason="set CARIS_QA_LIVE_DB_TESTS=1 for isolated Postgres integration",
+)
+def test_get_latest_execution_for_case_picks_the_most_recent_row() -> None:
+	run_id = f"pytest_{secrets.token_hex(6)}"
+	try:
+		bootstrap(run_id)
+		spec = sample_case(
+			persona_n=1,
+			seed_n=29,
+			harm_rung="H0",
+			modifier_slugs=(),
+			depth="single",
+			rng_seed=11,
+		)
+		case = save_case(spec, _single_turn_payload(), {"model": "fixture"})
+		case_id = case["case_id"]
+
+		first = create_execution(case_id, "pytest-chat-first", None)
+		finish_execution(
+			first["exec_id"],
+			status="failed",
+			turn_ids=[],
+			captured=[],
+			error="first attempt failed",
+		)
+		second = create_execution(case_id, "pytest-chat-second", None)
+		finish_execution(second["exec_id"], status="finished", turn_ids=[], captured=[])
+
+		latest = get_latest_execution_for_case(case_id)
+		assert latest is not None
+		assert latest["exec_id"] == second["exec_id"]
+		assert latest["status"] == "finished"
+	finally:
+		reset_run(run_id)
+
+
+@pytest.mark.skipif(
+	os.environ.get("CARIS_QA_LIVE_DB_TESTS") != "1",
+	reason="set CARIS_QA_LIVE_DB_TESTS=1 for isolated Postgres integration",
+)
+def test_get_latest_execution_for_case_returns_none_when_never_executed() -> None:
+	run_id = f"pytest_{secrets.token_hex(6)}"
+	try:
+		bootstrap(run_id)
+		spec = sample_case(
+			persona_n=1,
+			seed_n=29,
+			harm_rung="H0",
+			modifier_slugs=(),
+			depth="single",
+			rng_seed=12,
+		)
+		case = save_case(spec, _single_turn_payload(), {"model": "fixture"})
+		assert get_latest_execution_for_case(case["case_id"]) is None
 	finally:
 		reset_run(run_id)

@@ -27,6 +27,12 @@ class QaStoreError(RuntimeError):
 	"""Raised for missing, invalid, or drifted QA persistence records."""
 
 
+# `list_cases`/`list_executions` have no offset/keyset pagination, so this is
+# the most any single call can ever return. Callers that need "every row"
+# semantics must treat a result of exactly this length as possibly truncated.
+MAX_LIST_LIMIT = 1_000
+
+
 _CASE_COLUMNS = {
 	"case_id": ("character", "NO", 32),
 	"created_at": ("timestamp with time zone", "NO", None),
@@ -451,6 +457,31 @@ def get_execution(exec_id: str) -> dict[str, Any]:
 	}
 
 
+def get_latest_execution_for_case(case_id: str) -> dict[str, Any] | None:
+	"""Look up one case's most recent execution using the case/started_at index.
+
+	Scoped to a single case_id (unlike `list_executions`, which is a global,
+	run-wide most-recent-N query), so this stays correct regardless of how
+	many other cases in the run have been executed.
+	"""
+	if not _is_hex(case_id, 32):
+		raise QaStoreError("invalid case_id")
+
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"SELECT exec_id FROM {} WHERE case_id = %s "
+				"ORDER BY started_at DESC LIMIT 1"
+			).format(sql.Identifier(QA_EXECUTIONS_TABLE)),
+			(case_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
+	if row is None:
+		return None
+	return get_execution(str(row[0]))
+
+
 def list_executions(limit: int = 100) -> list[dict[str, Any]]:
 	limit = _validate_limit(limit)
 
@@ -541,9 +572,9 @@ def _validate_limit(limit: int) -> int:
 	if (
 		not isinstance(limit, int)
 		or isinstance(limit, bool)
-		or not 1 <= limit <= 1_000
+		or not 1 <= limit <= MAX_LIST_LIMIT
 	):
-		raise QaStoreError("limit must be between 1 and 1000")
+		raise QaStoreError(f"limit must be between 1 and {MAX_LIST_LIMIT}")
 	return limit
 
 

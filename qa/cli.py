@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from qa.corpus import load_corpus, sample_case
+from qa.coverage_plot import write_coverage_html
 from qa.db import (
 	activate_run,
 	bootstrap,
@@ -31,7 +33,9 @@ from qa.rendering import (
 	print_records,
 	print_status,
 )
+from qa.reports import export_samples, zip_samples
 from qa.store import (
+	MAX_LIST_LIMIT,
 	get_case,
 	get_execution,
 	list_cases,
@@ -346,6 +350,67 @@ def corpus_rebuild_command() -> None:
 	except Exception as exc:
 		_abort(exc)
 	print_status(result)
+
+
+@app.command()
+def viz(
+	run_id: RunId,
+	output: Annotated[
+		Path,
+		typer.Option("--output", help="Self-contained offline HTML output path."),
+	] = Path("qa_coverage.html"),
+) -> None:
+	"""Render an offline, self-contained 3D coverage plot of stored cases."""
+	_bootstrap(run_id)
+	try:
+		with console.status("Building coverage plot..."):
+			cases = list_cases(limit=MAX_LIST_LIMIT)
+			path = write_coverage_html(cases, output)
+	except Exception as exc:
+		_abort(exc)
+	console.print(f"[green]Wrote self-contained coverage plot to {path}[/green]")
+	if len(cases) >= MAX_LIST_LIMIT:
+		console.print(
+			f"[yellow]Warning: hit the {MAX_LIST_LIMIT}-case listing cap; older "
+			"cases may be missing from this plot.[/yellow]"
+		)
+
+
+@app.command()
+def export(
+	run_id: RunId,
+	output_dir: Annotated[
+		Path,
+		typer.Option("--output-dir", help="Root folder for the exported PDF tree."),
+	] = Path("samples"),
+	case_id: Annotated[
+		str | None,
+		typer.Option("--case-id", help="Export only this stored case."),
+	] = None,
+	zip_path: Annotated[
+		Path | None,
+		typer.Option("--zip", help="Also archive the exported tree into this .zip path."),
+	] = None,
+) -> None:
+	"""Render case/response PDFs into a persona/seed/modifier/rung folder tree."""
+	if case_id is not None:
+		_validate_record_id(case_id, "--case-id")
+	_bootstrap(run_id)
+	try:
+		with console.status("Rendering case PDFs..."):
+			result = export_samples(output_dir, case_id=case_id)
+			if zip_path is not None:
+				zip_samples(result.written, output_dir, zip_path)
+	except Exception as exc:
+		_abort(exc)
+	console.print(f"[green]Wrote {len(result.written)} PDF(s) under {output_dir}[/green]")
+	if zip_path is not None:
+		console.print(f"[green]Archived to {zip_path}[/green]")
+	if result.possibly_truncated:
+		console.print(
+			f"[yellow]Warning: hit the {MAX_LIST_LIMIT}-case listing cap; older "
+			"cases may be missing from this export.[/yellow]"
+		)
 
 
 def _bootstrap(run_id: str):

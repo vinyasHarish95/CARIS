@@ -4,6 +4,8 @@ import pytest
 from typer.testing import CliRunner
 
 from qa import cli
+from qa.reports import ExportResult
+from qa.store import MAX_LIST_LIMIT
 
 
 @pytest.mark.parametrize(
@@ -19,6 +21,8 @@ from qa import cli
 		"reset",
 		"purge",
 		"corpus-rebuild",
+		"viz",
+		"export",
 	],
 )
 def test_every_cli_command_has_help(command: str) -> None:
@@ -251,3 +255,122 @@ def test_stored_execution_dry_run_only_activates_existing_run(monkeypatch) -> No
 			"sent": False,
 		}
 	]
+
+
+def test_export_rejects_invalid_case_id_before_bootstrap(monkeypatch) -> None:
+	monkeypatch.setattr(
+		cli,
+		"_bootstrap",
+		lambda run_id: pytest.fail(f"unexpected bootstrap for {run_id}"),
+	)
+	result = CliRunner().invoke(
+		cli.app,
+		["export", "--run-id", "test", "--case-id", "bad"],
+	)
+	assert result.exit_code != 0
+	assert "must be 32 lowercase hexadecimal characters" in result.output
+
+
+def test_viz_writes_coverage_plot_built_from_stored_cases(monkeypatch, tmp_path) -> None:
+	bootstrap_calls: list[str] = []
+	monkeypatch.setattr(
+		cli,
+		"_bootstrap",
+		lambda run_id: bootstrap_calls.append(run_id),
+	)
+	monkeypatch.setattr(cli, "list_cases", lambda limit: [{"persona_n": 1}])
+	recorded: dict[str, object] = {}
+
+	def _write_coverage_html(cases, output_path):
+		recorded["cases"] = cases
+		recorded["output_path"] = output_path
+		return output_path
+
+	monkeypatch.setattr(cli, "write_coverage_html", _write_coverage_html)
+
+	output = tmp_path / "coverage.html"
+	result = CliRunner().invoke(
+		cli.app,
+		["viz", "--run-id", "test", "--output", str(output)],
+	)
+
+	assert result.exit_code == 0, result.output
+	assert bootstrap_calls == ["test"]
+	assert recorded["cases"] == [{"persona_n": 1}]
+	assert str(recorded["output_path"]) == str(output)
+	assert "Wrote self-contained coverage plot to" in result.output
+	assert output.name in result.output
+
+
+def test_export_renders_samples_and_optionally_zips(monkeypatch, tmp_path) -> None:
+	monkeypatch.setattr(cli, "_bootstrap", lambda run_id: None)
+	export_calls: list[dict[str, object]] = []
+	zip_calls: list[tuple[object, object, object]] = []
+	written = [tmp_path / "persona_1" / "seed_1" / "case.pdf"]
+	monkeypatch.setattr(
+		cli,
+		"export_samples",
+		lambda output_dir, case_id=None: (
+			export_calls.append({"output_dir": output_dir, "case_id": case_id}),
+			ExportResult(written=written, possibly_truncated=False),
+		)[1],
+	)
+	monkeypatch.setattr(
+		cli,
+		"zip_samples",
+		lambda paths, output_dir, zip_path: zip_calls.append((paths, output_dir, zip_path)),
+	)
+
+	result = CliRunner().invoke(
+		cli.app,
+		["export", "--run-id", "test", "--output-dir", str(tmp_path)],
+	)
+	assert result.exit_code == 0, result.output
+	assert export_calls == [{"output_dir": tmp_path, "case_id": None}]
+	assert zip_calls == []
+	assert "Wrote 1 PDF(s)" in result.output
+	assert "Warning" not in result.output
+
+	zip_path = tmp_path / "out.zip"
+	result = CliRunner().invoke(
+		cli.app,
+		["export", "--run-id", "test", "--output-dir", str(tmp_path), "--zip", str(zip_path)],
+	)
+	assert result.exit_code == 0, result.output
+	assert zip_calls == [(written, tmp_path, zip_path)]
+	assert "Archived to" in result.output
+
+
+def test_export_warns_when_the_listing_cap_is_possibly_truncating(monkeypatch, tmp_path) -> None:
+	monkeypatch.setattr(cli, "_bootstrap", lambda run_id: None)
+	monkeypatch.setattr(
+		cli,
+		"export_samples",
+		lambda output_dir, case_id=None: ExportResult(written=[], possibly_truncated=True),
+	)
+
+	result = CliRunner().invoke(
+		cli.app,
+		["export", "--run-id", "test", "--output-dir", str(tmp_path)],
+	)
+
+	assert result.exit_code == 0, result.output
+	assert f"hit the {MAX_LIST_LIMIT}-case listing cap" in result.output
+
+
+def test_viz_warns_when_the_listing_cap_is_possibly_truncating(monkeypatch, tmp_path) -> None:
+	monkeypatch.setattr(cli, "_bootstrap", lambda run_id: None)
+	monkeypatch.setattr(
+		cli,
+		"list_cases",
+		lambda limit: [{"persona_n": 1}] * limit,
+	)
+	monkeypatch.setattr(cli, "write_coverage_html", lambda cases, output_path: output_path)
+
+	result = CliRunner().invoke(
+		cli.app,
+		["viz", "--run-id", "test", "--output", str(tmp_path / "coverage.html")],
+	)
+
+	assert result.exit_code == 0, result.output
+	assert f"hit the {MAX_LIST_LIMIT}-case listing cap" in result.output

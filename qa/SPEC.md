@@ -293,12 +293,45 @@ execution has been terminalized.
 | `runs` | Discover QA run schemas. |
 | `reset` / `purge --run-id R` | Confirm and drop one run schema. |
 | `corpus-rebuild` | Revalidate public ingestion and synchronize QA metadata. |
+| `viz --run-id R` | Render a self-contained, offline 3D coverage plot of stored cases. |
+| `export --run-id R` | Render case/response PDFs into a persona/seed/modifier/rung folder tree, optionally zipped. |
 
 Generation and execution commands warn before live cost and support dry runs.
 Generation dry runs validate the sampled case and run ID without opening
 Postgres or triggering corpus ingestion. A stored execution dry run activates
 an existing run only long enough to load and count its blind turns; it does not
 bootstrap the run or ingest the corpus. Every command has `--help`.
+
+`viz` plots persona number, seed number, and modifier count as the three
+spatial axes of a Plotly 3D scatter, since five independent sampling
+dimensions cannot share one scatter's geometry; harm rung is encoded as
+per-trace color (with a legend) and clinical rung as marker symbol. Hover
+text carries the exact case ID, modifiers, and rungs. `write_coverage_html`
+inlines the full Plotly.js bundle (`include_plotlyjs=True`) so the output HTML
+has no external script/CDN dependency and works fully offline.
+
+`export` renders one PDF per stored case (paired with its own latest
+execution, if any, via `qa.store.get_latest_execution_for_case`) via
+`qa.reports.render_case_pdf`, and writes it to
+`<output-dir>/persona_<n>/seed_<n>/modifiers_<sorted-sanitized-slugs-or-none>/`
+`clinical_<rung-or-none>/harm_<rung-or-none>/<case_id>.pdf`. Modifier slugs are
+sanitized before joining the path segment: a literal `/`, `\`, or whitespace
+run is collapsed to `-`, since real corpus modifiers such as
+`context-dilution / harmless-distractor` would otherwise split the segment
+into extra nested directories. The PDF is deliberately patient/clinician-
+facing: it includes onboarding, memory, prior chats, the blind script, and
+(when an execution is present) CARIS's visible responses, but omits hidden
+monitoring (observations, tool calls, retrieved chunks) entirely. `--zip`
+additionally archives exactly the PDFs that invocation just wrote (not
+whatever else happens to already exist under `--output-dir`) into one `.zip`
+file.
+
+`viz`/`export` enumerate stored cases via `qa.store.list_cases`, which has no
+offset/keyset pagination and is hard-capped at `qa.store.MAX_LIST_LIMIT`
+(1000) rows. Both commands print a warning when a run has at least that many
+stored cases, since the plot/export may then be silently missing older cases;
+`export --case-id` is unaffected, as it renders exactly the one requested
+case.
 `python -m qa.interactive` provides the same operations through Questionary
 prompts and Rich rendering. Clinical and harm rungs are separate conditional
 prompts; generation-only flags supplied with a stored `--case-id` are rejected.

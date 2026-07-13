@@ -128,6 +128,13 @@ uv run python -m qa.cli show --run-id smoke --exec-id <execution-id>
 # List or remove isolated runs
 uv run python -m qa.cli runs
 uv run python -m qa.cli reset --run-id smoke
+
+# Self-contained offline 3D coverage plot of stored cases (up to 1000; a
+# warning is printed if the cap is hit)
+uv run python -m qa.cli viz --run-id smoke --output qa_coverage.html
+
+# Patient/clinician-facing PDFs in a persona/seed/modifier/rung folder tree
+uv run python -m qa.cli export --run-id smoke --output-dir samples --zip samples.zip
 ```
 
 `gen` supports exact persona, seed, clinical-rung, harm-rung, repeated modifier,

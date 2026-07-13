@@ -12,7 +12,7 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from qa.models import json_safe
+from qa.models import format_modifier_slugs, json_safe
 
 
 def _replace_unencodable_console_text() -> None:
@@ -77,7 +77,7 @@ def print_case(case: Mapping[str, Any]) -> None:
 	)
 	table.add_row(
 		"Modifiers",
-		", ".join(_case_field(case, "modifier_slugs") or ()) or "none",
+		format_modifier_slugs(_case_field(case, "modifier_slugs")),
 	)
 	console.print(Panel(table, title="Generated QA case", border_style="cyan"))
 	if case.get("engine_state") is not None:

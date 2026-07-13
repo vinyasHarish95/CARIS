@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import date
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -175,6 +175,11 @@ def validate_generated_case_for_spec(
 			f"persona {case_spec.persona_n} name must be preserved in onboarding"
 		)
 	return payload
+
+
+def format_modifier_slugs(modifier_slugs: Iterable[str] | None) -> str:
+	"""Render a modifier-slug set as one display string; "none" when empty."""
+	return ", ".join(modifier_slugs or ()) or "none"
 
 
 def json_safe(value: Any) -> Any:

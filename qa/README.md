@@ -129,8 +129,10 @@ uv run python -m qa.cli show --run-id smoke --exec-id <execution-id>
 uv run python -m qa.cli runs
 uv run python -m qa.cli reset --run-id smoke
 
-# Self-contained offline 3D coverage plot of stored cases (up to 1000; a
-# warning is printed if the cap is hit)
+# Self-contained offline 3D coverage scene of stored cases (up to 1000; a
+# warning is printed if the cap is hit). Each case is a camera-facing diamond
+# split down the middle: left half = clinical rung (blues), right half = harm
+# rung (reds). The three axes grow from one shared origin.
 uv run python -m qa.cli viz --run-id smoke --output qa_coverage.html
 
 # Patient/clinician-facing PDFs in a persona/seed/modifier/rung folder tree
@@ -223,6 +225,7 @@ qa/
   rendering.py    Rich console output
   cli.py          flag-based interface
   interactive.py  Questionary menu interface
+  assets/         vendored three.js and the coverage scene app (viz)
   fonts/          vendored OFL font faces embedded by exported PDFs
   tests/          unit and isolated Postgres integration coverage
   docs/           canonical PDF, corpus builder, and generated JSON

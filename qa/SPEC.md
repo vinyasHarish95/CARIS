@@ -312,12 +312,23 @@ an existing run only long enough to load and count its blind turns; it does not
 bootstrap the run or ingest the corpus. Every command has `--help`.
 
 `viz` plots persona number, seed number, and modifier count as the three
-spatial axes of a Plotly 3D scatter, since five independent sampling
-dimensions cannot share one scatter's geometry; harm rung is encoded as
-per-trace color (with a legend) and clinical rung as marker symbol. Hover
-text carries the exact case ID, modifiers, and rungs. `write_coverage_html`
-inlines the full Plotly.js bundle (`include_plotlyjs=True`) so the output HTML
-has no external script/CDN dependency and works fully offline.
+spatial axes of a custom three.js scene, since five independent sampling
+dimensions cannot share one scatter's geometry. The three axes grow from one
+shared origin as bold, always-visible bars, so 0 sits at a single common
+corner. The remaining two axes are encoded in a camera-facing diamond glyph
+per case, split down the vertical centre line — left half colored by clinical
+rung (blue ramp, light to dark), right half by request-harm rung (red ramp),
+neutral grey for an axis the seed does not declare. The rungs are independent,
+so the halves sit side by side rather than stacked (a top/bottom split would
+imply a false ordering between them); each glyph is billboarded to face the
+camera so "left = clinical, right = harm" holds under turntable orbiting
+instead of flipping. Axes span the full corpus extents (personas 1–100, seeds
+1–70) so empty regions read as missing coverage. Hover shows the exact case
+ID, rungs, depth, and modifiers; the legend reports per-rung counts and
+click-filters cases. `write_coverage_html` inlines the vendored three.js build and the
+scene application from `qa/assets/` so the output HTML has no external
+script/CDN dependency and works fully offline; `</` in stored fields is
+escaped so case data cannot terminate the inline data script.
 
 `export` renders one PDF per stored case (paired with its own latest
 execution, if any, via `qa.store.get_latest_execution_for_case`) via

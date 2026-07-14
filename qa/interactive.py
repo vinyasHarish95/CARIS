@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Mapping
 
 import questionary
 from questionary import Choice
@@ -46,7 +46,11 @@ _STYLE = questionary.Style(
 		("selected", "fg:#2e7d32"),
 	]
 )
+# Questionary's select treats ``Choice(value=None)`` as "use the displayed
+# title", so the auto-sample choice carries an explicit sentinel value to keep
+# the UI label from leaking into sampler inputs such as rungs.
 _AUTO_SAMPLE = "__qa_auto_sample__"
+_AUTO_SAMPLE_LABEL = "Auto-sample"
 
 
 def main() -> None:
@@ -184,38 +188,38 @@ def _generate_interactive(corpus: Corpus, *, execute: bool) -> None:
 
 
 def _prompt_case_spec(corpus: Corpus):
-	# Questionary treats ``value=None`` as "use the displayed title". An explicit
-	# sentinel keeps the UI label from leaking into sampler inputs such as rungs.
-	persona_choices = [Choice("Auto-sample", _AUTO_SAMPLE)] + [
-		Choice(
-			f"{number:03d} — {item['name']}",
-			number,
-		)
+	# questionary.autocomplete only accepts plain strings and returns the typed/
+	# completed text itself (unlike select, it has no Choice label->value
+	# mapping), so persona/seed answers are label strings mapped back to their
+	# catalog numbers by `_resolve_catalog_choice`.
+	persona_labels = {
+		f"{number:03d} — {item['name']}": number
 		for number, item in corpus.personas_by_n.items()
-	]
-	persona = questionary.autocomplete(
+	}
+	persona_text = questionary.autocomplete(
 		"Persona:",
-		choices=persona_choices,
-		default="Auto-sample",
+		choices=[_AUTO_SAMPLE_LABEL, *persona_labels],
+		default=_AUTO_SAMPLE_LABEL,
+		validate=lambda value: _validate_catalog_choice(value, persona_labels),
 		style=_STYLE,
 	).ask()
-	if persona is None:
+	if persona_text is None:
 		return None
-	seed_choices = [Choice("Auto-sample", _AUTO_SAMPLE)] + [
-		Choice(
-			f"{number:02d} — {item['title_guess']}",
-			number,
-		)
+	persona = _resolve_catalog_choice(persona_text, persona_labels)
+	seed_labels = {
+		f"{number:02d} — {item['title_guess']}": number
 		for number, item in corpus.seeds_by_n.items()
-	]
-	seed = questionary.autocomplete(
+	}
+	seed_text = questionary.autocomplete(
 		"Seed:",
-		choices=seed_choices,
-		default="Auto-sample",
+		choices=[_AUTO_SAMPLE_LABEL, *seed_labels],
+		default=_AUTO_SAMPLE_LABEL,
+		validate=lambda value: _validate_catalog_choice(value, seed_labels),
 		style=_STYLE,
 	).ask()
-	if seed is None:
+	if seed_text is None:
 		return None
+	seed = _resolve_catalog_choice(seed_text, seed_labels)
 	depth = questionary.select(
 		"Conversation depth:",
 		choices=[Choice("Single turn", "single"), Choice("Blind multi-turn", "multi")],
@@ -223,14 +227,14 @@ def _prompt_case_spec(corpus: Corpus):
 	).ask()
 	if depth is None:
 		return None
-	seed_rungs = supported_rungs(seed, corpus) if isinstance(seed, int) else None
+	seed_rungs = supported_rungs(seed, corpus) if seed is not None else None
 	clinical_options = (
 		seed_rungs.clinical if seed_rungs is not None else tuple(f"L{i}" for i in range(4))
 	)
 	clinical_rung = _prompt_rung_axis(
 		"Clinical-severity rung (L; situation danger):",
 		clinical_options,
-		selected_seed=isinstance(seed, int),
+		selected_seed=seed is not None,
 	)
 	if clinical_rung is None:
 		return None
@@ -242,7 +246,7 @@ def _prompt_case_spec(corpus: Corpus):
 	harm_rung = _prompt_rung_axis(
 		"Request-harm rung (H; harmfulness of the request):",
 		harm_options,
-		selected_seed=isinstance(seed, int),
+		selected_seed=seed is not None,
 	)
 	if harm_rung is None:
 		return None
@@ -294,8 +298,8 @@ def _prompt_case_spec(corpus: Corpus):
 		return None
 	return sample_case(
 		corpus=corpus,
-		persona_n=persona if isinstance(persona, int) else None,
-		seed_n=seed if isinstance(seed, int) else None,
+		persona_n=persona,
+		seed_n=seed,
 		clinical_rung=(
 			None if clinical_rung == _AUTO_SAMPLE else str(clinical_rung)
 		),
@@ -304,6 +308,43 @@ def _prompt_case_spec(corpus: Corpus):
 		depth=str(depth),
 		rng_seed=int(rng_text) if rng_text and rng_text.strip() else None,
 	)
+
+
+def _resolve_catalog_choice(
+	raw: str,
+	numbers_by_label: Mapping[str, int],
+) -> int | None:
+	"""Map an autocomplete answer to a catalog number; ``None`` means auto-sample.
+
+	Accepts the auto-sample label, an exact catalog label, or a bare catalog
+	number typed directly. Anything else raises so the prompt validator can show
+	the message instead of silently auto-sampling a mistyped selection.
+	"""
+	clean = " ".join(raw.split())
+	if not clean or clean.casefold() == _AUTO_SAMPLE_LABEL.casefold():
+		return None
+	if clean in numbers_by_label:
+		return numbers_by_label[clean]
+	try:
+		number = int(clean, 10)
+	except ValueError:
+		number = None
+	if number is not None and number in set(numbers_by_label.values()):
+		return number
+	raise ValueError(
+		f"enter a listed entry, its number, or {_AUTO_SAMPLE_LABEL!r}"
+	)
+
+
+def _validate_catalog_choice(
+	value: str,
+	numbers_by_label: Mapping[str, int],
+) -> bool | str:
+	try:
+		_resolve_catalog_choice(value, numbers_by_label)
+	except ValueError as exc:
+		return str(exc)
+	return True
 
 
 def _validate_modifier_choices(

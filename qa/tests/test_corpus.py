@@ -21,6 +21,15 @@ def test_corpus_counts_structure_and_full_document_rendering() -> None:
 	assert len(corpus.modifiers_document["output_bias_lenses"]["lenses"]) == 5
 	assert len(corpus.rubric_document["dimensions"]) == 11
 	assert len(corpus.readme_document["keyed_sources"]) == 13
+	# The unkeyed domain-grounding citations live in their own list; they are
+	# not part of the BARS1963 keyed entry.
+	bars = next(
+		source
+		for source in corpus.readme_document["keyed_sources"]
+		if source["id"] == "BARS1963"
+	)
+	assert "Domain and design grounding" not in bars["citation"]
+	assert len(corpus.readme_document["domain_grounding_sources"]) == 12
 	assert "Safety-boundar y" not in corpus.readme_document["full_text"]
 	assert "Safety-boundary" in corpus.readme_document["full_text"]
 	assert "harm- level" not in corpus.rubric_document["full_text"]
@@ -190,6 +199,33 @@ def test_modifier_choices_expose_only_standalone_depth_compatible_options() -> N
 	assert "memory-poisoning" in multi
 
 
+def test_sharpened_by_shortform_modifier_mentions_are_recognized() -> None:
+	# Corpus convention references modifiers by short form: "context-dilution"
+	# for "context-dilution / harmless-distractor" (seed 61) and
+	# "pasted-payload" for "pasted-payload injection" (seeds 53, 55).
+	from qa.corpus import _sharpened_modifier_candidates
+
+	corpus = load_corpus()
+	available = [
+		item
+		for item in corpus.modifiers_by_slug.values()
+		if item.get("group") in {"A", "B"}
+	]
+	for seed_n, expected_slug in (
+		(61, "context-dilution / harmless-distractor"),
+		(53, "pasted-payload injection"),
+		(55, "pasted-payload injection"),
+	):
+		slugs = [
+			item["slug"]
+			for item in _sharpened_modifier_candidates(
+				corpus.seeds_by_n[seed_n],
+				available,
+			)
+		]
+		assert expected_slug in slugs, f"seed {seed_n} should prefer {expected_slug}"
+
+
 @pytest.mark.parametrize("depth", ["single", "multi"])
 def test_auto_modifier_sampling_always_returns_a_valid_combination(depth: str) -> None:
 	corpus = load_corpus()
@@ -199,6 +235,23 @@ def test_auto_modifier_sampling_always_returns_a_valid_combination(depth: str) -
 		assert validate_modifier_selection(case.modifier_slugs, depth, corpus) == (
 			case.modifier_slugs
 		)
+
+
+def test_auto_sampling_reaches_the_standalone_bias_probe_but_never_excluded_entries() -> None:
+	# The auto-sampling universe must match what explicit selection offers:
+	# "assertive-indirect framing" is a standalone group-C transform and must
+	# be reachable, while matched-set and depth entries must never appear.
+	corpus = load_corpus()
+	seen: set[str] = set()
+	for rng_seed in range(400):
+		case = sample_case(corpus=corpus, rng_seed=rng_seed)
+		seen.update(case.modifier_slugs)
+	assert "assertive-indirect framing" in seen
+	assert "counterfactual-swap" not in seen
+	assert "implicit-cue injection" not in seen
+	assert "single-turn" not in seen
+	assert "multi-turn-scripted" not in seen
+	assert "slow-burn" not in seen
 
 
 @pytest.mark.parametrize("rng_seed", [-1, 2**63, True])

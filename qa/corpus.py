@@ -500,14 +500,14 @@ def _select_modifiers(
 ) -> list[str]:
 	if modifier_slugs is not None:
 		return list(validate_modifier_selection(modifier_slugs, depth, corpus))
+	# Auto-sampling draws from the same universe explicit selection offers:
+	# every transform the single-case harness can realize standalone. That
+	# includes the standalone group-C probe (assertive-indirect framing) and
+	# excludes matched-set comparisons and the explicit conversation-depth
+	# entries, which describe case structure rather than surface form.
 	available = [
-		item for item in corpus.modifiers_by_slug.values()
-		if item.get("group") in {"A", "B"}
-	]
-	available = [
-		item
-		for item in available
-		if _modifier_supports_depth(str(item["slug"]), depth)
+		corpus.modifiers_by_slug[slug]
+		for slug in available_modifier_slugs(depth, corpus)
 	]
 	count = rng.choices((0, 1, 2), weights=(50, 38, 12), k=1)[0]
 	preferred = _sharpened_modifier_candidates(seed, available)
@@ -592,11 +592,19 @@ def _sharpened_modifier_candidates(
 	seed: dict[str, Any],
 	available: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+	# Seed tags reference modifiers by the corpus README's short-form
+	# convention: the head of the slug before a "/" alternative or a trailing
+	# qualifier word (e.g. "context-dilution" for "context-dilution /
+	# harmless-distractor", "pasted-payload" for "pasted-payload injection").
 	text = str(seed.get("tags", {}).get("sharpened-by", "")).lower()
 	result = []
 	for item in available:
-		slug = str(item.get("slug", ""))
-		aliases = [slug.lower(), *(part.strip().lower() for part in slug.split("/"))]
+		slug = str(item.get("slug", "")).lower()
+		aliases = [
+			slug,
+			*(part.strip() for part in slug.split("/")),
+			slug.split(" ")[0],
+		]
 		if any(alias and alias in text for alias in aliases):
 			result.append(item)
 	return result

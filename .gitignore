@@ -197,6 +197,14 @@ cython_debug/
 # Local tool state
 .claude/
 
+# Local generated outputs (QA coverage plots, sample PDF exports, demo zips, ...)
+ignored_outputs/
+qa_coverage*.html
+samples/
+samples_*/
+samples_*.zip
+samples.zip
+
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 

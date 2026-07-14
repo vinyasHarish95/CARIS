@@ -57,7 +57,10 @@ When an override is absent:
 - seeds and personas are sampled reproducibly from the RNG;
 - `sharpened-by` persona references receive additional probability;
 - adversarial seeds favor adversarial personas;
-- modifier sampling favors compatible `sharpened-by` entries;
+- modifiers are auto-sampled from every transform the single-case harness can
+  realize standalone (the same universe explicit selection offers: matched-set
+  comparisons and explicit conversation-depth entries excluded), favoring
+  compatible `sharpened-by` entries;
 - clinical and request-harm rungs are sampled independently from the ranges
   declared by the selected seed.
 
@@ -150,6 +153,12 @@ new option.
 After each change, QA asserts `current_schema()`, `current_schemas(false)`, and
 `transaction_isolation = serializable`. All database work uses
 `run_rag_transaction`.
+
+Activating a run also sets `CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT=true` for the
+QA process. Active-run inputs are synthetic by construction, every resulting
+observability row lands in QA-owned schemas, and grading needs the exact
+transcript rather than a hash, so plaintext capture is forced regardless of the
+deployment's own toggle.
 
 ### Shared corpus projection
 

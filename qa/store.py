@@ -284,7 +284,7 @@ def list_cases(limit: int = 100) -> list[dict[str, Any]]:
 				"""
 				SELECT case_id, created_at, persona_n, seed_n, clinical_rung,
 					harm_rung, modifier_slugs, depth, rng_seed
-				FROM {} ORDER BY created_at DESC LIMIT %s
+				FROM {} ORDER BY created_at DESC, case_id DESC LIMIT %s
 				"""
 			).format(sql.Identifier(QA_CASES_TABLE)),
 			(limit,),
@@ -471,7 +471,7 @@ def get_latest_execution_for_case(case_id: str) -> dict[str, Any] | None:
 		return conn.execute(
 			sql.SQL(
 				"SELECT exec_id FROM {} WHERE case_id = %s "
-				"ORDER BY started_at DESC LIMIT 1"
+				"ORDER BY started_at DESC, exec_id DESC LIMIT 1"
 			).format(sql.Identifier(QA_EXECUTIONS_TABLE)),
 			(case_id,),
 		).fetchone()
@@ -491,7 +491,7 @@ def list_executions(limit: int = 100) -> list[dict[str, Any]]:
 				"""
 				SELECT exec_id, case_id, chat_id, qa_user_id, started_at,
 					finished_at, status, error
-				FROM {} ORDER BY started_at DESC LIMIT %s
+				FROM {} ORDER BY started_at DESC, exec_id DESC LIMIT %s
 				"""
 			).format(sql.Identifier(QA_EXECUTIONS_TABLE)),
 			(limit,),

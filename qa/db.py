@@ -599,6 +599,11 @@ def activate_run(run_id: str) -> tuple[str, ...]:
 	run_schema = run_schema_name(run_id)
 	if not schema_exists(run_schema):
 		raise QaDatabaseError(f"QA run does not exist: {normalize_run_id(run_id)}")
+	# Force full-fidelity plaintext capture of "user" inputs for this QA
+	# process: every input in an active run is synthetic by construction, all
+	# resulting observability rows land in QA-owned schemas, and later grading
+	# needs the exact transcript, not a hash. backend.rag.logs reads the toggle
+	# per write, so setting it here takes effect for the whole activation.
 	os.environ["CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT"] = "true"
 	return use_search_path((run_schema, QA_CORPUS_SCHEMA, "public"))
 

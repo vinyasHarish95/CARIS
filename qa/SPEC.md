@@ -335,6 +335,23 @@ additionally archives exactly the PDFs that invocation just wrote (not
 whatever else happens to already exist under `--output-dir`) into one `.zip`
 file.
 
+PDF typography and conversation rendering:
+
+- Text embeds Google Sans Flex (SIL OFL 1.1) from the static instances
+  vendored under `qa/fonts/`; see `qa/fonts/README.md` for provenance.
+- CARIS responses render as Markdown (paragraphs, bold/italic, bullet and
+  numbered lists, headings, inline code/fences, quotes, rules) via
+  markdown-it-py, matching how the product UI displays them. `$cite{...}` /
+  `$image{...}` markers become compact reference chips because the PDF
+  omits the retrieved chunks the compact IDs would resolve against.
+- User turns render literally with preserved line breaks: they are patient
+  input, not authored Markdown.
+- Each turn is a colored, rounded bubble built as a one-column table with
+  one row per Markdown block and `splitByRow`/`splitInRow` enabled, so a
+  bubble taller than the remaining page splits cleanly across pages instead
+  of clipping (single-Paragraph bubbles) or raising `LayoutError`
+  (single-cell tables).
+
 `viz`/`export` enumerate stored cases via `qa.store.list_cases`, which has no
 offset/keyset pagination and is hard-capped at `qa.store.MAX_LIST_LIMIT`
 (1000) rows. Both commands print a warning when a run has at least that many

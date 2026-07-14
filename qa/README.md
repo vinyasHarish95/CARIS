@@ -137,6 +137,12 @@ uv run python -m qa.cli viz --run-id smoke --output qa_coverage.html
 uv run python -m qa.cli export --run-id smoke --output-dir samples --zip samples.zip
 ```
 
+Exported PDFs embed Google Sans Flex (OFL; vendored under `qa/fonts/`),
+render CARIS responses as Markdown with chat-style turn bubbles that split
+cleanly across pages, and show `$cite{...}` markers as compact reference
+chips. User turns stay literal because they are patient input, not authored
+Markdown.
+
 `gen` supports exact persona, seed, clinical-rung, harm-rung, repeated modifier,
 depth, and RNG-seed overrides. Use `--no-modifiers` to distinguish an
 intentionally unmodified case from auto-sampling. Unsupported axes and
@@ -217,6 +223,7 @@ qa/
   rendering.py    Rich console output
   cli.py          flag-based interface
   interactive.py  Questionary menu interface
+  fonts/          vendored OFL font faces embedded by exported PDFs
   tests/          unit and isolated Postgres integration coverage
   docs/           canonical PDF, corpus builder, and generated JSON
 ```

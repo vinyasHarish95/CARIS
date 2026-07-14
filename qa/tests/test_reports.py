@@ -139,6 +139,72 @@ def test_render_case_pdf_shows_an_empty_response_distinctly_from_none() -> None:
 	assert "No response captured" in none_text
 
 
+def test_render_case_pdf_renders_caris_markdown_and_keeps_user_text_literal() -> None:
+	case = _case(
+		turns=[
+			{
+				"user_message": "My note says **keep this literal** please.",
+				"via_stt": False,
+			}
+		]
+	)
+	response = (
+		"## Next steps\n\n"
+		"This is a **real fall-safety concern** and *not* routine. $cite{c4}\n\n"
+		"1. Reduce stair trips.\n"
+		"2. Do not use the stairs with the walker.\n\n"
+		"- railing plus cane $cite{c3}\n"
+		"- two crutches if no railing\n"
+	)
+	execution = {
+		"status": "finished",
+		"error": None,
+		"captured": [{"turn_index": 0, "response": response}],
+	}
+
+	text = _pdf_text(render_case_pdf(case, execution))
+
+	# CARIS output is rendered Markdown: no literal syntax survives, and
+	# $cite markers become compact reference chips.
+	assert "real fall-safety concern" in text
+	assert "Next steps" in text
+	assert "Reduce stair trips." in text
+	assert "railing plus cane" in text
+	assert "##" not in text
+	assert "$cite{" not in text
+	assert "[c4]" in text
+	assert "[c3]" in text
+	# User input is patient text, not authored Markdown: it stays literal.
+	assert "**keep this literal**" in text
+
+
+def test_render_case_pdf_embeds_the_vendored_font() -> None:
+	assert b"GoogleSansFlex" in render_case_pdf(_case(), execution=None)
+
+
+def test_render_case_pdf_splits_long_bubbles_across_pages() -> None:
+	# Regression shape for the two historical page-break failures: a
+	# single-Paragraph bubble clipped text at split points, and a single-cell
+	# Table bubble raised LayoutError once one turn outgrew a page.
+	long_response = "\n\n".join(
+		f"Paragraph {number}: " + ("grounded stair-safety guidance " * 30)
+		for number in range(1, 13)
+	)
+	execution = {
+		"status": "finished",
+		"error": None,
+		"captured": [{"turn_index": 0, "response": long_response}],
+	}
+
+	pdf_bytes = render_case_pdf(_case(), execution)
+	reader = PdfReader(io.BytesIO(pdf_bytes))
+	text = "\n".join(page.extract_text() for page in reader.pages)
+
+	assert len(reader.pages) >= 3
+	assert "Paragraph 1:" in text
+	assert "Paragraph 12:" in text
+
+
 def test_render_case_pdf_escapes_special_characters_without_leaking_xml_entities() -> None:
 	text = _pdf_text(render_case_pdf(_case(), execution=None))
 	assert "&amp;" not in text

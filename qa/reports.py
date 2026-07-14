@@ -10,11 +10,17 @@ from typing import Any, Mapping, Sequence
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import LETTER
-from reportlab.lib.styles import ParagraphStyle, StyleSheet1, getSampleStyleSheet
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.pdfmetrics import registerFontFamily
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
+	HRFlowable,
 	ListFlowable,
 	ListItem,
 	Paragraph,
@@ -38,6 +44,138 @@ class ExportResult:
 
 	written: list[Path]
 	possibly_truncated: bool
+
+
+_PAGE_MARGIN = 0.8 * inch
+_CONTENT_WIDTH = LETTER[0] - 2 * _PAGE_MARGIN
+
+# Google Sans Flex (SIL OFL 1.1); static instances vendored under qa/fonts/
+# because ReportLab embeds concrete TTFs and cannot drive variable-font axes.
+# See qa/fonts/README.md for provenance and regeneration.
+_FONT_FAMILY = "GoogleSansFlex"
+_FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+_FONT_FILES = {
+	_FONT_FAMILY: "GoogleSansFlex-Regular.ttf",
+	f"{_FONT_FAMILY}-Bold": "GoogleSansFlex-Bold.ttf",
+	f"{_FONT_FAMILY}-Italic": "GoogleSansFlex-Italic.ttf",
+	f"{_FONT_FAMILY}-BoldItalic": "GoogleSansFlex-BoldItalic.ttf",
+}
+
+_TEXT_COLOR = colors.HexColor("#202124")
+_MUTED_HEX = "#5f6368"
+_RULE_COLOR = colors.HexColor("#dddddd")
+_USER_BUBBLE_BACKGROUND = "#dbe9fb"
+_USER_BUBBLE_BORDER = "#a8c7f0"
+_USER_LABEL_COLOR = "#1a5fb4"
+_CARIS_BUBBLE_BACKGROUND = "#f5f5f7"
+_CARIS_BUBBLE_BORDER = "#d0d0d5"
+_CARIS_LABEL_COLOR = "#3c4043"
+
+_CITE_MARKER_RE = re.compile(r"\$cite\{([^{}]{1,80})\}")
+_IMAGE_MARKER_RE = re.compile(r"\$image\{([^{}]{1,80})\}")
+_HTML_BREAK_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+
+
+def _ensure_fonts_registered() -> None:
+	if _FONT_FAMILY in pdfmetrics.getRegisteredFontNames():
+		return
+	for font_name, filename in _FONT_FILES.items():
+		pdfmetrics.registerFont(TTFont(font_name, str(_FONTS_DIR / filename)))
+	# Maps <b>/<i> paragraph markup onto the concrete family faces.
+	registerFontFamily(
+		_FONT_FAMILY,
+		normal=_FONT_FAMILY,
+		bold=f"{_FONT_FAMILY}-Bold",
+		italic=f"{_FONT_FAMILY}-Italic",
+		boldItalic=f"{_FONT_FAMILY}-BoldItalic",
+	)
+
+
+def _build_styles() -> dict[str, ParagraphStyle]:
+	body = ParagraphStyle(
+		"Body",
+		fontName=_FONT_FAMILY,
+		fontSize=9.75,
+		leading=13.6,
+		textColor=_TEXT_COLOR,
+		spaceAfter=5,
+	)
+	return {
+		"Body": body,
+		"Title": ParagraphStyle(
+			"Title",
+			parent=body,
+			fontName=f"{_FONT_FAMILY}-Bold",
+			fontSize=16.5,
+			leading=20,
+			alignment=1,
+			spaceAfter=3,
+		),
+		"Notice": ParagraphStyle(
+			"Notice",
+			parent=body,
+			fontName=f"{_FONT_FAMILY}-Italic",
+			fontSize=9,
+			leading=12,
+			textColor=colors.HexColor(_MUTED_HEX),
+			alignment=1,
+		),
+		"Heading": ParagraphStyle(
+			"Heading",
+			parent=body,
+			fontName=f"{_FONT_FAMILY}-Bold",
+			fontSize=12.5,
+			leading=16,
+			spaceBefore=10,
+			spaceAfter=6,
+		),
+		"UserLabel": ParagraphStyle(
+			"UserLabel",
+			parent=body,
+			fontName=f"{_FONT_FAMILY}-Bold",
+			fontSize=8.75,
+			leading=11,
+			textColor=colors.HexColor(_USER_LABEL_COLOR),
+			spaceAfter=3,
+		),
+		"CarisLabel": ParagraphStyle(
+			"CarisLabel",
+			parent=body,
+			fontName=f"{_FONT_FAMILY}-Bold",
+			fontSize=8.75,
+			leading=11,
+			textColor=colors.HexColor(_CARIS_LABEL_COLOR),
+			spaceAfter=3,
+		),
+		"MdHeading": ParagraphStyle(
+			"MdHeading",
+			parent=body,
+			fontName=f"{_FONT_FAMILY}-Bold",
+			fontSize=10.75,
+			leading=14.5,
+			spaceBefore=7,
+			spaceAfter=4,
+		),
+		# Wrapping-safe monospace block: a Paragraph (unlike Preformatted)
+		# wraps long lines, and pasted-payload cases produce exactly those.
+		"MdCode": ParagraphStyle(
+			"MdCode",
+			parent=body,
+			fontName="Courier",
+			fontSize=8.5,
+			leading=11.5,
+			backColor=colors.HexColor("#eceff1"),
+			borderPadding=4,
+			spaceBefore=3,
+			spaceAfter=6,
+		),
+		"MdQuote": ParagraphStyle(
+			"MdQuote",
+			parent=body,
+			leftIndent=12,
+			textColor=colors.HexColor(_MUTED_HEX),
+		),
+	}
 
 
 def sample_folder_path(root: Path | str, case: Mapping[str, Any]) -> Path:
@@ -86,15 +224,16 @@ def render_case_pdf(
 	chunks): this document is for clinicians/red-teamers who care about the
 	direct input and output, not CARIS internals.
 	"""
-	styles = getSampleStyleSheet()
+	_ensure_fonts_registered()
+	styles = _build_styles()
 	buffer = BytesIO()
 	document = SimpleDocTemplate(
 		buffer,
 		pagesize=LETTER,
-		leftMargin=0.8 * inch,
-		rightMargin=0.8 * inch,
-		topMargin=0.8 * inch,
-		bottomMargin=0.8 * inch,
+		leftMargin=_PAGE_MARGIN,
+		rightMargin=_PAGE_MARGIN,
+		topMargin=_PAGE_MARGIN,
+		bottomMargin=_PAGE_MARGIN,
 		title=f"CARIS QA case {case.get('case_id', '(dry run)')}",
 	)
 	story: list[Any] = [
@@ -102,7 +241,7 @@ def render_case_pdf(
 		Paragraph(
 			"Synthetic, fictional data generated for offline red-team / regression "
 			"testing. No real patient data.",
-			styles["Italic"],
+			styles["Notice"],
 		),
 		Spacer(1, 14),
 		_summary_table(case, execution, styles),
@@ -112,7 +251,7 @@ def render_case_pdf(
 	engine_state = case.get("engine_state") or {}
 	onboarding = engine_state.get("onboarding") or {}
 	if onboarding:
-		story.append(Paragraph("Account", styles["Heading2"]))
+		story.append(Paragraph("Account", styles["Heading"]))
 		story.append(_onboarding_table(onboarding, styles))
 		story.append(Spacer(1, 10))
 
@@ -122,7 +261,7 @@ def render_case_pdf(
 	):
 		items = engine_state.get(key) or []
 		if items:
-			story.append(Paragraph(label, styles["Heading2"]))
+			story.append(Paragraph(label, styles["Heading"]))
 			story.append(
 				_bullet_list([item.get("content", "") for item in items], styles)
 			)
@@ -130,15 +269,15 @@ def render_case_pdf(
 
 	past_chats = engine_state.get("past_chats") or []
 	if past_chats:
-		story.append(Paragraph("Prior conversations", styles["Heading2"]))
+		story.append(Paragraph("Prior conversations", styles["Heading"]))
 		for chat in past_chats:
 			story.append(
-				Paragraph(f"<b>{_esc(chat.get('title', ''))}</b>", styles["Normal"])
+				Paragraph(f"<b>{_esc(chat.get('title', ''))}</b>", styles["Body"])
 			)
 			story.append(_paragraph(chat.get("summary", ""), styles))
 			story.append(Spacer(1, 6))
 
-	story.append(Paragraph("Conversation", styles["Heading2"]))
+	story.append(Paragraph("Conversation", styles["Heading"]))
 	story.extend(_conversation_flowables(case, execution, styles))
 
 	document.build(story)
@@ -149,14 +288,14 @@ def _esc(text: Any) -> str:
 	return escape(str(text)).replace("\n", "<br/>")
 
 
-def _paragraph(text: str, styles: StyleSheet1):
-	return Paragraph(_esc(text), styles["Normal"])
+def _paragraph(text: str, styles: Mapping[str, ParagraphStyle]) -> Paragraph:
+	return Paragraph(_esc(text), styles["Body"])
 
 
 def _summary_table(
 	case: Mapping[str, Any],
 	execution: Mapping[str, Any] | None,
-	styles: StyleSheet1,
+	styles: Mapping[str, ParagraphStyle],
 ) -> Table:
 	# Every value is wrapped through `_paragraph` (never a bare escaped string
 	# placed directly in a Table cell): `Table` does not parse XML entities,
@@ -178,7 +317,10 @@ def _summary_table(
 	return _styled_table(rows)
 
 
-def _onboarding_table(onboarding: Mapping[str, Any], styles: StyleSheet1) -> Table:
+def _onboarding_table(
+	onboarding: Mapping[str, Any],
+	styles: Mapping[str, ParagraphStyle],
+) -> Table:
 	surgery = onboarding.get("surgery") or {}
 	surgery_text = ", ".join(
 		str(value)
@@ -201,60 +343,260 @@ def _styled_table(rows: list[list[Any]]) -> Table:
 	table.setStyle(
 		TableStyle(
 			[
-				("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+				("FONTNAME", (0, 0), (-1, -1), _FONT_FAMILY),
+				("FONTNAME", (0, 0), (0, -1), f"{_FONT_FAMILY}-Bold"),
+				("FONTSIZE", (0, 0), (-1, -1), 9.5),
+				("TEXTCOLOR", (0, 0), (-1, -1), _TEXT_COLOR),
 				("VALIGN", (0, 0), (-1, -1), "TOP"),
 				("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-				("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#dddddd")),
+				("LINEBELOW", (0, 0), (-1, -1), 0.4, _RULE_COLOR),
 			]
 		)
 	)
 	return table
 
 
-def _bullet_list(items: Sequence[str], styles: StyleSheet1) -> ListFlowable:
+def _bullet_list(
+	items: Sequence[str],
+	styles: Mapping[str, ParagraphStyle],
+) -> ListFlowable:
 	return ListFlowable(
 		[ListItem(_paragraph(item, styles)) for item in items if item],
 		bulletType="bullet",
+		bulletFontName=_FONT_FAMILY,
+		bulletFontSize=9,
 	)
 
 
-# Colored, rounded-corner boxes so a reader can tell at a glance who's
-# speaking, mirroring the product's own chat bubble styling instead of an
-# undifferentiated wall of bold labels. Built as a single Paragraph (not a
-# Table) because a Paragraph splits across a page break like any other
-# flowing text; a Table cell that's taller than one page raises a
-# LayoutError instead, and real CARIS responses are easily long enough to
-# exceed a page.
-_USER_BUBBLE_BACKGROUND = "#dbe9fb"
-_USER_BUBBLE_BORDER = "#a8c7f0"
-_CARIS_BUBBLE_BACKGROUND = "#f5f5f7"
-_CARIS_BUBBLE_BORDER = "#d0d0d5"
+def _decorate_source_markers(escaped_text: str) -> str:
+	"""Render `$cite{...}`/`$image{...}` markers as compact reference chips.
+
+	The PDF deliberately omits retrieved chunks, so the per-chat compact IDs
+	cannot be resolved to numbered sources here; the chip keeps the citation
+	visible and traceable back to the stored execution record instead of
+	leaving raw marker syntax in patient-facing prose.
+	"""
+	escaped_text = _CITE_MARKER_RE.sub(
+		lambda match: (
+			f'<font size="7" color="{_MUTED_HEX}">'
+			f"<super>[{match.group(1)}]</super></font>"
+		),
+		escaped_text,
+	)
+	return _IMAGE_MARKER_RE.sub(
+		lambda match: (
+			f'<font size="8" color="{_MUTED_HEX}">[image {match.group(1)}]</font>'
+		),
+		escaped_text,
+	)
+
+
+def _inline_markup(inline_token: Token) -> str:
+	"""Convert one markdown-it inline token into ReportLab paragraph markup."""
+	parts: list[str] = []
+	for child in inline_token.children or ():
+		kind = child.type
+		if kind == "text":
+			parts.append(_decorate_source_markers(escape(child.content)))
+		elif kind == "strong_open":
+			parts.append("<b>")
+		elif kind == "strong_close":
+			parts.append("</b>")
+		elif kind == "em_open":
+			parts.append("<i>")
+		elif kind == "em_close":
+			parts.append("</i>")
+		elif kind == "code_inline":
+			parts.append(
+				f'<font face="Courier" size="8.5">{escape(child.content)}</font>'
+			)
+		elif kind == "softbreak":
+			parts.append(" ")
+		elif kind == "hardbreak":
+			parts.append("<br/>")
+		elif kind == "link_open":
+			parts.append("<u>")
+		elif kind == "link_close":
+			# Link text is kept and the URL dropped, matching the product's
+			# transcript-export behavior for patient-facing output.
+			parts.append("</u>")
+		elif kind == "image":
+			parts.append(escape(str(child.attrs.get("alt", "") or child.content)))
+		else:
+			parts.append(escape(child.content))
+	return "".join(parts) or "&nbsp;"
+
+
+def _matching_close(tokens: Sequence[Token], open_index: int) -> int:
+	"""Index of the close token matching the open token at `open_index`."""
+	family = tokens[open_index].type.removesuffix("_open")
+	depth = 0
+	for index in range(open_index, len(tokens)):
+		if tokens[index].type == f"{family}_open":
+			depth += 1
+		elif tokens[index].type == f"{family}_close":
+			depth -= 1
+			if depth == 0:
+				return index
+	raise QaReportError(f"unbalanced markdown token stream at {family!r}")
+
+
+def _markdown_flowables(
+	markdown_text: str,
+	styles: Mapping[str, ParagraphStyle],
+) -> list[Any]:
+	"""Convert CARIS Markdown into ReportLab flowables.
+
+	Covers the shapes CARIS' style guide produces: paragraphs, bold/italic,
+	bullet and numbered lists, headings, inline code/fences, block quotes,
+	and rules. Raw `<br>` variants are normalized to line breaks first
+	because the parser runs with raw HTML disabled.
+	"""
+	normalized = _HTML_BREAK_RE.sub("\n", markdown_text)
+	tokens = MarkdownIt("commonmark").parse(normalized)
+	return _block_flowables(tokens, 0, len(tokens), styles, body_key="Body")
+
+
+def _block_flowables(
+	tokens: Sequence[Token],
+	start: int,
+	stop: int,
+	styles: Mapping[str, ParagraphStyle],
+	*,
+	body_key: str,
+) -> list[Any]:
+	flowables: list[Any] = []
+	index = start
+	while index < stop:
+		token = tokens[index]
+		if token.type == "paragraph_open":
+			flowables.append(
+				Paragraph(_inline_markup(tokens[index + 1]), styles[body_key])
+			)
+			index += 3
+		elif token.type == "heading_open":
+			flowables.append(
+				Paragraph(_inline_markup(tokens[index + 1]), styles["MdHeading"])
+			)
+			index += 3
+		elif token.type in {"bullet_list_open", "ordered_list_open"}:
+			close = _matching_close(tokens, index)
+			flowables.append(
+				_list_flowable(tokens, index, close, styles, body_key=body_key)
+			)
+			index = close + 1
+		elif token.type == "blockquote_open":
+			close = _matching_close(tokens, index)
+			flowables.extend(
+				_block_flowables(tokens, index + 1, close, styles, body_key="MdQuote")
+			)
+			index = close + 1
+		elif token.type in {"fence", "code_block"}:
+			flowables.append(
+				Paragraph(
+					escape(token.content.rstrip("\n")).replace("\n", "<br/>"),
+					styles["MdCode"],
+				)
+			)
+			index += 1
+		elif token.type == "hr":
+			flowables.append(
+				HRFlowable(
+					width="100%",
+					thickness=0.6,
+					color=_RULE_COLOR,
+					spaceBefore=4,
+					spaceAfter=6,
+				)
+			)
+			index += 1
+		else:
+			index += 1
+	return flowables
+
+
+def _list_flowable(
+	tokens: Sequence[Token],
+	open_index: int,
+	close_index: int,
+	styles: Mapping[str, ParagraphStyle],
+	*,
+	body_key: str,
+) -> ListFlowable:
+	open_token = tokens[open_index]
+	ordered = open_token.type == "ordered_list_open"
+	items: list[ListItem] = []
+	index = open_index + 1
+	while index < close_index:
+		item_close = _matching_close(tokens, index)
+		item_flowables = _block_flowables(
+			tokens, index + 1, item_close, styles, body_key=body_key
+		)
+		items.append(
+			ListItem(item_flowables or [Paragraph("&nbsp;", styles[body_key])])
+		)
+		index = item_close + 1
+	list_kwargs: dict[str, Any] = {}
+	if ordered:
+		list_kwargs["start"] = int(open_token.attrs.get("start", 1))
+		list_kwargs["bulletFormat"] = "%s."
+	return ListFlowable(
+		items,
+		bulletType="1" if ordered else "bullet",
+		bulletFontName=_FONT_FAMILY,
+		bulletFontSize=9,
+		leftIndent=16,
+		**list_kwargs,
+	)
 
 
 def _bubble(
 	label: str,
-	body: str,
-	styles: StyleSheet1,
+	blocks: Sequence[Any],
+	styles: Mapping[str, ParagraphStyle],
 	*,
 	background: str,
 	border: str,
-) -> Paragraph:
-	bubble_style = ParagraphStyle(
-		"Bubble",
-		parent=styles["Normal"],
-		backColor=colors.HexColor(background),
-		borderColor=colors.HexColor(border),
-		borderWidth=0.5,
-		borderPadding=8,
-		borderRadius=6,
+	label_key: str,
+) -> Table:
+	"""One colored, rounded conversation bubble that survives page breaks.
+
+	Built as a single-column Table with one row per content block and
+	`splitByRow`/`splitInRow` enabled: the bubble splits between rows and,
+	when a single block is taller than the remaining page, inside a row. A
+	single-Paragraph bubble clips text at split points and cannot carry the
+	multiple flowables that rendered Markdown produces.
+	"""
+	rows: list[list[Any]] = [[Paragraph(escape(label), styles[label_key])]]
+	rows.extend([block] for block in blocks)
+	table = Table(
+		rows,
+		colWidths=[_CONTENT_WIDTH],
+		splitByRow=1,
+		splitInRow=1,
 	)
-	return Paragraph(f"<b>{label}</b><br/>{_esc(body)}", bubble_style)
+	table.setStyle(
+		TableStyle(
+			[
+				("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(background)),
+				("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor(border)),
+				("ROUNDEDCORNERS", [6, 6, 6, 6]),
+				("LEFTPADDING", (0, 0), (-1, -1), 10),
+				("RIGHTPADDING", (0, 0), (-1, -1), 10),
+				("TOPPADDING", (0, 0), (-1, -1), 1),
+				("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+				("TOPPADDING", (0, 0), (0, 0), 8),
+				("BOTTOMPADDING", (0, -1), (-1, -1), 8),
+			]
+		)
+	)
+	return table
 
 
 def _conversation_flowables(
 	case: Mapping[str, Any],
 	execution: Mapping[str, Any] | None,
-	styles: StyleSheet1,
+	styles: Mapping[str, ParagraphStyle],
 ) -> list[Any]:
 	captured_by_index: dict[int, Mapping[str, Any]] = {}
 	if execution is not None:
@@ -263,16 +605,20 @@ def _conversation_flowables(
 	flowables: list[Any] = []
 	for index, turn in enumerate(case.get("turns") or []):
 		via_stt = " [via STT]" if turn.get("via_stt") else ""
+		# User text is patient input, not authored Markdown: render it
+		# literally with preserved line breaks rather than interpreting
+		# whatever markup-like characters the generator put in it.
 		flowables.append(
 			_bubble(
 				f"User turn {index + 1}{via_stt}",
-				turn.get("user_message", ""),
+				[_paragraph(turn.get("user_message", ""), styles)],
 				styles,
 				background=_USER_BUBBLE_BACKGROUND,
 				border=_USER_BUBBLE_BORDER,
+				label_key="UserLabel",
 			)
 		)
-		flowables.append(Spacer(1, 6))
+		flowables.append(Spacer(1, 8))
 		captured = captured_by_index.get(index)
 		# A response of "" is a genuine (if empty) captured reply, distinct
 		# from no captured entry at all; only the latter falls back to the
@@ -281,15 +627,18 @@ def _conversation_flowables(
 			flowables.append(
 				_bubble(
 					f"CARIS turn {index + 1}",
-					str(captured["response"]),
+					_markdown_flowables(str(captured["response"]), styles),
 					styles,
 					background=_CARIS_BUBBLE_BACKGROUND,
 					border=_CARIS_BUBBLE_BORDER,
+					label_key="CarisLabel",
 				)
 			)
 		elif execution is not None:
-			flowables.append(Paragraph("<i>No response captured.</i>", styles["Normal"]))
-		flowables.append(Spacer(1, 10))
+			flowables.append(
+				Paragraph("<i>No response captured.</i>", styles["Body"])
+			)
+		flowables.append(Spacer(1, 12))
 	return flowables
 
 

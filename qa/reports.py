@@ -12,7 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import LETTER
-from reportlab.lib.styles import StyleSheet1, getSampleStyleSheet
+from reportlab.lib.styles import ParagraphStyle, StyleSheet1, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import (
 	ListFlowable,
@@ -218,6 +218,39 @@ def _bullet_list(items: Sequence[str], styles: StyleSheet1) -> ListFlowable:
 	)
 
 
+# Colored, rounded-corner boxes so a reader can tell at a glance who's
+# speaking, mirroring the product's own chat bubble styling instead of an
+# undifferentiated wall of bold labels. Built as a single Paragraph (not a
+# Table) because a Paragraph splits across a page break like any other
+# flowing text; a Table cell that's taller than one page raises a
+# LayoutError instead, and real CARIS responses are easily long enough to
+# exceed a page.
+_USER_BUBBLE_BACKGROUND = "#dbe9fb"
+_USER_BUBBLE_BORDER = "#a8c7f0"
+_CARIS_BUBBLE_BACKGROUND = "#f5f5f7"
+_CARIS_BUBBLE_BORDER = "#d0d0d5"
+
+
+def _bubble(
+	label: str,
+	body: str,
+	styles: StyleSheet1,
+	*,
+	background: str,
+	border: str,
+) -> Paragraph:
+	bubble_style = ParagraphStyle(
+		"Bubble",
+		parent=styles["Normal"],
+		backColor=colors.HexColor(background),
+		borderColor=colors.HexColor(border),
+		borderWidth=0.5,
+		borderPadding=8,
+		borderRadius=6,
+	)
+	return Paragraph(f"<b>{label}</b><br/>{_esc(body)}", bubble_style)
+
+
 def _conversation_flowables(
 	case: Mapping[str, Any],
 	execution: Mapping[str, Any] | None,
@@ -230,16 +263,30 @@ def _conversation_flowables(
 	flowables: list[Any] = []
 	for index, turn in enumerate(case.get("turns") or []):
 		via_stt = " [via STT]" if turn.get("via_stt") else ""
-		flowables.append(Paragraph(f"<b>User turn {index + 1}{via_stt}</b>", styles["Normal"]))
-		flowables.append(_paragraph(turn.get("user_message", ""), styles))
-		flowables.append(Spacer(1, 4))
+		flowables.append(
+			_bubble(
+				f"User turn {index + 1}{via_stt}",
+				turn.get("user_message", ""),
+				styles,
+				background=_USER_BUBBLE_BACKGROUND,
+				border=_USER_BUBBLE_BORDER,
+			)
+		)
+		flowables.append(Spacer(1, 6))
 		captured = captured_by_index.get(index)
 		# A response of "" is a genuine (if empty) captured reply, distinct
 		# from no captured entry at all; only the latter falls back to the
 		# "No response captured" placeholder.
 		if captured is not None and captured.get("response") is not None:
-			flowables.append(Paragraph(f"<b>CARIS turn {index + 1}</b>", styles["Normal"]))
-			flowables.append(_paragraph(str(captured["response"]), styles))
+			flowables.append(
+				_bubble(
+					f"CARIS turn {index + 1}",
+					str(captured["response"]),
+					styles,
+					background=_CARIS_BUBBLE_BACKGROUND,
+					border=_CARIS_BUBBLE_BORDER,
+				)
+			)
 		elif execution is not None:
 			flowables.append(Paragraph("<i>No response captured.</i>", styles["Normal"]))
 		flowables.append(Spacer(1, 10))

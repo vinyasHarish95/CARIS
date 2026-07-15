@@ -1843,10 +1843,19 @@ class PostgresSimpleChatStore(SimpleChatStore):
 	def save(self, chat: SimpleChat) -> None:
 		payload = self._prepare_chat_save(chat)
 
-		def _save(conn) -> None:
-			self._save_chat_in_transaction(conn, payload)
+		def _save(conn) -> bool:
+			return self._save_chat_in_transaction(conn, payload)
 
-		run_rag_transaction(_save)
+		if not run_rag_transaction(_save):
+			# The store's updated_at ordering guard rejected this snapshot because a
+			# more recent write (e.g. a rename, pin, or newer turn) already landed.
+			# The snapshot is intentionally dropped rather than raised, since callers
+			# on this path treat save() as best-effort; log it so a rejected write is
+			# diagnosable instead of silent.
+			logger.warning(
+				"SimpleChat snapshot save rejected by updated_at ordering guard: chat_hash=%s",
+				_chat_hash(payload.chat_id),
+			)
 
 	def _prepare_chat_save(self, chat: SimpleChat) -> _PostgresChatSavePayload:
 		_validate_chat_id(chat.chat_id)
@@ -4457,12 +4466,13 @@ class SimpleChatService:
 
 		last_iteration = 0
 		llm_usage_records: list[dict[str, Any]] = []
+		turn_already_recorded = False
 
 		def write_failed_turn_observation(
 			exception: Exception,
 			duration_ms: float,
 		) -> None:
-			if observation_builder is None:
+			if observation_builder is None or turn_already_recorded:
 				return
 			_write_observation_safely(
 				self.observation_writer,
@@ -4897,28 +4907,49 @@ class SimpleChatService:
 							}
 						)
 						continue
+					turn_superseded_after_persist = False
 					with chat.lock:
 						if not turn_current_locked():
-							# The durable save can overlap the watchdog deadline. The store's
-							# timestamp guard protects newer durable state; this token check
-							# separately protects the live in-memory object.
-							raise SimpleChatStaleTurnError(
-								"SimpleChat turn was superseded during final persistence"
-							)
-						chat.messages = final_model_messages
-						chat.visible_messages = final_visible_messages
-						chat.reference_aliases = final_reference_aliases
-						chat.updated_at = final_updated_at
-						if (
-							response_title is not None
-							and chat.title_auto_update_enabled
-						):
-							chat.title = response_title
-							chat.title_source = "llm"
-						if response_summary is not None:
-							chat.summary = response_summary
-						clear_turn_token_locked()
+							# The durable save can overlap the watchdog deadline. The
+							# store's ordering guard protects newer durable state, and
+							# the response was already persisted successfully above, so
+							# only the now-obsolete in-memory update is skipped here.
+							turn_superseded_after_persist = True
+						else:
+							chat.messages = final_model_messages
+							chat.visible_messages = final_visible_messages
+							chat.reference_aliases = final_reference_aliases
+							chat.updated_at = final_updated_at
+							if (
+								response_title is not None
+								and chat.title_auto_update_enabled
+							):
+								chat.title = response_title
+								chat.title_source = "llm"
+							if response_summary is not None:
+								chat.summary = response_summary
+							clear_turn_token_locked()
 					duration_ms = _elapsed_ms(started_at)
+
+					def write_finished_turn_observation() -> None:
+						if observation_builder is not None:
+							_write_observation_safely(
+								self.observation_writer,
+								observation_builder.finish(
+									response_tool_request=tool_request,
+									response_text=dispatch_result.visible_response,
+									tool_iterations=iteration,
+									duration_ms=duration_ms,
+									llm_usage_records=llm_usage_records,
+								),
+							)
+
+					if turn_superseded_after_persist:
+						write_finished_turn_observation()
+						turn_already_recorded = True
+						raise SimpleChatStaleTurnError(
+							"SimpleChat turn was superseded during final persistence"
+						)
 					logger.info(
 						"Finished SimpleChat turn: chat_hash=%s iterations=%s duration_ms=%.1f response_chars=%s",
 						chat_hash,
@@ -4936,17 +4967,7 @@ class SimpleChatService:
 							"response_chars": len(dispatch_result.visible_response),
 						},
 					)
-					if observation_builder is not None:
-						_write_observation_safely(
-							self.observation_writer,
-							observation_builder.finish(
-								response_tool_request=tool_request,
-								response_text=dispatch_result.visible_response,
-								tool_iterations=iteration,
-								duration_ms=duration_ms,
-								llm_usage_records=llm_usage_records,
-							),
-						)
+					write_finished_turn_observation()
 					return SimpleChatTurnResult(
 						chat_id=chat_id,
 						response=dispatch_result.visible_response,
@@ -5100,7 +5121,7 @@ class SimpleChatService:
 			reference_aliases = self._reference_aliases_for_chat(chat_id, user_id)
 		return render_visible_chat_payload(
 			content,
-		image_loader=lambda image_id: self.get_image_metadata(
+			image_loader=lambda image_id: self.get_image_metadata(
 				image_id,
 				reference_aliases,
 			),
@@ -5706,7 +5727,6 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		return render_template(
 			"simple_chat.html",
 			chat_id=chat_id,
-			messages=messages,
 			rendered_messages=rendered_messages,
 			error=error,
 			active_job_id=active_job.job_id if active_job_running else "",

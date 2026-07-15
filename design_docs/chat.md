@@ -67,7 +67,12 @@ where the user is already focused, rather than at the top of a long transcript.
 Full chat snapshots are ordered by `updated_at` during Postgres upsert. A late
 worker's older snapshot cannot replace a newer turn's model history or visible
 messages, and final persistence also rechecks the process-local turn token
-before updating live in-memory state.
+before updating live in-memory state. Best-effort mid-turn snapshot saves that
+the ordering guard rejects are logged rather than dropped silently. If the
+turn-token recheck finds the turn superseded only after the final response was
+already durably saved, the in-memory chat object is left untouched (a newer
+turn owns it) but the turn's observability record still reflects the successful
+save rather than a failure.
 
 SimpleChat product state is Postgres-backed in normal application wiring. The
 in-memory store remains available only for narrow tests or explicit injection.

@@ -1645,6 +1645,62 @@ def test_simple_chat_does_not_overwrite_new_turn_after_final_save_cancel(
 		]
 
 
+def test_simple_chat_records_finished_observation_when_final_save_wins_race(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	save_started = threading.Event()
+	release_save = threading.Event()
+	observations = []
+	service = SimpleChatService(
+		llm_responder=lambda _messages: _response_to_user_json("Old answer."),
+		observation_writer=observations.append,
+	)
+
+	def blocking_save(*args, **kwargs) -> None:
+		del args, kwargs
+		save_started.set()
+		assert release_save.wait(timeout=5)
+
+	monkeypatch.setattr(service, "_save_final_turn_snapshot", blocking_save)
+	exceptions: list[Exception] = []
+
+	def run_old_turn() -> None:
+		try:
+			service.handle_user_message(
+				"final-save-observation-race-chat",
+				"Old question",
+				turn_token="old-turn",
+				deadline_at=time.time() + 60.0,
+			)
+		except Exception as exc:
+			exceptions.append(exc)
+
+	thread = threading.Thread(target=run_old_turn)
+	thread.start()
+	assert save_started.wait(timeout=5)
+
+	service.cancel_active_turn("final-save-observation-race-chat", None, "old-turn")
+	service._set_active_turn_token(  # noqa: SLF001
+		"final-save-observation-race-chat", "new-turn"
+	)
+
+	release_save.set()
+	thread.join(timeout=5)
+
+	assert not thread.is_alive()
+	assert len(exceptions) == 1
+	assert isinstance(exceptions[0], SimpleChatStaleTurnError)
+	# The final response was already durably saved before the turn was found
+	# superseded, so the observation must reflect that success, not a failure.
+	assert len(observations) == 1
+	assert observations[0].status == "finished"
+	assert observations[0].response is not None
+	assert observations[0].response.text == "Old answer."
+
+
 def test_simple_chat_injects_global_memory_into_llm_instructions() -> None:
 	user_id = "1" * 64
 	memory_store = GlobalMemoryStore()
@@ -2367,7 +2423,7 @@ def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() ->
 		drop_rag_schema(TEST_TABLES)
 
 
-def test_postgres_simple_chat_store_rejects_older_full_snapshot() -> None:
+def test_postgres_simple_chat_store_rejects_older_full_snapshot(caplog) -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)
 	try:
@@ -2394,13 +2450,15 @@ def test_postgres_simple_chat_store_rejects_older_full_snapshot() -> None:
 			older = simple_chat_module._snapshot_chat_for_save(chat)  # noqa: SLF001
 
 		store.save(newer)
-		store.save(older)
+		with caplog.at_level(logging.WARNING, logger="backend.simple_chat"):
+			store.save(older)
 
 		restored = store.get("snapshot-order-chat", user.user_id)
 		assert restored is not None
 		assert restored.visible_messages == newer.visible_messages
 		assert restored.messages == newer.messages
 		assert restored.updated_at == pytest.approx(newer.updated_at, abs=0.001)
+		assert "snapshot save rejected by updated_at ordering guard" in caplog.text
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

@@ -110,6 +110,7 @@ from config import (
 	WAITRESS_THREADS_DEFAULT,
 	WAITRESS_THREADS_ENV,
 )
+from version import CARIS_VERSION
 
 
 DEFAULT_HOST = "127.0.0.1"
@@ -355,6 +356,7 @@ def create_app(
 			"fast_track_enabled": app.config["CARIS_FAST_TRACK_ENABLED"],
 			"voice_enabled": app.config["CARIS_VOICE_ENABLED"],
 			"contact_email": CONTACT_EMAIL,
+			"caris_version": CARIS_VERSION,
 		}
 
 	@app.after_request

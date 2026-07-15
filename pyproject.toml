@@ -2,10 +2,10 @@
 name = "caris"
 # IMPORTANT: Keep this exactly in sync with CARIS_VERSION in version.py.
 # Bump both values together for any release/substantive code-version change.
-version = "0.17.0"
+version = "0.17.2"
 description = "Connections and Adaptive Responses Information System: a retrieval-augmented assistant supporting older adults through the outpatient total joint replacement process."
 readme = "README.md"
-requires-python = "==3.13.13"
+requires-python = "==3.13.14"
 dependencies = [
     "annotated-types==0.7.0",
     "anyio==4.13.0",
@@ -48,7 +48,7 @@ dependencies = [
     "pdfminer-six==20260107",
     "pgvector==0.4.2",
     "phonenumbers==9.0.33",
-    "pillow==12.2.0",
+    "pillow==12.3.0",
     "pillow-heif==1.3.0",
     "pluggy==1.6.0",
     "psycopg==3.3.4",

@@ -343,6 +343,13 @@ md-checkbox {
 	padding: 10px 12px;
 }
 
+.notice,
+.status {
+	background: var(--caris-surface-container);
+	border: 1px solid var(--caris-border);
+	color: var(--caris-muted);
+}
+
 .notice-error,
 .error,
 .error-alert,
@@ -356,12 +363,6 @@ md-checkbox {
 	background: var(--caris-success-container);
 	border: 1px solid #a8dab5;
 	color: var(--caris-success);
-}
-
-.status {
-	background: var(--caris-surface-container);
-	border: 1px solid var(--caris-border);
-	color: var(--caris-muted);
 }
 
 .status-ok {
@@ -2850,6 +2851,13 @@ details[open] > summary::before {
 .caris-footer-links a {
 	color: inherit;
 	font-size: 0.9rem;
+}
+
+.caris-footer-version {
+	color: #5b6b7d;
+	font-size: 0.75rem;
+	margin: 8px 0 0;
+	text-align: center;
 }
 
 .legal-document {

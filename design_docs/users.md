@@ -276,7 +276,8 @@ client-side with the same `marked` + `DOMPurify` libraries the chat uses
 (`design_docs/system.md`). Both routes are public and are exempt from the
 `/agree` consent gate so they remain readable before a user has agreed; they are
 linked from the login, sign-up, fast-track, agreement, account, and home pages
-via a shared footer.
+via a shared footer. That footer also displays the running `CARIS_VERSION`
+below the links, so a deployment can be confirmed by simply reloading the page.
 
 Canonical version/effective-date metadata and the public contact address live in
 `config.py` (`TERMS_OF_SERVICE_VERSION`, `PRIVACY_POLICY_VERSION`, and

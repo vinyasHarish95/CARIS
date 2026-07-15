@@ -190,7 +190,10 @@ Turn observations are written once, in a terminal state: `finished`, `failed`,
 or `iteration_cap`. The `started` value remains in the database CHECK for
 compatibility with existing schemas, but the runtime does not persist
 in-progress rows. A watchdog-expired worker still writes a terminal `failed`
-observation when it returns so already-incurred tool and LLM usage is retained.
+observation when it returns so already-incurred tool and LLM usage is retained,
+unless the worker's final response had already been durably saved before the
+turn was found superseded, in which case that already-successful save is
+recorded as `finished` rather than `failed`.
 
 ```sql
 CREATE TABLE chat_turn_observations (

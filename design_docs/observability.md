@@ -186,6 +186,12 @@ CREATE TABLE phone_number_link_attempts (
 
 One row per user message/assistant response unit.
 
+Turn observations are written once, in a terminal state: `finished`, `failed`,
+or `iteration_cap`. The `started` value remains in the database CHECK for
+compatibility with existing schemas, but the runtime does not persist
+in-progress rows. A watchdog-expired worker still writes a terminal `failed`
+observation when it returns so already-incurred tool and LLM usage is retained.
+
 ```sql
 CREATE TABLE chat_turn_observations (
 	turn_id char(64) PRIMARY KEY,

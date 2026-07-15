@@ -1263,6 +1263,15 @@ md-checkbox {
 	display: none;
 }
 
+.job-progress-error {
+	background: var(--caris-error-container);
+	border-color: #f2b8b5;
+}
+
+.job-progress-error .job-status-text {
+	color: var(--caris-error);
+}
+
 .job-status-text {
 	color: var(--caris-muted);
 	font-size: 0.92rem;

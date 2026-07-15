@@ -21,6 +21,7 @@ from backend.transcription import (
 )
 import backend.tts as tts_module
 from backend.tts import EmptyTTSTextError, synthesize_speech
+from backend.llm import LLMStructuredResponse, LLMUsage
 from psycopg import sql
 from backend.entrypoint import create_app
 from backend.auth import create_user
@@ -37,6 +38,7 @@ from backend.rag import (
 	RetrievedChunk,
 	RetrievedDocument,
 	RetrievedDocumentChunk,
+	RetrievalInputError,
 	build_pdf_visual_asset,
 	connect_rag,
 	drop_observability_schema,
@@ -45,7 +47,12 @@ from backend.rag import (
 	load_pdf_visual_asset,
 	persist_pdf_visual_asset,
 )
-from backend.rag.pdf_assets import PdfChunkPageSource, PdfImageAsset, PdfRenderedPage
+from backend.rag.pdf_assets import (
+	PdfChunkPageSource,
+	PdfImageAsset,
+	PdfImageMetadata,
+	PdfRenderedPage,
+)
 from backend.simple_chat import (
 	PostgresSimpleChatStore,
 	SYSTEM_PROMPT,
@@ -1372,7 +1379,15 @@ def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> 
 	def responder(_messages):
 		responder_started.set()
 		assert responder_release.wait(timeout=5)
-		return _response_to_user_json("Too late.")
+		return LLMStructuredResponse(
+			output_text=_response_to_user_json("Too late."),
+			usage=LLMUsage(
+				model="gpt-test",
+				input_tokens=10,
+				output_tokens=5,
+				total_tokens=15,
+			),
+		)
 
 	class DetachedCopyStore(SimpleChatStore):
 		def __init__(self) -> None:
@@ -1419,7 +1434,12 @@ def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> 
 				lock=self._chat_lock,
 			)
 
-	service = SimpleChatService(store=DetachedCopyStore(), llm_responder=responder)
+	observations = []
+	service = SimpleChatService(
+		store=DetachedCopyStore(),
+		llm_responder=responder,
+		observation_writer=observations.append,
+	)
 	exceptions: list[Exception] = []
 
 	def run_turn() -> None:
@@ -1448,6 +1468,181 @@ def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> 
 	assert chat is not None
 	with chat.lock:
 		assert chat.visible_messages == [{"role": "user", "content": "Hi"}]
+	assert len(observations) == 1
+	assert observations[0].status == "failed"
+	assert observations[0].details["llm_usage"]["total"]["total_tokens"] == 15
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_simple_chat_records_completed_tool_call_after_cancel(
+	monkeypatch,
+	batched: bool,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	dispatch_started = threading.Event()
+	release_dispatch = threading.Event()
+
+	def blocking_rag_query(query, n_res):
+		del query, n_res
+		dispatch_started.set()
+		assert release_dispatch.wait(timeout=5)
+		return []
+
+	tool_call = {
+		"type": "rag_query",
+		"query": "wound drainage",
+		"range_start": 0,
+		"range_end": 1,
+		"document_name": None,
+		"document_filename": None,
+	}
+	request_data = (
+		{"type": "batch", "calls": [tool_call]}
+		if batched
+		else tool_call
+	)
+	observations = []
+	service = SimpleChatService(
+		dispatcher=SimpleChatToolDispatcher(rag_query=blocking_rag_query),
+		llm_responder=lambda _messages: json.dumps(request_data),
+		observation_writer=observations.append,
+	)
+	exceptions: list[Exception] = []
+
+	def run_turn() -> None:
+		try:
+			service.handle_user_message(
+				"stale-tool-chat",
+				"Please check this",
+				turn_token="old-turn",
+				deadline_at=time.time() + 60.0,
+			)
+		except Exception as exc:
+			exceptions.append(exc)
+
+	thread = threading.Thread(target=run_turn)
+	thread.start()
+	assert dispatch_started.wait(timeout=5)
+
+	service.cancel_active_turn("stale-tool-chat", None, "old-turn")
+	release_dispatch.set()
+	thread.join(timeout=5)
+
+	assert not thread.is_alive()
+	assert len(exceptions) == 1
+	assert isinstance(exceptions[0], SimpleChatStaleTurnError)
+	assert len(observations) == 1
+	assert observations[0].status == "failed"
+	assert len(observations[0].tool_calls) == 1
+	assert observations[0].tool_calls[0].tool_type == "rag_query"
+	assert observations[0].tool_calls[0].status == "finished"
+	assert (observations[0].tool_calls[0].batch_id is not None) is batched
+
+
+def test_simple_chat_records_failed_observation_when_cancelled_at_iteration_cap(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(simple_chat_module, "MAX_SIMPLE_CHAT_TOOL_ITERATIONS", 1)
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	tool_request = {
+		"type": "rag_query",
+		"query": "wound drainage",
+		"range_start": 0,
+		"range_end": 1,
+		"document_name": None,
+		"document_filename": None,
+	}
+	observations = []
+	service = SimpleChatService(
+		dispatcher=SimpleChatToolDispatcher(rag_query=lambda query, n_res: []),
+		llm_responder=lambda _messages: json.dumps(tool_request),
+		observation_writer=observations.append,
+	)
+	cancelled = False
+
+	def cancel_after_tool(status_message: str) -> None:
+		nonlocal cancelled
+		if status_message != (
+			"I did not find a matching source yet, so I'm checking another way..."
+		):
+			return
+		cancelled = True
+		service.cancel_active_turn("iteration-cap-cancel-chat", None, "old-turn")
+
+	with pytest.raises(SimpleChatStaleTurnError):
+		service.handle_user_message(
+			"iteration-cap-cancel-chat",
+			"Please check this",
+			progress_callback=cancel_after_tool,
+			turn_token="old-turn",
+			deadline_at=time.time() + 60.0,
+		)
+
+	assert cancelled is True
+	assert len(observations) == 1
+	assert observations[0].status == "failed"
+	assert len(observations[0].tool_calls) == 1
+	assert observations[0].tool_calls[0].tool_type == "rag_query"
+	assert observations[0].tool_calls[0].status == "finished"
+
+
+def test_simple_chat_does_not_overwrite_new_turn_after_final_save_cancel(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	save_started = threading.Event()
+	release_save = threading.Event()
+	service = SimpleChatService(
+		llm_responder=lambda _messages: _response_to_user_json("Old answer.")
+	)
+
+	def blocking_save(*args, **kwargs) -> None:
+		del args, kwargs
+		save_started.set()
+		assert release_save.wait(timeout=5)
+
+	monkeypatch.setattr(service, "_save_final_turn_snapshot", blocking_save)
+	exceptions: list[Exception] = []
+
+	def run_old_turn() -> None:
+		try:
+			service.handle_user_message(
+				"final-save-race-chat",
+				"Old question",
+				turn_token="old-turn",
+				deadline_at=time.time() + 60.0,
+			)
+		except Exception as exc:
+			exceptions.append(exc)
+
+	thread = threading.Thread(target=run_old_turn)
+	thread.start()
+	assert save_started.wait(timeout=5)
+
+	service.cancel_active_turn("final-save-race-chat", None, "old-turn")
+	service._set_active_turn_token("final-save-race-chat", "new-turn")  # noqa: SLF001
+	chat = service.get_chat("final-save-race-chat")
+	assert chat is not None
+	with chat.lock:
+		chat.visible_messages.append({"role": "user", "content": "New question"})
+
+	release_save.set()
+	thread.join(timeout=5)
+
+	assert not thread.is_alive()
+	assert len(exceptions) == 1
+	assert isinstance(exceptions[0], SimpleChatStaleTurnError)
+	with chat.lock:
+		assert chat.visible_messages == [
+			{"role": "user", "content": "Old question"},
+			{"role": "user", "content": "New question"},
+		]
 
 
 def test_simple_chat_injects_global_memory_into_llm_instructions() -> None:
@@ -2172,6 +2367,45 @@ def test_postgres_simple_chat_store_persists_chat_state_without_image_bytes() ->
 		drop_rag_schema(TEST_TABLES)
 
 
+def test_postgres_simple_chat_store_rejects_older_full_snapshot() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"snapshotorder",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		store = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES)
+		chat = store.get_or_create("snapshot-order-chat", user.user_id)
+		with chat.lock:
+			chat.visible_messages = [
+				{"role": "user", "content": "Newer user turn"},
+				{"role": "assistant", "content": "Newer answer"},
+			]
+			chat.messages = copy.deepcopy(chat.visible_messages)
+			chat.updated_at = chat.created_at + 20.0
+			newer = simple_chat_module._snapshot_chat_for_save(chat)  # noqa: SLF001
+			chat.visible_messages = [{"role": "user", "content": "Older turn"}]
+			chat.messages = copy.deepcopy(chat.visible_messages)
+			chat.updated_at = chat.created_at + 10.0
+			older = simple_chat_module._snapshot_chat_for_save(chat)  # noqa: SLF001
+
+		store.save(newer)
+		store.save(older)
+
+		restored = store.get("snapshot-order-chat", user.user_id)
+		assert restored is not None
+		assert restored.visible_messages == newer.visible_messages
+		assert restored.messages == newer.messages
+		assert restored.updated_at == pytest.approx(newer.updated_at, abs=0.001)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def test_pdf_visual_asset_store_round_trips_display_data_url() -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)
@@ -2810,6 +3044,37 @@ def test_dispatcher_passes_rag_query_document_filters() -> None:
 	}
 
 
+def test_dispatcher_returns_actionable_error_for_unknown_document_filter() -> None:
+	def invalid_filtered_query(
+		query,
+		n_res,
+		document_name=None,
+		document_filename=None,
+	):
+		del query, n_res, document_name, document_filename
+		raise RetrievalInputError(
+			"document_filename does not match any active document"
+		)
+
+	dispatcher = SimpleChatToolDispatcher(rag_query=invalid_filtered_query)
+	result = dispatcher.dispatch(
+		{
+			"type": "rag_query",
+			"query": "wound drainage",
+			"range_start": 0,
+			"range_end": 1,
+			"document_filename": "unknown-guide.pdf",
+		}
+	)
+	payload = json.loads(result.model_content)
+
+	assert payload["type"] == "tool_error"
+	assert payload["error_type"] == "SimpleChatToolInputError"
+	assert payload["message"] == (
+		"document_filename does not match any active document"
+	)
+
+
 def test_dispatcher_rejects_string_null_document_filters() -> None:
 	dispatcher = SimpleChatToolDispatcher(rag_query=lambda query, n_res: [])
 
@@ -2999,6 +3264,39 @@ def test_render_visible_payload_resolves_compact_refs(monkeypatch) -> None:
 	assert payload["citations"]["c1"]["chunk_id"] == chunk_id
 	assert payload["citations"]["c1"]["href"] == f"/simple_cite/{chunk_id}"
 	assert payload["images"]["img1"]["image_id"] == image.image_id
+
+
+def test_render_visible_payload_loads_image_metadata_without_full_bytes(
+	monkeypatch,
+) -> None:
+	image_id = "pdfimg_" + "a" * 64 + "_0"
+	monkeypatch.setattr(
+		simple_chat_module,
+		"load_pdf_visual_asset_metadata",
+		lambda requested_image_id, tables: PdfImageMetadata(
+			image_id=requested_image_id,
+			name="Figure 1",
+			mime_type="image/png",
+			width=640,
+			height=480,
+		),
+	)
+	service = SimpleChatService(
+		dispatcher=SimpleChatToolDispatcher(
+			visual_asset_loader=lambda requested_image_id: pytest.fail(
+				"chat rendering must not load full image bytes"
+			)
+		)
+	)
+
+	payload = service.render_visible_payload(f"See $image{{{image_id}}}.")
+
+	assert payload["images"][image_id] == {
+		"available": True,
+		"image_id": image_id,
+		"name": "Figure 1",
+		"type": "image",
+	}
 
 
 def test_dispatcher_marks_response_to_user_as_terminal() -> None:
@@ -3394,6 +3692,8 @@ def test_simple_chat_job_publishes_validated_partial_response() -> None:
 		poll_url = response.get_json()["poll_url"]
 		assert partial_ready.wait(5.0)
 		partial_response = client.get(poll_url)
+		partial_revision = partial_response.get_json()["render_rev"]
+		unchanged_response = client.get(f"{poll_url}?render_rev={partial_revision}")
 		finish_response.set()
 		final_response = _wait_for_job(client, poll_url)
 
@@ -3401,6 +3701,9 @@ def test_simple_chat_job_publishes_validated_partial_response() -> None:
 	partial_payload = partial_response.get_json()
 	assert partial_payload["partial_response"] == "Early answer."
 	assert partial_payload["status_message"] == "Finishing remaining steps..."
+	assert unchanged_response.status_code == 202
+	assert unchanged_response.get_json()["render_rev"] == partial_revision
+	assert unchanged_response.get_json()["rendered_messages"] is None
 	assert partial_payload["rendered_messages"] == [
 		{
 			"role": "user",
@@ -4077,7 +4380,7 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"<md-icon slot=\"icon\">close</md-icon>" in response.data
 	assert b"embedded=1" not in response.data
 	assert b"referenceViewerFrameHref" not in response.data
-	assert b"const POLL_INTERVAL_MS = 100;" in response.data
+	assert b"const POLL_INTERVAL_MS = 500;" in response.data
 	assert b"MAX_CONSECUTIVE_POLL_ERRORS" in response.data
 	assert b'form.dataset.busy === "true"' in response.data
 	assert b"currentBrowserTimeContext" in response.data
@@ -4660,6 +4963,30 @@ def test_tts_job_queue_rejects_empty_text() -> None:
 
 	with pytest.raises(SimpleChatInputError):
 		queue.enqueue("tts-chat", None, "   ")
+
+
+def test_tts_job_queue_evicts_terminal_audio_without_another_request() -> None:
+	service = SimpleChatService(
+		synthesizer=lambda text, *, voice=None, speed=None: b"audio"
+	)
+	queue = simple_chat_module.TTSJobQueue(
+		service,
+		max_workers=1,
+		retention_seconds=0.05,
+	)
+	assert queue._sweeper is None  # noqa: SLF001 - idle queues must not leak a thread.
+	job = queue.enqueue("tts-chat", None, "Hello there.")
+	_wait_for_queue_status(queue, job.job_id, "finished")
+
+	deadline = time.time() + 2.0
+	while time.time() < deadline:
+		with queue._condition:  # noqa: SLF001 - verifies active sweeper behavior.
+			if job.job_id not in queue._jobs:  # noqa: SLF001
+				assert queue._sweeper is None  # noqa: SLF001
+				break
+		time.sleep(0.01)
+	else:
+		pytest.fail("terminal TTS audio was not evicted by the sweeper")
 
 
 def _seed_assistant_message(client, chat_id: str) -> None:

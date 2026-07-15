@@ -15,6 +15,9 @@
 	<div class="auth-shell">
 		<main class="auth-card">
 			<h1>Login</h1>
+			{% if request.args.get('session_refreshed') %}
+				<p class="notice">Your session was refreshed. Please try again.</p>
+			{% endif %}
 			{% if request.args.get('account_deleted') %}
 				<p class="notice notice-success">Your account has been deleted.</p>
 			{% endif %}

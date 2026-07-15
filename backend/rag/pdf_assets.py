@@ -83,6 +83,17 @@ class PdfImageAsset:
 
 
 @dataclass(frozen=True)
+class PdfImageMetadata:
+	"""Display metadata for an image without its potentially large byte payload."""
+
+	image_id: str
+	name: str
+	mime_type: str
+	width: int | None = None
+	height: int | None = None
+
+
+@dataclass(frozen=True)
 class PdfRenderedPage:
 	source: PdfChunkPageSource
 	image: PdfImageAsset
@@ -475,6 +486,40 @@ def load_pdf_visual_asset(
 		data_url=data_url,
 		data_url_hash=data_url_hash,
 		generator_slug=row[18],
+	)
+
+
+def load_pdf_visual_asset_metadata(
+	asset_id: str,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+) -> PdfImageMetadata | None:
+	"""Load only fields needed to render an existing image reference in chat."""
+	if not isinstance(asset_id, str) or not _IMAGE_ID_RE.fullmatch(asset_id):
+		raise UnknownPdfImageIdError("Invalid PDF visual asset id")
+
+	tables.validate()
+
+	def _load(conn):
+		return conn.execute(
+			sql.SQL(
+				"""
+				SELECT asset_id, name, mime_type, width, height
+				FROM {}
+				WHERE asset_id = %s
+				"""
+			).format(sql.Identifier(tables.pdf_visual_assets)),
+			(asset_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
+	if row is None:
+		return None
+	return PdfImageMetadata(
+		image_id=row[0],
+		name=row[1],
+		mime_type=row[2],
+		width=int(row[3]) if row[3] is not None else None,
+		height=int(row[4]) if row[4] is not None else None,
 	)
 
 

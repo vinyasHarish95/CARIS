@@ -305,14 +305,6 @@ def test_find_similar_chunks_filters_by_document_name_and_filename(
 		embedder=_embedder_for_basis(11),
 		document_name="Second Guide",
 	)
-	mismatched_results = find_similar_chunks(
-		"query text",
-		2,
-		tables=TEST_TABLES,
-		embedder=_embedder_for_basis(11),
-		document_name="Second Guide",
-		document_filename="first-guide.pdf",
-	)
 	assert [result.document.filename for result in filename_results] == [
 		"second-guide.pdf",
 		"second-guide.pdf",
@@ -321,7 +313,31 @@ def test_find_similar_chunks_filters_by_document_name_and_filename(
 		"Second Guide",
 		"Second Guide",
 	]
-	assert mismatched_results == []
+	with pytest.raises(RetrievalInputError, match="do not match the same active"):
+		find_similar_chunks(
+			"query text",
+			2,
+			tables=TEST_TABLES,
+			embedder=_embedder_for_basis(11),
+			document_name="Second Guide",
+			document_filename="first-guide.pdf",
+		)
+	with pytest.raises(RetrievalInputError, match="document_name does not match"):
+		find_similar_chunks(
+			"query text",
+			1,
+			tables=TEST_TABLES,
+			embedder=lambda texts: pytest.fail("invalid filters must fail before embedding"),
+			document_name="Unknown Guide",
+		)
+	with pytest.raises(RetrievalInputError, match="document_filename does not match"):
+		find_similar_chunks(
+			"query text",
+			1,
+			tables=TEST_TABLES,
+			embedder=lambda texts: pytest.fail("invalid filters must fail before embedding"),
+			document_filename="unknown.pdf",
+		)
 	with pytest.raises(RetrievalInputError, match="JSON null"):
 		find_similar_chunks(
 			"query text",

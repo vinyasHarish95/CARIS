@@ -246,6 +246,14 @@ the default or set it `true` explicitly.
 Unsafe authenticated requests, including JSON requests, must include the
 session CSRF token via form field or `X-CSRF-Token`.
 
+Anonymous login, sign-up, fast-track, and agreement pages also use a permanent
+session for their CSRF token so an open form remains usable across a browser
+restart. A stale browser form is redirected to a fresh copy with a clear
+session-refreshed notice; JSON clients receive a structured
+`csrf_token_mismatch` error. Login, sign-up, and fast-track POSTs detect an
+already-authenticated session and preserve that account rather than switching
+or creating another account from a stale tab or double submission.
+
 The Flask signing key is loaded from repo-root `.secret_key`. If the file does
 not exist, the server creates it once and reuses it on future starts so routine
 server restarts do not invalidate existing session cookies.

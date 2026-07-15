@@ -73,6 +73,7 @@ from backend.rag import (
 	RagTableNames,
 	RetrievedChunk,
 	RetrievedDocumentChunk,
+	RetrievalInputError,
 	extract_images_from_page_by_chunk,
 	find_similar_chunks_with_metrics,
 	get_pdf_image_by_id,
@@ -80,6 +81,7 @@ from backend.rag import (
 	get_or_create_pdf_visual_asset,
 	hash_text,
 	load_chunk_page_source,
+	load_pdf_visual_asset_metadata,
 	load_manifest,
 	new_rag_id,
 	persist_pdf_visual_asset,
@@ -88,7 +90,12 @@ from backend.rag import (
 	try_write_rag_log,
 	user_input_log_details,
 )
-from backend.rag.pdf_assets import PdfImageAsset, PdfRenderedPage, PdfVisualAsset
+from backend.rag.pdf_assets import (
+	PdfImageAsset,
+	PdfImageMetadata,
+	PdfRenderedPage,
+	PdfVisualAsset,
+)
 from backend.text_safety import (
 	nul_char_paths,
 	replace_nul_chars,
@@ -1857,8 +1864,8 @@ class PostgresSimpleChatStore(SimpleChatStore):
 		self,
 		conn,
 		payload: _PostgresChatSavePayload,
-	) -> None:
-		conn.execute(
+	) -> bool:
+		row = conn.execute(
 			sql.SQL(
 				"""
 				INSERT INTO {} (
@@ -1878,8 +1885,11 @@ class PostgresSimpleChatStore(SimpleChatStore):
 					model_messages = EXCLUDED.model_messages,
 					reference_aliases = EXCLUDED.reference_aliases,
 					caris_version = EXCLUDED.caris_version
+				WHERE {}.updated_at <= EXCLUDED.updated_at
+				RETURNING 1
 				"""
 			).format(
+				sql.Identifier(self.tables.simple_chats),
 				sql.Identifier(self.tables.simple_chats),
 				sql.Identifier(self.tables.simple_chats),
 				sql.Identifier(self.tables.simple_chats),
@@ -1893,7 +1903,12 @@ class PostgresSimpleChatStore(SimpleChatStore):
 				Jsonb(payload.reference_aliases),
 				CARIS_VERSION,
 			),
-		)
+		).fetchone()
+		# A late worker can finish after a newer turn. Its earlier timestamp is a
+		# durable ordering guard: do not let the older full-snapshot rewrite erase
+		# newer model history or visible messages.
+		if row is None:
+			return False
 		conn.execute(
 			sql.SQL("DELETE FROM {} WHERE chat_id = %s").format(
 				sql.Identifier(self.tables.simple_chat_visible_messages)
@@ -1926,6 +1941,7 @@ class PostgresSimpleChatStore(SimpleChatStore):
 					CARIS_VERSION,
 				),
 			)
+		return True
 
 	def save_final_turn(
 		self,
@@ -1953,7 +1969,10 @@ class PostgresSimpleChatStore(SimpleChatStore):
 		clean_summary = _clean_chat_summary(response_summary)
 
 		def _save(conn):
-			self._save_chat_in_transaction(conn, payload)
+			if not self._save_chat_in_transaction(conn, payload):
+				raise SimpleChatStaleTurnError(
+					"SimpleChat turn snapshot is older than the durable chat state"
+				)
 			if clean_user_id is not None and memory_updates:
 				memory_store.apply_updates_in_transaction(
 					conn,
@@ -2468,6 +2487,22 @@ def _epoch_to_datetime(value: Any) -> datetime:
 	except (TypeError, ValueError):
 		epoch_seconds = time.time()
 	return datetime.fromtimestamp(epoch_seconds, timezone.utc)
+
+
+def _next_chat_updated_at(previous: Any) -> float:
+	"""Advance a chat timestamp without assuming app and Postgres clocks agree."""
+	now = time.time()
+	try:
+		previous_epoch = float(previous)
+	except (TypeError, ValueError):
+		return now
+	if not math.isfinite(previous_epoch):
+		return now
+	# PostgreSQL timestamps retain microseconds. A millisecond floor remains
+	# distinct after database round-trips and is negligible for user-visible
+	# ordering, while guaranteeing that a valid successor snapshot is newer even
+	# when the database host's wall clock is slightly ahead of the app host.
+	return max(now, previous_epoch + 0.001)
 
 
 def _json_message_list(value: Any) -> list[dict[str, Any]]:
@@ -3774,21 +3809,27 @@ class SimpleChatToolDispatcher:
 		document_name: str | None,
 		document_filename: str | None,
 	) -> _RagQueryDispatchResult:
-		if document_name is None and document_filename is None:
-			return _coerce_rag_query_dispatch_result(self.rag_query(query, n_res))
 		try:
-			return _coerce_rag_query_dispatch_result(
-				self.rag_query(
-					query,
-					n_res,
-					document_name=document_name,
-					document_filename=document_filename,
+			if document_name is None and document_filename is None:
+				return _coerce_rag_query_dispatch_result(self.rag_query(query, n_res))
+			try:
+				return _coerce_rag_query_dispatch_result(
+					self.rag_query(
+						query,
+						n_res,
+						document_name=document_name,
+						document_filename=document_filename,
+					)
 				)
-			)
-		except TypeError as exc:
-			raise SimpleChatToolInputError(
-				"rag_query dispatcher does not support document filters"
-			) from exc
+			except TypeError as exc:
+				raise SimpleChatToolInputError(
+					"rag_query dispatcher does not support document filters"
+				) from exc
+		except RetrievalInputError as exc:
+			# Model-supplied exact filters are ordinary tool input. Preserve the
+			# actionable validation message so the model can correct the source
+			# name/filename instead of seeing an opaque internal-failure fallback.
+			raise SimpleChatToolInputError(str(exc)) from exc
 
 	def _dispatch_rag_neighbor(
 		self,
@@ -3969,6 +4010,33 @@ class SimpleChatToolDispatcher:
 		reference_aliases: ReferenceAliaser | None = None,
 	) -> PdfImageAsset:
 		return self.get_visual_asset(image_id, reference_aliases).image
+
+	def get_image_metadata(
+		self,
+		image_id: str,
+		reference_aliases: ReferenceAliaser | None = None,
+	) -> PdfImageMetadata:
+		resolved_id = _resolve_image_ref(image_id, reference_aliases)
+		try:
+			metadata = load_pdf_visual_asset_metadata(resolved_id, self.tables)
+		except Exception:
+			# Rendering can still regenerate the deterministic asset when the
+			# metadata-only lookup is unavailable or the row does not yet exist.
+			logger.debug(
+				"Unable to load PDF visual metadata; falling back to full asset",
+				exc_info=True,
+			)
+			metadata = None
+		if metadata is not None:
+			return metadata
+		image = self.get_visual_asset(resolved_id).image
+		return PdfImageMetadata(
+			image_id=image.image_id,
+			name=image.name,
+			mime_type=image.mime_type,
+			width=image.width,
+			height=image.height,
+		)
 
 
 class SimpleChatService:
@@ -4349,7 +4417,7 @@ class SimpleChatService:
 				}
 			)
 			chat.visible_messages.append({"role": "user", "content": clean_message})
-			chat.updated_at = time.time()
+			chat.updated_at = _next_chat_updated_at(chat.updated_at)
 			model_messages = [dict(message) for message in chat.messages]
 			reference_aliases = ReferenceAliaser(chat.reference_aliases)
 			chat_snapshot = _snapshot_chat_for_save(chat)
@@ -4389,6 +4457,23 @@ class SimpleChatService:
 
 		last_iteration = 0
 		llm_usage_records: list[dict[str, Any]] = []
+
+		def write_failed_turn_observation(
+			exception: Exception,
+			duration_ms: float,
+		) -> None:
+			if observation_builder is None:
+				return
+			_write_observation_safely(
+				self.observation_writer,
+				observation_builder.failed(
+					exception=exception,
+					tool_iterations=last_iteration,
+					duration_ms=duration_ms,
+					llm_usage_records=llm_usage_records,
+				),
+			)
+
 		try:
 			for iteration in range(1, MAX_SIMPLE_CHAT_TOOL_ITERATIONS + 1):
 				last_iteration = iteration
@@ -4447,7 +4532,6 @@ class SimpleChatService:
 					if streamed_content_publisher is not None
 					else None,
 				)
-				ensure_turn_can_continue()
 				raw_response, response_items, llm_usage = _coerce_llm_responder_result(
 					responder_result
 				)
@@ -4460,6 +4544,9 @@ class SimpleChatService:
 							**llm_usage,
 						}
 					)
+				# Capture provider usage before checking the watchdog token: a canceled
+				# request has still incurred the completed call's tokens and cost.
+				ensure_turn_can_continue()
 				logger.info(
 					"Finished SimpleChat LLM call: chat_hash=%s iteration=%s duration_ms=%.1f output_chars=%s items=%s",
 					chat_hash,
@@ -4586,7 +4673,6 @@ class SimpleChatService:
 						),
 						progress_callback=report_batch_record_progress,
 					)
-					ensure_turn_can_continue()
 					if observation_builder is not None:
 						for record in batch_records:
 							observation_builder.record_tool_call(
@@ -4600,6 +4686,10 @@ class SimpleChatService:
 								duration_ms=record.duration_ms,
 								batch_id=batch_id,
 							)
+					# A watchdog cancellation does not erase work already completed by
+					# the tool runner. Capture each result before enforcing the turn
+					# token so the terminal failed observation retains that history.
+					ensure_turn_can_continue()
 					batch_duration_ms = _elapsed_ms(batch_started_at)
 					logger.info(
 						"Finished SimpleChat batch dispatch: chat_hash=%s iteration=%s calls=%s duration_ms=%.1f",
@@ -4638,7 +4728,6 @@ class SimpleChatService:
 						)
 					),
 				)
-				ensure_turn_can_continue()
 				dispatch_duration_ms = _elapsed_ms(dispatch_started_at)
 				if observation_builder is not None:
 					observation_builder.record_tool_call(
@@ -4651,6 +4740,10 @@ class SimpleChatService:
 						),
 						duration_ms=dispatch_duration_ms,
 					)
+				# Record a completed call before checking cancellation. The call's
+				# operational cost and result exist even when the watchdog has just
+				# superseded the user-facing turn.
+				ensure_turn_can_continue()
 				if dispatch_result.terminal:
 					assert dispatch_result.visible_response is not None
 					report_progress("Checking source support...")
@@ -4749,12 +4842,12 @@ class SimpleChatService:
 						assistant_visible_message["new_chat_recommendation"] = (
 							new_chat_recommendation
 						)
-					final_updated_at = time.time()
 					with chat.lock:
 						if not turn_current_locked():
 							raise SimpleChatStaleTurnError(
 								"SimpleChat turn was superseded before completion"
 							)
+						final_updated_at = _next_chat_updated_at(chat.updated_at)
 						final_model_messages = _compact_recalled_transcripts_for_replay(
 							model_messages
 						)
@@ -4805,6 +4898,13 @@ class SimpleChatService:
 						)
 						continue
 					with chat.lock:
+						if not turn_current_locked():
+							# The durable save can overlap the watchdog deadline. The store's
+							# timestamp guard protects newer durable state; this token check
+							# separately protects the live in-memory object.
+							raise SimpleChatStaleTurnError(
+								"SimpleChat turn was superseded during final persistence"
+							)
 						chat.messages = final_model_messages
 						chat.visible_messages = final_visible_messages
 						chat.reference_aliases = final_reference_aliases
@@ -4869,80 +4969,81 @@ class SimpleChatService:
 		except Exception as exc:
 			duration_ms = _elapsed_ms(started_at)
 			chat_snapshot: SimpleChat | None = None
-			write_failed_observation = turn_token is None
 			with chat.lock:
 				if turn_current_locked():
 					chat.messages = _compact_recalled_transcripts_for_replay(
 						model_messages
 					)
 					chat.reference_aliases = reference_aliases.snapshot()
-					chat.updated_at = time.time()
+					chat.updated_at = _next_chat_updated_at(chat.updated_at)
 					clear_turn_token_locked()
 					chat_snapshot = _snapshot_chat_for_save(chat)
-					write_failed_observation = True
 			if chat_snapshot is not None:
 				self.store.save(chat_snapshot)
-			if observation_builder is not None and write_failed_observation:
+			# Observability is turn-scoped, not chat-snapshot-scoped. A watchdog
+			# cancellation clears the turn token before a blocked worker returns,
+			# but its already-incurred LLM/tool usage must still be recorded.
+			write_failed_turn_observation(exc, duration_ms)
+			raise
+
+		try:
+			fallback = (
+				"I'm sorry, but I'm unable to complete that response from the available "
+				"information right now. Please contact your medical team for an accurate answer."
+			)
+			report_progress("Finalizing the answer...")
+			duration_ms = _elapsed_ms(started_at)
+			logger.warning(
+				"SimpleChat turn hit iteration cap: chat_hash=%s iterations=%s duration_ms=%.1f",
+				chat_hash,
+				MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+				duration_ms,
+			)
+			_log_simple_chat_event(
+				"WARNING",
+				"simple_chat.turn.iteration_cap",
+				{
+					"chat_hash": chat_hash,
+					"iterations": MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+					"duration_ms": duration_ms,
+				},
+			)
+			with chat.lock:
+				if not turn_current_locked():
+					raise SimpleChatStaleTurnError(
+						"SimpleChat turn was superseded before completion"
+					)
+				chat.messages = _compact_recalled_transcripts_for_replay(model_messages)
+				chat.visible_messages.append({"role": "assistant", "content": fallback})
+				chat.reference_aliases = reference_aliases.snapshot()
+				chat.updated_at = _next_chat_updated_at(chat.updated_at)
+				clear_turn_token_locked()
+				chat_snapshot = _snapshot_chat_for_save(chat)
+			self.store.save(chat_snapshot)
+			if observation_builder is not None:
 				_write_observation_safely(
 					self.observation_writer,
-					observation_builder.failed(
-						exception=exc,
-						tool_iterations=last_iteration,
+					observation_builder.iteration_cap(
+						fallback_response=fallback,
+						tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
 						duration_ms=duration_ms,
 						llm_usage_records=llm_usage_records,
 					),
 				)
-			raise
-
-		fallback = (
-			"I'm sorry, but I'm unable to complete that response from the available "
-			"information right now. Please contact your medical team for an accurate answer."
-		)
-		report_progress("Finalizing the answer...")
-		duration_ms = _elapsed_ms(started_at)
-		logger.warning(
-			"SimpleChat turn hit iteration cap: chat_hash=%s iterations=%s duration_ms=%.1f",
-			chat_hash,
-			MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
-			duration_ms,
-		)
-		_log_simple_chat_event(
-			"WARNING",
-			"simple_chat.turn.iteration_cap",
-			{
-				"chat_hash": chat_hash,
-				"iterations": MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
-				"duration_ms": duration_ms,
-			},
-		)
-		with chat.lock:
-			if not turn_current_locked():
-				raise SimpleChatStaleTurnError(
-					"SimpleChat turn was superseded before completion"
-				)
-			chat.messages = _compact_recalled_transcripts_for_replay(model_messages)
-			chat.visible_messages.append({"role": "assistant", "content": fallback})
-			chat.reference_aliases = reference_aliases.snapshot()
-			chat.updated_at = time.time()
-			clear_turn_token_locked()
-			chat_snapshot = _snapshot_chat_for_save(chat)
-		self.store.save(chat_snapshot)
-		if observation_builder is not None:
-			_write_observation_safely(
-				self.observation_writer,
-				observation_builder.iteration_cap(
-					fallback_response=fallback,
-					tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
-					duration_ms=duration_ms,
-					llm_usage_records=llm_usage_records,
-				),
+			return SimpleChatTurnResult(
+				chat_id=chat_id,
+				response=fallback,
+				tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
+				turn_id=observation_builder.turn_id
+				if observation_builder is not None
+				else None,
 			)
-		return SimpleChatTurnResult(
-			chat_id=chat_id,
-			response=fallback,
-			tool_iterations=MAX_SIMPLE_CHAT_TOOL_ITERATIONS,
-			turn_id=observation_builder.turn_id if observation_builder is not None else None,
-		)
+		except Exception as exc:
+			# The watchdog can supersede the turn after the final tool iteration
+			# but before the iteration-cap fallback is committed. That narrow path
+			# still represents a failed turn and must retain its completed work.
+			write_failed_turn_observation(exc, _elapsed_ms(started_at))
+			raise
 
 	def get_image_asset(
 		self,
@@ -4950,6 +5051,13 @@ class SimpleChatService:
 		reference_aliases: ReferenceAliaser | None = None,
 	) -> PdfImageAsset:
 		return self.dispatcher.get_image_asset(image_id, reference_aliases)
+
+	def get_image_metadata(
+		self,
+		image_id: str,
+		reference_aliases: ReferenceAliaser | None = None,
+	) -> PdfImageMetadata:
+		return self.dispatcher.get_image_metadata(image_id, reference_aliases)
 
 	def _reference_aliases_for_chat(
 		self,
@@ -4975,7 +5083,7 @@ class SimpleChatService:
 			reference_aliases = self._reference_aliases_for_chat(chat_id, user_id)
 		return render_visible_chat_parts(
 			content,
-			lambda image_id: self.get_image_asset(image_id, reference_aliases),
+			lambda image_id: self.get_image_metadata(image_id, reference_aliases),
 			citation_resolver=lambda chunk_id: _citation_part(
 				_resolve_chunk_ref(chunk_id, reference_aliases)
 			),
@@ -4992,7 +5100,7 @@ class SimpleChatService:
 			reference_aliases = self._reference_aliases_for_chat(chat_id, user_id)
 		return render_visible_chat_payload(
 			content,
-			image_loader=lambda image_id: self.get_image_asset(
+		image_loader=lambda image_id: self.get_image_metadata(
 				image_id,
 				reference_aliases,
 			),
@@ -5289,6 +5397,43 @@ def _job_reference_aliases(
 	return ReferenceAliaser(job.reference_aliases)
 
 
+def _job_render_revision(job: SimpleChatJob) -> str:
+	"""Return a stable revision for content whose HTML rendering can change."""
+	return hash_text(
+		json.dumps(
+			{
+				"messages": _job_display_messages(job),
+				"reference_aliases": job.reference_aliases,
+			},
+			sort_keys=True,
+			separators=(",", ":"),
+			ensure_ascii=False,
+		)
+	)
+
+
+def _render_display_messages(
+	service: "SimpleChatService",
+	messages: Sequence[Mapping[str, Any]],
+	*,
+	reference_aliases: ReferenceAliaser | None,
+) -> list[dict[str, Any]]:
+	rendered_messages: list[dict[str, Any]] = []
+	for message in messages:
+		rendered_message: dict[str, Any] = {
+			"role": message.get("role", ""),
+			"payload": service.render_visible_payload(
+				message.get("content", ""),
+				reference_aliases=reference_aliases,
+			),
+		}
+		recommendation = _visible_message_new_chat_recommendation(message)
+		if recommendation is not None:
+			rendered_message["new_chat_recommendation"] = recommendation
+		rendered_messages.append(rendered_message)
+	return rendered_messages
+
+
 @dataclass
 class TTSJob:
 	"""One text-to-speech synthesis job. Audio is transient (see TTSJobQueue)."""
@@ -5338,12 +5483,17 @@ class TTSJobQueue:
 		if retention_seconds <= 0:
 			raise ValueError("retention_seconds must be positive")
 		self._retention_seconds = retention_seconds
-		self._lock = threading.Lock()
+		self._condition = threading.Condition(threading.Lock())
 		self._jobs: dict[str, TTSJob] = {}
 		self._executor = ThreadPoolExecutor(
 			max_workers=max_workers,
 			thread_name_prefix="tts-worker",
 		)
+		# Start the active retention sweeper only while the queue owns jobs. An
+		# always-idle bound thread would keep abandoned app-factory queues alive
+		# forever; the lazy worker below exits once its final job is evicted and is
+		# restarted by a later enqueue if the same queue is reused.
+		self._sweeper: threading.Thread | None = None
 
 	def enqueue(
 		self,
@@ -5357,21 +5507,23 @@ class TTSJobQueue:
 			raise SimpleChatInputError("text must be non-empty")
 		_validate_chat_id(chat_id)
 		job = TTSJob(job_id=new_rag_id(), chat_id=chat_id, user_id=user_id)
-		with self._lock:
+		with self._condition:
 			self._evict_expired_locked()
 			self._jobs[job.job_id] = job
 			snapshot = self._copy_locked(job)
+			self._ensure_sweeper_locked()
+			self._condition.notify_all()
 		self._executor.submit(self._run, job.job_id, text, voice)
 		return snapshot
 
 	def snapshot(self, job_id: str) -> TTSJob | None:
-		with self._lock:
+		with self._condition:
 			self._evict_expired_locked()
 			job = self._jobs.get(job_id)
 			return self._copy_locked(job) if job is not None else None
 
 	def _run(self, job_id: str, text: str, voice: str | None) -> None:
-		with self._lock:
+		with self._condition:
 			job = self._jobs.get(job_id)
 			if job is None:
 				return
@@ -5387,19 +5539,21 @@ class TTSJobQueue:
 			)
 		except Exception:
 			logger.exception("TTS synthesis job failed: job_id=%s", job_id)
-			with self._lock:
+			with self._condition:
 				job = self._jobs.get(job_id)
 				if job is not None:
 					job.status = "failed"
 					job.error = "Sorry, we couldn't read that aloud. Please try again."
 					job.completed_at = time.time()
+					self._condition.notify_all()
 			return
-		with self._lock:
+		with self._condition:
 			job = self._jobs.get(job_id)
 			if job is not None:
 				job.status = "finished"
 				job.audio = audio
 				job.completed_at = time.time()
+				self._condition.notify_all()
 
 	def _copy_locked(self, job: TTSJob) -> TTSJob:
 		return TTSJob(
@@ -5425,6 +5579,37 @@ class TTSJobQueue:
 		]
 		for job_id in expired:
 			self._jobs.pop(job_id, None)
+
+	def _ensure_sweeper_locked(self) -> None:
+		if self._sweeper is not None and self._sweeper.is_alive():
+			return
+		self._sweeper = threading.Thread(
+			target=self._run_eviction_sweeper,
+			name="tts-eviction-sweeper",
+			daemon=True,
+		)
+		self._sweeper.start()
+
+	def _run_eviction_sweeper(self) -> None:
+		while True:
+			with self._condition:
+				self._evict_expired_locked()
+				if not self._jobs:
+					self._sweeper = None
+					return
+				now = time.time()
+				expirations = [
+					job.completed_at + self._retention_seconds
+					for job in self._jobs.values()
+					if job.status in self._TERMINAL_STATUSES
+					and job.completed_at is not None
+				]
+				timeout = (
+					max(0.01, min(expirations) - now)
+					if expirations
+					else None
+				)
+				self._condition.wait(timeout=timeout)
 
 
 def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
@@ -5513,20 +5698,21 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			active_job if active_job_running else None,
 			service._reference_aliases_for_chat(chat_id, user_id),
 		)
+		rendered_messages = _render_display_messages(
+			service,
+			messages,
+			reference_aliases=reference_aliases,
+		)
 		return render_template(
 			"simple_chat.html",
 			chat_id=chat_id,
 			messages=messages,
+			rendered_messages=rendered_messages,
 			error=error,
 			active_job_id=active_job.job_id if active_job_running else "",
 			active_status_message=active_job.status_message
 			if active_job_running
 			else "",
-			render_payload=lambda content: service.render_visible_payload(
-				content,
-				reference_aliases=reference_aliases,
-			),
-			new_chat_recommendation=_visible_message_new_chat_recommendation,
 			chat=chat_list_item,
 			chat_title=chat_list_item.display_title
 			if chat_list_item is not None
@@ -5692,25 +5878,24 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		job = job_queue.snapshot(job_id)
 		if job is None or job.chat_id != chat_id or job.user_id != user_id:
 			abort(404)
-		reference_aliases = _job_reference_aliases(
-			job,
-			service._reference_aliases_for_chat(chat_id, user_id),
-		)
+		render_rev = _job_render_revision(job)
+		render_changed = request.args.get("render_rev") != render_rev
 		display_messages = _job_display_messages(job)
-		chat_list_item = service.get_chat_list_item(chat_id, user_id=user_id)
-		rendered_messages = []
-		for message in display_messages:
-			rendered_message = {
-				"role": message.get("role", ""),
-				"payload": service.render_visible_payload(
-					message.get("content", ""),
-					reference_aliases=reference_aliases,
-				),
-			}
-			recommendation = _visible_message_new_chat_recommendation(message)
-			if recommendation is not None:
-				rendered_message["new_chat_recommendation"] = recommendation
-			rendered_messages.append(rendered_message)
+		chat_list_item = None
+		rendered_messages = None
+		if render_changed:
+			reference_aliases = _job_reference_aliases(job, None)
+			if reference_aliases is None:
+				reference_aliases = service._reference_aliases_for_chat(chat_id, user_id)
+			rendered_messages = _render_display_messages(
+				service,
+				display_messages,
+				reference_aliases=reference_aliases,
+			)
+		# The final title can change after the response text revision has already
+		# stabilized, so fetch it once at terminal status without re-rendering.
+		if render_changed or job.status in SimpleChatJobQueue._TERMINAL_STATUSES:
+			chat_list_item = service.get_chat_list_item(chat_id, user_id=user_id)
 		return (
 			jsonify(
 				{
@@ -5718,6 +5903,7 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 					"job_id": job.job_id,
 					"status": job.status,
 					"status_message": job.status_message,
+					"render_rev": render_rev,
 					"chat_title": chat_list_item.display_title
 					if chat_list_item is not None
 					else None,
@@ -6327,7 +6513,7 @@ def parse_assistant_json(raw_response: str) -> dict[str, Any]:
 
 def render_visible_chat_parts(
 	content: str,
-	image_loader: Callable[[str], PdfImageAsset],
+	image_loader: Callable[[str], PdfImageAsset | PdfImageMetadata],
 	citation_resolver: Callable[[str], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
 	citation_resolver = citation_resolver or _citation_part
@@ -6348,7 +6534,7 @@ def render_visible_chat_parts(
 
 def render_visible_chat_payload(
 	content: str,
-	image_loader: Callable[[str], PdfImageAsset],
+	image_loader: Callable[[str], PdfImageAsset | PdfImageMetadata],
 	citation_resolver: Callable[[str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
 	citation_resolver = citation_resolver or _citation_part
@@ -6838,7 +7024,7 @@ def _citation_part(chunk_id: str) -> dict[str, Any]:
 
 def _image_part(
 	image_id: str,
-	image_loader: Callable[[str], PdfImageAsset],
+	image_loader: Callable[[str], PdfImageAsset | PdfImageMetadata],
 ) -> dict[str, Any]:
 	try:
 		image = image_loader(image_id)

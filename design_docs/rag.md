@@ -472,7 +472,9 @@ def find_similar_chunks(
 	When document filters are provided, only embeddings from matching active
 	documents are scored and ranked.
 
-	Returns an empty list if and only if there are no stored document embeddings.
+	Returns an empty list when the selected corpus has no stored embeddings.
+	An exact document filter that matches no active document raises
+	RetrievalInputError before query embedding.
 	May raise Exceptions for embedding or database failures.
 	"""
 ```
@@ -482,6 +484,9 @@ Validation:
 - `text.strip()` must be non-empty.
 - `n_res` must be between 1 and `MAX_RAG_RESULTS`.
 - Optional `document_name` and `document_filename` filters must be exact matches against active `documents.name` and `documents.filename`; if both are provided, both must match. Empty string filters are invalid.
+- A provided filter that matches no active document is an input error, not an
+  empty retrieval result. Validate it before embedding the query so an unknown
+  or mismatched source name cannot silently look like a corpus with no evidence.
 - The implementation must score *all* embeddings in the selected active corpus (all active documents when no filter is provided, or all embeddings in the matching active document set when filtered), compute a candidate match for each embedding, deduplicate by `source_dc_id`, and only then return the top `n_res` unique chunks. Do this exact full scan in Postgres so only the top deduplicated chunk rows are transferred to application code.
 - Keep the exact scan narrow: score embedding rows first, deduplicate by chunk ID, then join to chunk/document metadata only for the winning chunk rows.
 - Each chunk must have exactly one direct embedding, and may have many QA and completion embeddings. Deduplication keeps the best-scoring embedding match per chunk before final sorting.

@@ -140,6 +140,11 @@ def find_similar_chunks_with_metrics(
 		document_filename,
 		"document_filename",
 	)
+	_validate_document_filters(
+		tables,
+		document_name=document_name,
+		document_filename=document_filename,
+	)
 	started_at = time.perf_counter()
 	logger.info(
 		"Running RAG retrieval: query_chars=%s n_res=%s document_name=%s document_filename=%s",
@@ -354,6 +359,45 @@ def _normalize_document_filter(value: str | None, field_name: str) -> str | None
 
 def _optional_user_input_log_details(value: str | None) -> dict[str, Any] | None:
 	return user_input_log_details(value) if value is not None else None
+
+
+def _validate_document_filters(
+	tables: RagTableNames,
+	*,
+	document_name: str | None,
+	document_filename: str | None,
+) -> None:
+	"""Fail before embedding when an exact active-document filter matches nothing."""
+	if document_name is None and document_filename is None:
+		return
+
+	tables.validate()
+	clauses: list[sql.Composable] = [sql.SQL("deleted_at IS NULL")]
+	params: list[str] = []
+	if document_name is not None:
+		clauses.append(sql.SQL("name = %s"))
+		params.append(document_name)
+	if document_filename is not None:
+		clauses.append(sql.SQL("filename = %s"))
+		params.append(document_filename)
+
+	def _load(conn) -> bool:
+		return conn.execute(
+			sql.SQL("SELECT EXISTS (SELECT 1 FROM {} WHERE {})").format(
+				sql.Identifier(tables.documents),
+				sql.SQL(" AND ").join(clauses),
+			),
+			params,
+		).fetchone()[0]
+
+	if run_rag_transaction(_load):
+		return
+	if document_name is not None and document_filename is not None:
+		raise RetrievalInputError(
+			"document_name and document_filename do not match the same active document"
+		)
+	field_name = "document_name" if document_name is not None else "document_filename"
+	raise RetrievalInputError(f"{field_name} does not match any active document")
 
 
 def _embed_query(text: str, n_res: int, embedder: Embedder) -> tuple[float, ...]:

@@ -56,6 +56,19 @@ terminal failed job, releases the chat for the next queued turn, and is guarded
 by a `SimpleChatService` process-local per-turn token so a late worker return
 cannot overwrite newer chat state. That token is not persisted in the chat row.
 
+The browser polls active jobs with ordinary short requests every 500 ms. Each
+status response carries a stable render revision derived from visible messages
+and reference aliases; when the browser echoes an unchanged revision, the
+backend skips citation/image rendering and related database lookups. Image
+markers load metadata only during transcript rendering, while the binary image
+route loads full bytes on demand. Turn failures are shown beside the composer,
+where the user is already focused, rather than at the top of a long transcript.
+
+Full chat snapshots are ordered by `updated_at` during Postgres upsert. A late
+worker's older snapshot cannot replace a newer turn's model history or visible
+messages, and final persistence also rechecks the process-local turn token
+before updating live in-memory state.
+
 SimpleChat product state is Postgres-backed in normal application wiring. The
 in-memory store remains available only for narrow tests or explicit injection.
 `/home` lists persisted chats, so routine server restarts must not remove

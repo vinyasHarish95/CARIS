@@ -15,6 +15,9 @@
 	<div class="auth-shell">
 		<main class="auth-card">
 			<h1>Fast track</h1>
+			{% if request.args.get('session_refreshed') %}
+				<p class="notice">Your session was refreshed. Please press Continue again.</p>
+			{% endif %}
 			{% if error %}
 				<p class="error">{{ error }}</p>
 			{% endif %}
@@ -28,5 +31,14 @@
 		</main>
 	</div>
 	{% include "_footer.html" %}
+	<script>
+		const fastTrackForm = document.getElementById("fast-track-form");
+		const continueButton = fastTrackForm?.querySelector('md-filled-button[type="submit"]');
+		fastTrackForm?.addEventListener("submit", () => {
+			if (continueButton) {
+				continueButton.disabled = true;
+			}
+		});
+	</script>
 </body>
 </html>

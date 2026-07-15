@@ -4,6 +4,7 @@ import re
 import time
 
 import pytest
+from flask import abort
 from psycopg import sql
 
 import backend.auth as auth_module
@@ -456,7 +457,114 @@ def test_unsafe_requests_require_valid_csrf_token() -> None:
 			pass
 
 	assert response.status_code == 400
-	assert b"Invalid CSRF token" in response.data
+	assert response.get_json() == {
+		"code": "csrf_token_mismatch",
+		"error": "Your session was refreshed. Please reload the page and try again.",
+	}
+
+
+def test_stale_browser_csrf_redirects_to_fresh_form_with_notice() -> None:
+	app = create_app(auth_enabled=True)
+
+	with app.test_client() as client:
+		login_page = client.get("/login?next=/account")
+		stale_token = _extract_csrf_token(login_page.data)
+		with client.session_transaction() as browser_session:
+			browser_session["csrf_token"] = "fresh-token"
+		response = client.post(
+			"/login",
+			data={
+				"username": "patient",
+				"password": "correct horse battery staple",
+				"csrf_token": stale_token,
+				"next": "/account",
+			},
+			headers={"Accept": "text/html"},
+			follow_redirects=True,
+		)
+
+	assert response.status_code == 200
+	assert b"Your session was refreshed" in response.data
+	assert b'value="fresh-token"' in response.data
+	assert b'name="next" value="/account"' in response.data
+
+
+def test_existing_anonymous_csrf_session_is_promoted_to_permanent() -> None:
+	app = create_app(auth_enabled=True)
+
+	with app.test_client() as client:
+		with client.session_transaction() as browser_session:
+			browser_session["csrf_token"] = "existing-token"
+			assert browser_session.permanent is False
+		response = client.get("/login")
+		with client.session_transaction() as browser_session:
+			assert browser_session["csrf_token"] == "existing-token"
+			assert browser_session.permanent is True
+
+	assert response.status_code == 200
+	assert b'value="existing-token"' in response.data
+
+
+def test_unmatched_unsafe_route_remains_a_friendly_404() -> None:
+	app = create_app(auth_enabled=True)
+
+	with app.test_client() as client:
+		response = client.post(
+			"/this-route-does-not-exist",
+			headers={"Accept": "text/html"},
+		)
+
+	assert response.status_code == 404
+	assert b"Page not found" in response.data
+
+
+def test_friendly_error_handlers_cover_browser_and_json_responses() -> None:
+	app = create_app(auth_enabled=False)
+
+	@app.get("/test/request-too-large")
+	def request_too_large():
+		abort(413)
+
+	@app.get("/test/bad-request")
+	def bad_request():
+		abort(400)
+
+	@app.get("/test/internal-error")
+	def internal_error():
+		raise RuntimeError("test-only failure")
+
+	with app.test_client() as client:
+		method_response = client.post(
+			"/healthz",
+			headers={"Accept": "text/html"},
+		)
+		json_method_response = client.post(
+			"/healthz",
+			headers={"Accept": "application/json"},
+		)
+		large_response = client.get(
+			"/test/request-too-large",
+			headers={"Accept": "text/html"},
+		)
+		bad_response = client.get(
+			"/test/bad-request",
+			headers={"Accept": "text/html"},
+		)
+		internal_response = client.get(
+			"/test/internal-error",
+			headers={"Accept": "text/html"},
+		)
+
+	assert method_response.status_code == 405
+	assert b"That action is not available" in method_response.data
+	assert json_method_response.status_code == 405
+	assert json_method_response.get_json() == {"error": "Method not allowed."}
+	assert large_response.status_code == 413
+	assert b"That upload was too large" in large_response.data
+	assert bad_response.status_code == 400
+	assert b"That request could not be completed" in bad_response.data
+	assert internal_response.status_code == 500
+	assert b"Something went wrong" in internal_response.data
 
 
 def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
@@ -1149,6 +1257,68 @@ def test_fast_track_link_is_not_shown_in_navbar_when_enabled() -> None:
 	assert b"Fast track" not in index_response.data
 
 
+def test_authenticated_signup_and_fast_track_posts_do_not_switch_accounts() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"existingpatient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		app = create_app(
+			auth_enabled=True,
+			fast_track_enabled=True,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		with app.test_client() as client:
+			login_page = client.get("/login")
+			csrf = _extract_csrf_token(login_page.data)
+			client.post(
+				"/login",
+				data={
+					"username": "existingpatient",
+					"password": "correct horse battery staple",
+					"csrf_token": csrf,
+				},
+			)
+			signup_response = client.post(
+				"/signup",
+				data={
+					"username": "unexpectednewuser",
+					"password": "another correct horse battery staple",
+					"confirm_password": "another correct horse battery staple",
+					"csrf_token": csrf,
+				},
+			)
+			fast_track_response = client.post(
+				"/fast-track",
+				data={"csrf_token": csrf},
+			)
+			account_response = client.get("/account")
+
+		assert signup_response.status_code == 303
+		assert signup_response.headers["Location"] == "/home"
+		assert fast_track_response.status_code == 303
+		assert fast_track_response.headers["Location"] == "/home"
+		assert b"existingpatient" in account_response.data
+		with connect_rag() as conn, conn.transaction():
+			user_count = conn.execute(
+				sql.SQL("SELECT count(*) FROM {}").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.users)
+				)
+			).fetchone()[0]
+		assert user_count == 1
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
 def test_account_hides_and_rejects_phone_linking_when_voice_disabled(monkeypatch) -> None:
 	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 	drop_rag_schema(TEST_TABLES)
@@ -1201,6 +1371,64 @@ def test_account_hides_and_rejects_phone_linking_when_voice_disabled(monkeypatch
 				)
 			).fetchone()[0]
 		assert attempt_count == 0
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_account_json_phone_link_returns_code_and_rejects_unknown_action(
+	monkeypatch,
+) -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"voicejson",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		monkeypatch.setenv("CARIS_VOICE_ENABLED", "true")
+		monkeypatch.setenv("CARIS_ACS_PHONE_NUMBER", "+14165550100")
+		app = create_app(
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		with app.test_client() as client:
+			login_page = client.get("/login")
+			csrf = _extract_csrf_token(login_page.data)
+			client.post(
+				"/login",
+				data={
+					"username": "voicejson",
+					"password": "correct horse battery staple",
+					"csrf_token": csrf,
+				},
+			)
+			phone_response = client.post(
+				"/account",
+				json={
+					"action": "phone_link_start",
+					"phone_number": "+14165550123",
+				},
+				headers={"X-CSRF-Token": csrf},
+			)
+			unknown_response = client.post(
+				"/account",
+				json={"action": "not-a-real-action"},
+				headers={"X-CSRF-Token": csrf},
+			)
+
+		phone_payload = phone_response.get_json()
+		assert phone_response.status_code == 200
+		assert phone_payload["status"] == "ok"
+		assert len(phone_payload["phone_verification_code"]) == 6
+		assert phone_payload["caris_phone_number"] == "+14165550100"
+		assert unknown_response.status_code == 400
+		assert unknown_response.get_json() == {"error": "Unknown account action."}
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

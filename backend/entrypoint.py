@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+from urllib.parse import urlsplit
 
 
 if __package__ in {None, ""}:
@@ -21,6 +22,7 @@ from waitress import serve
 
 from backend.auth import (
 	AuthInputError,
+	CSRFError,
 	admin_required,
 	change_user_password,
 	current_user,
@@ -376,6 +378,132 @@ def create_app(
 			response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 		return response
 
+	# Friendly error handling. Without handlers, Werkzeug's bare default pages
+	# are a dead end for the patient-facing audience; every handler below keeps
+	# JSON clients on a structured contract and gives browsers a styled page
+	# with a way forward. CSRF failures get special recovery treatment because
+	# they occur in normal use (stale tab, evicted session cookie,
+	# cookie-blocking webview, logout in another tab) and always heal with a
+	# fresh GET, which re-mints the token.
+	_CSRF_FRESH_FORM_ENDPOINTS = {"login", "signup", "fast_track", "agree"}
+
+	@app.errorhandler(CSRFError)
+	def handle_csrf_error(error):
+		del error
+		if _wants_json_error():
+			return (
+				jsonify(
+					{
+						"error": (
+							"Your session was refreshed. Please reload the page "
+							"and try again."
+						),
+						"code": "csrf_token_mismatch",
+					}
+				),
+				400,
+			)
+		if request.endpoint in _CSRF_FRESH_FORM_ENDPOINTS:
+			# These form pages support GET and render a notice for this flag, so
+			# recovery is seamless: fresh page, fresh token, press the button
+			# again. Preserve `next`; each destination route applies its existing
+			# safe-path validation before it can redirect there.
+			redirect_values: dict[str, str | int] = {"session_refreshed": 1}
+			next_path = request.values.get("next")
+			if isinstance(next_path, str) and next_path:
+				redirect_values["next"] = next_path
+			return redirect(url_for(request.endpoint, **redirect_values), code=303)
+		return _render_error_page(
+			400,
+			title="Please try again",
+			message=(
+				"Your session was refreshed for security, so that action could "
+				"not be completed. Nothing was changed. Please go back and try "
+				"again."
+			),
+			retry_url=_same_origin_referrer() or url_for("index"),
+			retry_label="Go back and try again",
+		)
+
+	@app.errorhandler(400)
+	def handle_bad_request(error):
+		del error
+		if _wants_json_error():
+			return jsonify({"error": "Bad request."}), 400
+		return _render_error_page(
+			400,
+			title="That request could not be completed",
+			message="Please check what you entered, then go back and try again.",
+			retry_url=_same_origin_referrer() or url_for("index"),
+			retry_label="Go back and try again",
+		)
+
+	@app.errorhandler(404)
+	def handle_not_found(error):
+		del error
+		if _wants_json_error():
+			return jsonify({"error": "Not found."}), 404
+		return _render_error_page(
+			404,
+			title="Page not found",
+			message="That page does not exist or may have moved.",
+		)
+
+	@app.errorhandler(405)
+	def handle_method_not_allowed(error):
+		del error
+		if _wants_json_error():
+			return jsonify({"error": "Method not allowed."}), 405
+		return _render_error_page(
+			405,
+			title="That action is not available",
+			message="That request is not supported here. Please go back and try again.",
+			retry_url=_same_origin_referrer() or url_for("index"),
+			retry_label="Go back",
+		)
+
+	@app.errorhandler(413)
+	def handle_request_too_large(error):
+		del error
+		if _wants_json_error():
+			return (
+				jsonify(
+					{
+						"error": (
+							"That upload was too large. Please try a smaller "
+							"file or a shorter recording."
+						)
+					}
+				),
+				413,
+			)
+		return _render_error_page(
+			413,
+			title="That upload was too large",
+			message=(
+				"The file or recording you sent was too large. Please go back "
+				"and try a smaller one."
+			),
+			retry_url=_same_origin_referrer() or url_for("index"),
+			retry_label="Go back and try again",
+		)
+
+	@app.errorhandler(500)
+	def handle_internal_error(error):
+		del error
+		if _wants_json_error():
+			return jsonify({"error": "Something went wrong. Please try again."}), 500
+		return _render_error_page(
+			500,
+			title="Something went wrong",
+			message=(
+				"Sorry, something went wrong on our side. Nothing you did "
+				"caused this. Please try again in a moment."
+			),
+			retry_url=_same_origin_referrer(),
+			retry_label="Go back and try again",
+		)
+
 	@app.get("/healthz")
 	def healthz():
 		return jsonify({"status": "ok"})
@@ -522,6 +650,7 @@ def create_app(
 		)
 		error: str | None = None
 		success: str | None = None
+		phone_verification_code: str | None = None
 
 		if request.method == "POST":
 			if user is None:
@@ -555,6 +684,7 @@ def create_app(
 							phone_value,
 							observability_tables,
 						)
+						phone_verification_code = attempt.verification_code
 						caris_phone_number = _configured_caris_phone_number()
 						if caris_phone_number:
 							success = (
@@ -594,7 +724,7 @@ def create_app(
 					and user.role == "user"
 				):
 					error = "Phone calling is not enabled."
-				else:
+				elif action == "password":
 					new_password = form_data.get("new_password", "")
 					confirm_password = form_data.get("confirm_password", "")
 					if not isinstance(new_password, str):
@@ -631,6 +761,8 @@ def create_app(
 								success = "Password changed."
 						except AuthInputError as exc:
 							error = str(exc)
+				else:
+					error = "Unknown account action."
 				password_needs_set = fast_track_password_needs_set(
 					user.user_id,
 					observability_tables,
@@ -663,6 +795,7 @@ def create_app(
 							)
 						],
 						"caris_phone_number": _configured_caris_phone_number(),
+						"phone_verification_code": phone_verification_code,
 					}
 				)
 
@@ -801,6 +934,46 @@ def _prefers_html() -> bool:
 	return (
 		accept.accept_html
 		and accept["text/html"] >= accept["application/json"]
+	)
+
+
+def _wants_json_error() -> bool:
+	if request.is_json:
+		return True
+	accept = request.accept_mimetypes
+	return accept["application/json"] > accept["text/html"]
+
+
+def _same_origin_referrer() -> str | None:
+	referrer = request.referrer
+	if not referrer:
+		return None
+	parts = urlsplit(referrer)
+	# Scheme comparison is deliberately omitted: TLS commonly terminates at
+	# nginx, so Flask may see HTTP while the browser's same-origin URL is HTTPS.
+	if parts.scheme not in {"http", "https"} or parts.netloc != request.host:
+		return None
+	return referrer
+
+
+def _render_error_page(
+	status_code: int,
+	*,
+	title: str,
+	message: str,
+	retry_url: str | None = None,
+	retry_label: str = "Try again",
+):
+	return (
+		render_template(
+			"error.html",
+			status_code=status_code,
+			title=title,
+			message=message,
+			retry_url=retry_url,
+			retry_label=retry_label,
+		),
+		status_code,
 	)
 
 

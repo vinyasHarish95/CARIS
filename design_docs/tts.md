@@ -154,7 +154,8 @@ background runner (still threads + polling, coordinated with locks per
 `policies/concurrency.md`).
 
 Synthesized audio is **transient**: a finished job and its audio are retained
-briefly and then evicted; nothing is written to a database. There is no
+briefly and then evicted by an active retention sweeper even if no later request
+arrives; nothing is written to a database. There is no
 server-side audio store (see [Privacy](#privacy-and-consent) and
 [Alternatives considered](#alternatives-considered)).
 

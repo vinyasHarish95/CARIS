@@ -112,11 +112,11 @@
 			<div class="error-alert">{{ error }}</div>
 		{% endif %}
 		<section class="message-list" data-chat-id="{{ chat_id }}" data-active-job-id="{{ active_job_id or '' }}">
-			{% for message in messages %}
-				{% set recommendation = new_chat_recommendation(message) if message.role == "assistant" else none %}
+			{% for message in rendered_messages %}
+				{% set recommendation = message.get("new_chat_recommendation") %}
 				<article class="message message-{{ message.role }}">
 					<div class="message-role">{{ "CARIS" if message.role == "assistant" else message.role }}</div>
-					<div class="message-body" data-message-payload='{{ render_payload(message.content)|tojson }}'></div>
+					<div class="message-body" data-message-payload='{{ message.payload|tojson }}'></div>
 					{% if message.role == "assistant" %}
 						<div class="message-actions">
 							<button type="button" class="tts-button" data-message-idx="{{ loop.index0 }}" aria-label="Read aloud">
@@ -240,20 +240,12 @@
 			breaks: false
 		});
 
-		const POLL_INTERVAL_MS = 100;
+		const POLL_INTERVAL_MS = 500;
 		const POLL_RETRY_INTERVAL_MS = 1000;
 		const MAX_CONSECUTIVE_POLL_ERRORS = 5;
 		const NEW_CHAT_URL = {{ new_chat_url|tojson }};
 		const INITIAL_CHAT_TITLE = {{ chat_title|tojson }};
-		const initialRenderedMessages = [
-			{% for message in messages %}
-				{
-					role: {{ message.role|tojson }},
-					payload: {{ render_payload(message.content)|tojson }},
-					new_chat_recommendation: {{ (new_chat_recommendation(message) if message.role == "assistant" else none)|tojson }}
-				}{{ "," if not loop.last else "" }}
-			{% endfor %}
-		];
+		const initialRenderedMessages = {{ rendered_messages|tojson }};
 
 		function delay(ms) {
 			return new Promise((resolve) => setTimeout(resolve, ms));
@@ -675,14 +667,27 @@
 			replaceRenderedMessages(currentRenderedMessages);
 		}
 
-		function setJobProgress(message, visible) {
+		function setJobProgress(message, visible, isError = false) {
 			const panel = document.querySelector(".job-progress");
 			const statusText = document.querySelector(".job-status-text");
 			if (!panel || !statusText) {
 				return;
 			}
 			statusText.textContent = message || "Working on your response...";
+			panel.classList.toggle("job-progress-error", isError);
+			const progress = panel.querySelector("md-linear-progress");
+			if (progress) {
+				progress.hidden = isError;
+			}
 			panel.hidden = !visible;
+		}
+
+		function showTurnError(message) {
+			setJobProgress(
+				message || "Unable to complete the response. Please try again.",
+				true,
+				true
+			);
 		}
 
 		function setComposerBusy(submitButton, busy, label = "Send") {
@@ -992,8 +997,12 @@
 			}
 		}
 
-		async function fetchJobPayload(pollUrl) {
-			const response = await fetch(pollUrl, { headers: { "Accept": "application/json" } });
+		async function fetchJobPayload(pollUrl, renderRev = null) {
+			const url = new URL(pollUrl, location.href);
+			if (renderRev) {
+				url.searchParams.set("render_rev", renderRev);
+			}
+			const response = await fetch(url, { headers: { "Accept": "application/json" } });
 			const payload = await response.json();
 			if (!response.ok) {
 				throw new Error(payload.error || `Status check failed with HTTP ${response.status}.`);
@@ -1003,12 +1012,13 @@
 
 		async function pollJob(pollUrl, submitButton) {
 			let consecutiveErrors = 0;
+			let renderRev = null;
 			setComposerBusy(submitButton, true, "Sending");
 			try {
 				while (true) {
 					let payload = null;
 					try {
-						payload = await fetchJobPayload(pollUrl);
+						payload = await fetchJobPayload(pollUrl, renderRev);
 						consecutiveErrors = 0;
 					} catch (error) {
 						consecutiveErrors += 1;
@@ -1021,6 +1031,7 @@
 						await delay(POLL_RETRY_INTERVAL_MS);
 						continue;
 					}
+					renderRev = payload.render_rev || renderRev;
 					setJobProgress(payload.status_message, true);
 					syncChatTitle(payload.chat_title);
 					if (payload.rendered_messages && payload.rendered_messages.length) {
@@ -1050,6 +1061,7 @@
 		if (activeJobId) {
 			pollJob(`${location.pathname}/jobs/${activeJobId}`, document.querySelector("md-filled-button[type='submit']")).catch((error) => {
 				console.error(error);
+				showTurnError(error.message);
 			});
 		}
 
@@ -1251,13 +1263,7 @@
 				if (!jobAccepted) {
 					setJobProgress("", false);
 				}
-				const list = document.querySelector(".message-list");
-				if (list) {
-					const alert = document.createElement("div");
-					alert.className = "error-alert";
-					alert.textContent = error.message;
-					list.prepend(alert);
-				}
+				showTurnError(error.message);
 			} finally {
 				setComposerBusy(submitButton, false);
 			}
@@ -1576,10 +1582,11 @@
 				// Phase 1: keep the modal open until the audio is transcribed (or
 				// transcription fails). The turn itself is handed off afterwards.
 				let consecutiveErrors = 0;
+				let renderRev = null;
 				while (true) {
 					let payload = null;
 					try {
-						payload = await fetchJobPayload(pollUrl);
+						payload = await fetchJobPayload(pollUrl, renderRev);
 						consecutiveErrors = 0;
 					} catch (error) {
 						consecutiveErrors += 1;
@@ -1589,6 +1596,7 @@
 						await delay(POLL_RETRY_INTERVAL_MS);
 						continue;
 					}
+					renderRev = payload.render_rev || renderRev;
 					const transcribed = !payload.awaiting_transcription;
 					const hasMessages = Array.isArray(payload.rendered_messages) && payload.rendered_messages.length > 0;
 					if (payload.status === "failed" && !hasMessages) {
@@ -1680,13 +1688,7 @@
 				try {
 					await pollJob(pollUrl, submitButton);
 				} catch (error) {
-					const list = document.querySelector(".message-list");
-					if (list) {
-						const alert = document.createElement("div");
-						alert.className = "error-alert";
-						alert.textContent = error.message;
-						list.prepend(alert);
-					}
+					showTurnError(error.message);
 				}
 			}
 

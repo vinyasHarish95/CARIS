@@ -27,6 +27,7 @@ from flask import (
 )
 from psycopg import sql
 from psycopg.errors import UniqueViolation
+from werkzeug.exceptions import BadRequest
 
 from backend.admin_dashboard import (
 	admin_time_window_options,
@@ -115,6 +116,23 @@ class AuthError(Exception):
 
 class AuthInputError(AuthError):
 	"""Raised when user/auth inputs are invalid."""
+
+
+class CSRFError(BadRequest):
+	"""Raised when an unsafe request lacks a valid CSRF token.
+
+	A dedicated `BadRequest` subclass so the app-level error handler can give
+	CSRF failures a recoverable response (fresh page, fresh token) instead of a
+	dead-end 400, without matching on description strings. The mismatch is a
+	normal patient-side event, not an attack signal: the session cookie can be
+	lost to a browser restart, a cookie-blocking webview, or a logout in
+	another tab while a stale form stays open.
+	"""
+
+	description = (
+		"Your session was refreshed for security, so that action could not be "
+		"completed. Please try again."
+	)
 
 
 @dataclass(frozen=True)
@@ -645,6 +663,9 @@ def register_auth_routes(
 		if (
 			current_app.config.get("CARIS_AUTH_ENABLED", True)
 			and request.method in _UNSAFE_METHODS
+			# An unmatched URL has no endpoint and executes nothing, so let it
+			# surface as a 404 instead of failing CSRF validation first.
+			and request.endpoint is not None
 			and request.endpoint not in _CSRF_EXEMPT_ENDPOINTS
 		):
 			_validate_csrf_request()
@@ -664,6 +685,13 @@ def register_auth_routes(
 		if request.method == "GET" and current_user() is not None:
 			return redirect(url_for("home"), code=303)
 		if request.method == "POST":
+			existing_user = current_user()
+			if existing_user is not None:
+				# A stale login form must not silently switch an authenticated
+				# browser to a different account; sign-out is the explicit boundary.
+				if request.is_json:
+					return jsonify(_auth_json_payload(existing_user, tables))
+				return redirect(url_for("home"), code=303)
 			username, password = _request_credentials()
 			try:
 				stored_user = _authenticate_stored_user(username, password, tables)
@@ -690,6 +718,13 @@ def register_auth_routes(
 		if request.method == "GET" and current_user() is not None:
 			return redirect(url_for("home"), code=303)
 		if request.method == "POST":
+			existing_user = current_user()
+			if existing_user is not None:
+				# A stale signup form must never replace the authenticated session
+				# with a newly created account.
+				if request.is_json:
+					return jsonify(_auth_json_payload(existing_user, tables))
+				return redirect(url_for("home"), code=303)
 			username, password = _request_credentials()
 			confirm_password = _request_confirm_password()
 			if password != confirm_password:
@@ -722,6 +757,15 @@ def register_auth_routes(
 		if request.method == "GET" and current_user() is not None:
 			return redirect(url_for("home"), code=303)
 		if request.method == "POST":
+			existing_user = current_user()
+			if existing_user is not None:
+				# A stale tab or double submit while already signed in must not
+				# silently create and switch to a fresh account: fast-track
+				# accounts get a random, never-shown password, so switching
+				# would permanently orphan the current account and its chats.
+				if request.is_json:
+					return jsonify(_auth_json_payload(existing_user, tables))
+				return redirect(url_for("home"), code=303)
 			try:
 				user = create_fast_track_user(tables)
 			except AuthError as exc:
@@ -968,6 +1012,11 @@ def csrf_token() -> str:
 	if not isinstance(token, str) or not token:
 		token = secrets.token_urlsafe(32)
 		session[_CSRF_SESSION_KEY] = token
+	# Anonymous pages mint the token before any login exists. Promote even an
+	# existing or preserved token to a permanent session so cookies created by an
+	# older release, or retained while an invalid login session is cleared,
+	# survive browser restarts instead of stranding an open form.
+	session.permanent = True
 	return token
 
 
@@ -998,7 +1047,7 @@ def _validate_csrf_request() -> None:
 		and isinstance(submitted, str)
 		and secrets.compare_digest(expected, submitted)
 	):
-		return abort(400, description="Invalid CSRF token.")
+		raise CSRFError()
 
 
 def _current_observability_tables() -> ObservabilityTableNames:

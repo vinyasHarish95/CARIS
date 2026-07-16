@@ -1121,16 +1121,18 @@ md-checkbox {
 
 .reference-viewer-dialog {
 	--reference-viewer-inset: 24px;
-	--reference-viewer-actions-height: 88px;
-	--reference-viewer-actions-width: 136px;
+	/* Keep the longest action label and its icon visible without wrapping. */
+	--reference-viewer-actions-width: 180px;
 	background: var(--caris-surface-container);
 	border: 0;
 	border-radius: var(--md-sys-shape-corner-large);
 	box-shadow: var(--caris-elevation-2);
 	color: var(--caris-text);
-	height: calc(100vh - (var(--reference-viewer-inset) * 2));
-	margin: auto;
-	max-height: calc(100vh - (var(--reference-viewer-inset) * 2));
+	height: 100vh;
+	height: 100dvh;
+	margin: 0 auto;
+	max-height: 100vh;
+	max-height: 100dvh;
 	max-width: calc(100vw - (var(--reference-viewer-inset) * 2));
 	overflow: hidden;
 	padding: 0;
@@ -2075,8 +2077,8 @@ details[open] > summary::before {
 .viewer-fitted .pdf-page {
 	margin: 0 auto 24px;
 	max-width: none;
-	/* Preserve useful reading width on medium screens while leaving a gutter. */
-	width: 90%;
+	/* A stable scale avoids layout changes as browser breakpoints are crossed. */
+	width: 70%;
 }
 
 .pdf-page-header {
@@ -2127,40 +2129,8 @@ details[open] > summary::before {
 }
 
 @media (min-width: 1120px) {
-	.viewer-fitted .pdf-page {
-		/* The large dialog can otherwise make typical letter-sized pages feel
-		   magnified even though the entire width technically fits. */
-		width: 80%;
-	}
-
 	.hero p {
 		white-space: nowrap;
-	}
-}
-
-@media (max-width: 760px) {
-	.reference-viewer-dialog[open] {
-		grid-template-columns: 1fr;
-		grid-template-rows: minmax(0, 1fr) auto;
-	}
-
-	.reference-viewer-content,
-	.reference-viewer-frame {
-		height: calc(100vh - (var(--reference-viewer-inset) * 2) - var(--reference-viewer-actions-height));
-	}
-
-	.reference-viewer-actions {
-		border-left: 0;
-		border-top: 1px solid var(--caris-border);
-		flex-direction: row;
-		justify-content: flex-end;
-		min-height: var(--reference-viewer-actions-height);
-		padding: 16px 24px;
-	}
-
-	.reference-viewer-actions md-outlined-button,
-	.reference-viewer-actions md-filled-button {
-		width: auto;
 	}
 }
 
@@ -2204,10 +2174,6 @@ details[open] > summary::before {
 }
 
 @media (max-width: 640px) {
-	.viewer-fitted .pdf-page {
-		width: 100%;
-	}
-
 	.caris-navbar {
 		align-items: flex-start;
 		flex-direction: column;
@@ -2278,13 +2244,6 @@ details[open] > summary::before {
 	.chat-nudge {
 		margin-left: 0;
 		margin-right: 0;
-	}
-
-	.reference-viewer-dialog {
-		--reference-viewer-inset: 12px;
-		--reference-viewer-actions-height: 80px;
-		max-width: calc(100vw - (var(--reference-viewer-inset) * 2));
-		width: calc(100vw - (var(--reference-viewer-inset) * 2));
 	}
 
 	.chart-wrap {

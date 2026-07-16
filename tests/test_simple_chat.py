@@ -4415,8 +4415,8 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"Chat ID:" not in response.data
 	assert b"md-linear-progress" in response.data
 	assert b'data-busy="false"' in response.data
-	assert b"dompurify@3.4.2" in response.data
-	assert b"marked/16.3.0" in response.data
+	assert b"dompurify@3.4.11" in response.data
+	assert b"marked@18.0.6" in response.data
 	assert b"@material/web@2.4.1/all.js/+esm" in response.data
 	assert b"md-outlined-text-field" in response.data
 	html = response.data.decode("utf-8")

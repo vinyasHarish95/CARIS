@@ -163,12 +163,15 @@ CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD = CALLER_SPEECH_START_ENERGY_THRESHOLD
 # Speculative work is invalidated more readily than normal turn timing. This
 # lower threshold can sacrifice the latency win in noisy audio, but it avoids
 # reusing a three-second transcript when quieter possible speech arrived before
-# the authoritative boundary.
+# the authoritative boundary. The detector is sustained and edge-triggered:
+# telephony line noise may remain above this lower threshold for many frames,
+# and counting every one would keep authoritative turn work perpetually stale.
 CALLER_SPECULATION_INVALIDATION_ENERGY_THRESHOLD = (
 	CALLER_SPEECH_START_ENERGY_THRESHOLD / 2
 )
 CALLER_BARGE_IN_ENERGY_THRESHOLD = 0.04
 CALLER_SPEECH_START_FRAME_COUNT = 6
+CALLER_POSSIBLE_SPEECH_FRAME_COUNT = CALLER_SPEECH_START_FRAME_COUNT
 CALLER_BARGE_IN_FRAME_COUNT = 4
 MIN_UTTERANCE_AUDIO_SECONDS = 0.35
 # Three seconds starts discardable gate/final-STT work only. CARIS does not
@@ -1441,9 +1444,12 @@ class VoiceMediaSession:
 		# not make CARIS skip a completed answer and leave the caller in silence.
 		self.received_speech_sequence = 0
 		self.received_speech_candidate_frames = 0
-		# Any provider-marked non-silent frame or lower-energy possible speech
-		# invalidates speculative STT. False positives only lose the optimization.
+		# Sustained lower-energy possible speech invalidates speculative STT. The
+		# edge state is receiver-wide rather than utterance-local so a continuous
+		# noise burst cannot be re-counted when an utterance is cleared.
 		self.received_possible_speech_sequence = 0
+		self.possible_speech_candidate_frames = 0
+		self.possible_speech_active = False
 		# The receiver can run ahead while the main task awaits OpenAI. Per-message
 		# sequence snapshots let the main task distinguish speech already folded
 		# into ``utterance_audio`` from speech still waiting in its local queue.
@@ -1873,17 +1879,28 @@ class VoiceMediaSession:
 		*,
 		energy: float | None,
 	) -> None:
-		if not message.audio:
+		if not message.audio or energy is None:
 			return
+		# ACS' ``silent`` flag describes provider-side voice activity, not whether
+		# the signal is caller speech. On real PSTN calls, steady line/room noise can
+		# remain provider-marked non-silent. Local energy plus sustained frames keeps
+		# that hint from turning every 20 ms noise frame into a new stale-work event.
+		if energy <= CALLER_SPECULATION_INVALIDATION_ENERGY_THRESHOLD:
+			self.possible_speech_candidate_frames = 0
+			self.possible_speech_active = False
+			return
+		if self.possible_speech_active:
+			return
+		self.possible_speech_candidate_frames += 1
 		if (
-			not message.silent
-			or (
-				energy is not None
-				and energy > CALLER_SPECULATION_INVALIDATION_ENERGY_THRESHOLD
-			)
+			self.possible_speech_candidate_frames
+			< CALLER_POSSIBLE_SPEECH_FRAME_COUNT
 		):
-			self.received_possible_speech_sequence += 1
-			self._discard_turn_speculation(stage="possible_speech")
+			return
+		self.possible_speech_candidate_frames = 0
+		self.possible_speech_active = True
+		self.received_possible_speech_sequence += 1
+		self._discard_turn_speculation(stage="possible_speech")
 
 	def _clear_utterance_state(self) -> None:
 		self._supersede_pending_turn_speculation(stage="utterance_reset")

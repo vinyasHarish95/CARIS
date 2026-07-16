@@ -401,8 +401,13 @@ Default behavior:
   shorter silence timeout. No caller-visible action or irreversible state
   change occurs before the five-second authoritative window. A lower
   possible-speech energy threshold invalidates in-flight speculation so quiet
-  resumed speech is protected even when it has not yet met the normal sustained
-  speech threshold.
+  resumed speech is protected even when it has not yet met the normal speech
+  threshold. This conservative detector requires sustained frames and is
+  edge-triggered per continuous signal burst. It uses local PCM energy rather
+  than treating ACS' provider-side `silent` flag as caller speech, because
+  steady PSTN line or room noise may remain provider-marked non-silent. One
+  noise burst may discard the latency optimization once, but cannot repeatedly
+  stale authoritative turn work and leave the caller in silence.
 - Local voice activity detection uses normalized PCM energy as a coarse gate:
   speech must remain above a conservative threshold for several consecutive
   frames before an utterance begins. Once an utterance has started, CARIS buffers
@@ -821,7 +826,9 @@ Focused coverage should include:
 - utterance state-machine behavior for slow speakers, mid-thought pauses,
   completion phrases, `#`, maximum utterance duration, and stale realtime
   transcription events from prior committed audio items, including late
-  same-utterance transcript events across repeated semantic gate checks;
+  same-utterance transcript events across repeated semantic gate checks and
+  continuous provider-marked non-silent line noise that must not starve an
+  authoritative turn decision;
 - final transcript selection and empty-transcript failure handling;
 - spoken-response adapter schema validation and safety-warning preservation;
 - TTS PCM chunk framing into ACS outbound audio messages;

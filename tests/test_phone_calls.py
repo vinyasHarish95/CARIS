@@ -2472,6 +2472,14 @@ def test_quiet_possible_speech_invalidates_speculation_conservatively(monkeypatc
 		silent=True,
 	)
 
+	for _ in range(phone_calls.CALLER_POSSIBLE_SPEECH_FRAME_COUNT - 1):
+		media_session._observe_possible_speculation_speech(
+			quiet_possible_speech,
+			energy=500 / 32768,
+		)
+	assert media_session.received_possible_speech_sequence == 0
+	assert media_session.turn_speculation is not None
+
 	media_session._observe_possible_speculation_speech(
 		quiet_possible_speech,
 		energy=500 / 32768,
@@ -2480,6 +2488,66 @@ def test_quiet_possible_speech_invalidates_speculation_conservatively(monkeypatc
 	assert media_session.received_possible_speech_sequence == 1
 	assert media_session.received_speech_sequence == 0
 	assert media_session.turn_speculation is None
+
+
+def test_provider_nonsilent_low_energy_frames_are_not_possible_speech() -> None:
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		SimpleNamespace(),
+		_voice_session(consent_status="account"),
+	)
+	line_noise = phone_calls.AcsMediaMessage(
+		kind="audio",
+		audio=_pcm_frame(100),
+		silent=False,
+	)
+
+	for _ in range(phone_calls.CALLER_POSSIBLE_SPEECH_FRAME_COUNT * 3):
+		media_session._observe_possible_speculation_speech(
+			line_noise,
+			energy=100 / 32768,
+		)
+
+	assert media_session.received_possible_speech_sequence == 0
+	assert media_session.possible_speech_active is False
+
+
+def test_continuous_possible_speech_is_counted_once_per_signal_burst(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(phone_calls, "_log_phone_event", lambda *args: None)
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		SimpleNamespace(),
+		_voice_session(consent_status="account"),
+	)
+	possible_speech = phone_calls.AcsMediaMessage(
+		kind="audio",
+		audio=_pcm_frame(600),
+		silent=False,
+	)
+	possible_energy = 600 / 32768
+
+	for _ in range(phone_calls.CALLER_POSSIBLE_SPEECH_FRAME_COUNT * 4):
+		media_session._observe_possible_speculation_speech(
+			possible_speech,
+			energy=possible_energy,
+		)
+
+	assert media_session.received_possible_speech_sequence == 1
+	assert media_session.possible_speech_active is True
+
+	media_session._observe_possible_speculation_speech(
+		possible_speech,
+		energy=0.0,
+	)
+	for _ in range(phone_calls.CALLER_POSSIBLE_SPEECH_FRAME_COUNT):
+		media_session._observe_possible_speculation_speech(
+			possible_speech,
+			energy=possible_energy,
+		)
+
+	assert media_session.received_possible_speech_sequence == 2
 
 
 def test_utterance_monitor_can_finalize_after_pause_without_silent_flag(monkeypatch) -> None:
@@ -3091,6 +3159,86 @@ def test_fallback_transcription_defers_when_possible_speech_arrives(
 	assert media_session.utterance_audio == bytearray(audio)
 	assert events[-1][0] == "voice_call.turn_decision_deferred_for_possible_speech"
 	assert events[-1][1]["stage"] == "fallback_transcription"
+
+
+def test_continuous_possible_speech_does_not_starve_authoritative_turn(
+	monkeypatch,
+) -> None:
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	events = []
+	handled = {}
+	possible_message = phone_calls.AcsMediaMessage(
+		kind="audio",
+		audio=_pcm_frame(600),
+		silent=False,
+	)
+	possible_energy = 600 / 32768
+
+	def fake_gate(**kwargs):
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="complete",
+			clarifying_prompt="",
+		)
+
+	def fake_transcribe(pcm_audio):
+		return "I consent."
+
+	async def fake_to_thread(func, *args, **kwargs):
+		# Model a continuous provider-marked non-silent noise floor arriving while
+		# each authoritative provider call is in flight. It is one signal burst,
+		# not new caller speech on every 20 ms frame.
+		for _ in range(phone_calls.CALLER_POSSIBLE_SPEECH_FRAME_COUNT * 3):
+			media_session._observe_possible_speculation_speech(
+				possible_message,
+				energy=possible_energy,
+			)
+		return func(*args, **kwargs)
+
+	async def fake_handle_final_transcript(transcript, **kwargs):
+		handled["transcript"] = transcript
+		await media_session._cancel_waiting_sound(kwargs.get("waiting_task"))
+
+	async def fake_play_waiting_sound():
+		await asyncio.Event().wait()
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		SimpleNamespace(),
+		_voice_session(consent_status="pending"),
+	)
+	for _ in range(phone_calls.CALLER_POSSIBLE_SPEECH_FRAME_COUNT):
+		media_session._observe_possible_speculation_speech(
+			possible_message,
+			energy=possible_energy,
+		)
+	media_session.processed_possible_speech_sequence = (
+		media_session.received_possible_speech_sequence
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - 6.0
+	media_session.last_audio_received_at = now - 5.5
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "I consent."
+	media_session._handle_final_transcript = fake_handle_final_transcript
+	media_session._play_waiting_sound = fake_play_waiting_sound
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls, "_transcribe_phone_pcm", fake_transcribe)
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(
+		phone_calls,
+		"_log_phone_event",
+		lambda level, event, details: events.append((event, details)),
+	)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert handled["transcript"] == "I consent."
+	assert media_session.received_possible_speech_sequence == 1
+	assert all(
+		event != "voice_call.turn_decision_deferred_for_possible_speech"
+		for event, _ in events
+	)
 
 
 def test_turn_gate_failure_defers_prompt_when_new_speech_arrives(monkeypatch) -> None:

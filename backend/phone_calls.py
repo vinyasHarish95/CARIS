@@ -105,6 +105,26 @@ from version import CARIS_VERSION
 
 logger = logging.getLogger(__name__)
 
+# Console logs are operator-facing and may be shipped outside Postgres. Keep
+# their ACS summaries useful for live diagnosis without copying caller content,
+# phone-number identifiers, provider tokens, or arbitrary nested event details.
+_PHONE_CONSOLE_DETAIL_KEYS = frozenset(
+	{
+		"chat_id",
+		"consent_status",
+		"decision",
+		"direction",
+		"error_type",
+		"link_status",
+		"state",
+		"status",
+		"timeout_seconds",
+		"turn_id",
+		"turn_idx",
+		"voice_call_id",
+	}
+)
+
 DEFAULT_PHONE_REGION = "CA"
 PHONE_CODE_DIGITS = 6
 ACS_OIDC_ISSUER = "https://acscallautomation.communication.azure.com"
@@ -1389,12 +1409,16 @@ class VoiceMediaSession:
 		# Every caller must receive the opening safety/consent disclosure before
 		# queued speech is processed. Keep receiving audio during the greeting so
 		# early caller speech is not lost, but do not let it stop mandatory playback.
-		self.mandatory_greeting_in_progress = False
+		self.mandatory_prompt_in_progress = False
 		self.interrupt_requested = asyncio.Event()
 		self.websocket_send_lock = asyncio.Lock()
 		self._last_outbound_audio_frame_sent_at: float | None = None
 		self.dtmf_digits = ""
 		self.last_interruption_context: str | None = None
+		# Speech received before an accepted-consent acknowledgement finishes may
+		# be the caller repeating consent. The sequence watermark lets the next
+		# finalized utterance distinguish that control input from a later question.
+		self.consent_repeat_ignore_through_speech_sequence: int | None = None
 		self.realtime_transcription: OpenAIRealtimeTranscriptionSession | None = None
 		self.realtime_uncommitted_audio_bytes = 0
 		self.realtime_next_commit_sequence = 0
@@ -1475,13 +1499,9 @@ class VoiceMediaSession:
 					self._open_realtime_transcription(stack)
 				)
 				try:
-					self.mandatory_greeting_in_progress = True
-					try:
-						greeting_playback = await self._speak_with_tts_retry(
-							await self._initial_greeting()
-						)
-					finally:
-						self.mandatory_greeting_in_progress = False
+					greeting_playback = await self._speak_mandatory_prompt(
+						await self._initial_greeting()
+					)
 					if greeting_playback is None:
 						return
 					self.realtime_transcription = await realtime_open_task
@@ -1689,7 +1709,7 @@ class VoiceMediaSession:
 		*,
 		energy: float | None = None,
 	) -> None:
-		if self.mandatory_greeting_in_progress:
+		if self.mandatory_prompt_in_progress:
 			self.barge_in_candidate_frames = 0
 			return
 		if not message.audio or not self.speaking or self.interrupt_requested.is_set():
@@ -2929,6 +2949,13 @@ class VoiceMediaSession:
 				),
 			)
 			return
+		if await self._ignore_queued_consent_repeat(
+			clean_transcript,
+			response_generation_speech_sequence=(
+				response_generation_speech_sequence
+			),
+		):
+			return
 		if self.service.simple_chat_service is None or self.session.chat_id is None:
 			await self._speak_with_tts_retry(
 				"I'm sorry, the phone chat is not available right now.",
@@ -3285,6 +3312,25 @@ class VoiceMediaSession:
 		await self._close_websocket()
 		return None
 
+	async def _speak_mandatory_prompt(
+		self,
+		text: str,
+		*,
+		waiting_task: asyncio.Task[None] | None = None,
+	) -> tuple[str, PlaybackResult] | None:
+		# Control prompts that change what the caller is allowed to do must not be
+		# skipped merely because newer caller audio arrived. Audio is still received
+		# and queued during playback, but it cannot barge in over the control prompt.
+		self.mandatory_prompt_in_progress = True
+		self.interrupt_requested.clear()
+		try:
+			return await self._speak_with_tts_retry(
+				text,
+				waiting_task=waiting_task,
+			)
+		finally:
+			self.mandatory_prompt_in_progress = False
+
 	async def _send_stop_audio(self) -> None:
 		await self._send_websocket_message(build_acs_stop_audio_message())
 
@@ -3381,13 +3427,18 @@ class VoiceMediaSession:
 				},
 			)
 			decision = "unknown"
+		_log_phone_event(
+			"INFO",
+			"voice_call.consent_classified",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"decision": decision,
+			},
+		)
 		if decision == "accept":
 			await self._grant_unlinked_consent(
 				{"consent_input": "spoken"},
 				waiting_task=waiting_task,
-				response_generation_speech_sequence=(
-					response_generation_speech_sequence
-				),
 			)
 			return
 		if (
@@ -3461,6 +3512,50 @@ class VoiceMediaSession:
 			),
 		)
 
+	async def _ignore_queued_consent_repeat(
+		self,
+		transcript: str,
+		*,
+		response_generation_speech_sequence: int | None,
+	) -> bool:
+		watermark = self.consent_repeat_ignore_through_speech_sequence
+		if (
+			watermark is None
+			or response_generation_speech_sequence is None
+			or self.session.link_status != "unlinked"
+			or self.session.consent_status != "spoken"
+		):
+			return False
+		if response_generation_speech_sequence > watermark:
+			self.consent_repeat_ignore_through_speech_sequence = None
+			return False
+		try:
+			decision = await asyncio.to_thread(classify_unlinked_consent, transcript)
+		except Exception as exc:
+			_log_phone_event(
+				"WARNING",
+				"voice_call.consent_repeat_classification_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+					"transcript": user_input_log_details(transcript),
+				},
+			)
+			decision = "unknown"
+		if response_generation_speech_sequence >= watermark:
+			self.consent_repeat_ignore_through_speech_sequence = None
+		if decision != "accept":
+			return False
+		_log_phone_event(
+			"INFO",
+			"voice_call.consent_repeat_ignored",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"decision": decision,
+			},
+		)
+		return True
+
 	async def _close_websocket(self) -> None:
 		close = getattr(self.websocket, "close", None)
 		if not callable(close):
@@ -3474,7 +3569,6 @@ class VoiceMediaSession:
 		details: Mapping[str, Any],
 		*,
 		waiting_task: asyncio.Task[None] | None = None,
-		response_generation_speech_sequence: int | None = None,
 	) -> None:
 		self.session = replace(self.session, consent_status="spoken")
 		await asyncio.to_thread(
@@ -3483,13 +3577,24 @@ class VoiceMediaSession:
 			consent_status="spoken",
 			details={"unlinked_consent": "spoken", **dict(details)},
 		)
-		await self._speak_with_tts_retry(
+		_log_phone_event(
+			"INFO",
+			"voice_call.consent_accepted",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"consent_status": "spoken",
+			},
+		)
+		acknowledgement = await self._speak_mandatory_prompt(
 			"Thank you. How can CARIS help you?",
 			waiting_task=waiting_task,
-			response_generation_speech_sequence=(
-				response_generation_speech_sequence
-			),
 		)
+		if acknowledgement is not None:
+			# Include repeats that arrived during classification, persistence, or
+			# acknowledgement playback; all of that audio was queued behind this turn.
+			self.consent_repeat_ignore_through_speech_sequence = (
+				self.received_speech_sequence
+			)
 
 	async def _play_waiting_sound(self) -> None:
 		audio = load_waiting_sound_pcm()
@@ -4492,6 +4597,27 @@ def _log_phone_event(level: str, event: str, details: Mapping[str, Any]) -> None
 		details,
 		source=__name__,
 	)
+	console_details: dict[str, Any] = {
+		"event": event,
+		"caris_version": CARIS_VERSION,
+	}
+	for key in sorted(_PHONE_CONSOLE_DETAIL_KEYS):
+		value = details.get(key)
+		if isinstance(value, float) and not math.isfinite(value):
+			continue
+		if isinstance(value, (str, int, float, bool)) or (
+			value is None and key in details
+		):
+			console_details[key] = value
+	try:
+		logger.log(
+			getattr(logging, level.upper(), logging.INFO),
+			"ACS event %s",
+			json.dumps(console_details, sort_keys=True, separators=(",", ":")),
+		)
+	except Exception:
+		# Operational logging must never change a live call's control flow.
+		pass
 
 
 def _read_bool_env(env_var: str, default: bool) -> bool:

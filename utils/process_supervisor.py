@@ -338,8 +338,14 @@ def _write_child_output(pipe: BinaryIO, log: RotatingBinaryLog, name: str) -> No
 				f"Could not write {name} log header; output will be discarded: "
 				f"{type(exc).__name__}: {exc}"
 			)
+		# BufferedReader.read(size) waits for the whole requested size or EOF,
+		# which can hide a live child's flushed output until 64 KiB accumulates.
+		# read1() returns the bytes already available from one underlying pipe
+		# read, preserving immediate log visibility without switching to tiny
+		# reads. BytesIO and other narrow test doubles may only expose read().
+		read_available = getattr(pipe, "read1", pipe.read)
 		while True:
-			chunk = pipe.read(64 * 1024)
+			chunk = read_available(64 * 1024)
 			if not chunk:
 				return
 			if write_failed:

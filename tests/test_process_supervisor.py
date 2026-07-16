@@ -1,5 +1,7 @@
 import io
 from pathlib import Path
+import subprocess
+import sys
 import threading
 import uuid
 
@@ -171,6 +173,49 @@ def test_child_log_writer_cannot_hold_supervisor_open(monkeypatch) -> None:
 	assert state.child.log_thread.daemon is True
 	state.child.log_thread.join(timeout=1)
 	assert state.child.log_thread.is_alive() is False
+
+
+def test_child_log_writer_forwards_flushed_output_while_child_is_alive() -> None:
+	output_received = threading.Event()
+	log_parts = []
+
+	class MemoryLog:
+		def write(self, data: bytes) -> None:
+			log_parts.append(data)
+			if b"ready" in b"".join(log_parts):
+				output_received.set()
+
+	process = subprocess.Popen(
+		[
+			sys.executable,
+			"-c",
+			(
+				"import time; "
+				"print('ready', flush=True); "
+				"time.sleep(10)"
+			),
+		],
+		stdout=subprocess.PIPE,
+		stderr=subprocess.STDOUT,
+	)
+	assert process.stdout is not None
+	log_thread = threading.Thread(
+		target=process_supervisor._write_child_output,  # noqa: SLF001
+		args=(process.stdout, MemoryLog(), "test child"),
+	)
+	log_thread.start()
+	try:
+		assert output_received.wait(timeout=5)
+		assert process.poll() is None
+	finally:
+		process.terminate()
+		try:
+			process.wait(timeout=5)
+		except subprocess.TimeoutExpired:
+			process.kill()
+			process.wait(timeout=5)
+		log_thread.join(timeout=5)
+	assert log_thread.is_alive() is False
 
 
 def test_supervisor_restarts_an_exited_child(monkeypatch) -> None:

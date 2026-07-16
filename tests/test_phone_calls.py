@@ -1131,6 +1131,174 @@ def test_unlinked_consent_classifier_uses_voice_llm_gate(monkeypatch) -> None:
 	assert json.loads(calls[0]["input"])["caller_transcript"] == "no problem, go ahead"
 
 
+def test_phone_event_console_summary_excludes_sensitive_details(
+	monkeypatch,
+	caplog,
+) -> None:
+	persisted = []
+
+	def fake_write(level, event, details, *, source):
+		persisted.append((level, event, details, source))
+
+	monkeypatch.setattr(phone_calls, "try_write_rag_log", fake_write)
+	caplog.set_level("INFO", logger=phone_calls.__name__)
+	details = {
+		"voice_call_id": "a" * 64,
+		"status": "active",
+		"decision": "accept",
+		"transcript": {"mode": "plaintext", "text": "I consent"},
+		"caller_phone_mask": "***-***-1234",
+		"acs_incoming_call_context": "provider-secret-context",
+	}
+
+	phone_calls._log_phone_event(  # noqa: SLF001
+		"INFO",
+		"voice_call.test_event",
+		details,
+	)
+
+	assert persisted == [
+		("INFO", "voice_call.test_event", details, phone_calls.__name__)
+	]
+	message = caplog.records[-1].getMessage()
+	assert message.startswith("ACS event ")
+	assert '"event":"voice_call.test_event"' in message
+	assert '"status":"active"' in message
+	assert '"decision":"accept"' in message
+	assert '"voice_call_id":"' + "a" * 64 + '"' in message
+	assert "I consent" not in message
+	assert "***-***-1234" not in message
+	assert "provider-secret-context" not in message
+
+
+def test_repeated_acceptance_still_gets_audible_consent_confirmation(
+	monkeypatch,
+) -> None:
+	updates = []
+	events = []
+	spoken = []
+
+	def fake_update(voice_call_id, **kwargs):
+		updates.append((voice_call_id, kwargs))
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(update_voice_call_session=fake_update),
+		SimpleNamespace(),
+		_voice_session(consent_status="pending"),
+	)
+	media_session.interrupt_requested.set()
+
+	def fake_classify(_transcript):
+		# Model the caller repeating "I consent" while classification is pending.
+		media_session.received_speech_sequence += 1
+		return "accept"
+
+	async def fake_speak(text, **kwargs):
+		assert media_session.mandatory_prompt_in_progress is True
+		assert media_session.interrupt_requested.is_set() is False
+		# Model another repeat while the acknowledgement itself is playing.
+		media_session.received_speech_sequence += 1
+		spoken.append((text, kwargs))
+		return text, phone_calls.PlaybackResult(
+			delivered_chars=len(text),
+			interrupted=False,
+			delivered_text=text,
+		)
+
+	media_session._speak_with_tts_retry = fake_speak
+	monkeypatch.setattr(phone_calls, "classify_unlinked_consent", fake_classify)
+	monkeypatch.setattr(
+		phone_calls,
+		"_log_phone_event",
+		lambda level, event, details: events.append((level, event, details)),
+	)
+
+	asyncio.run(
+		media_session._handle_unlinked_consent_response(
+			"I consent",
+			response_generation_speech_sequence=0,
+		)
+	)
+
+	assert media_session.session.consent_status == "spoken"
+	assert media_session.mandatory_prompt_in_progress is False
+	assert media_session.consent_repeat_ignore_through_speech_sequence == 2
+	assert updates == [
+		(
+			"a" * 64,
+			{
+				"consent_status": "spoken",
+				"details": {
+					"unlinked_consent": "spoken",
+					"consent_input": "spoken",
+				},
+			},
+		)
+	]
+	assert spoken == [
+		("Thank you. How can CARIS help you?", {"waiting_task": None})
+	]
+	assert events == [
+		(
+			"INFO",
+			"voice_call.consent_classified",
+			{"voice_call_id": "a" * 64, "decision": "accept"},
+		),
+		(
+			"INFO",
+			"voice_call.consent_accepted",
+			{"voice_call_id": "a" * 64, "consent_status": "spoken"},
+		)
+	]
+
+
+def test_queued_consent_repeat_is_not_submitted_as_a_chat_turn(monkeypatch) -> None:
+	events = []
+	classify_calls = []
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		SimpleNamespace(),
+		_voice_session(consent_status="spoken"),
+	)
+	media_session.consent_repeat_ignore_through_speech_sequence = 2
+
+	def fake_classify(transcript):
+		classify_calls.append(transcript)
+		return "accept"
+
+	monkeypatch.setattr(phone_calls, "classify_unlinked_consent", fake_classify)
+	monkeypatch.setattr(
+		phone_calls,
+		"_log_phone_event",
+		lambda level, event, details: events.append((level, event, details)),
+	)
+
+	async def check_repeat_and_later_question():
+		await media_session._handle_final_transcript_inner(  # noqa: SLF001
+			"I consent",
+			waiting_task=None,
+			response_generation_speech_sequence=2,
+		)
+		media_session.consent_repeat_ignore_through_speech_sequence = 2
+		assert not await media_session._ignore_queued_consent_repeat(  # noqa: SLF001
+			"What should I do today?",
+			response_generation_speech_sequence=3,
+		)
+
+	asyncio.run(check_repeat_and_later_question())
+
+	assert classify_calls == ["I consent"]
+	assert media_session.consent_repeat_ignore_through_speech_sequence is None
+	assert events == [
+		(
+			"INFO",
+			"voice_call.consent_repeat_ignored",
+			{"voice_call_id": "a" * 64, "decision": "accept"},
+		)
+	]
+
+
 def test_new_speech_during_consent_decline_keeps_call_pending(monkeypatch) -> None:
 	def fail_update(*args, **kwargs):
 		raise AssertionError("a stale decline must not update the call session")
@@ -1154,6 +1322,7 @@ def test_new_speech_during_consent_decline_keeps_call_pending(monkeypatch) -> No
 
 	media_session._speak_with_tts_retry = fail_speak
 	monkeypatch.setattr(phone_calls, "classify_unlinked_consent", fake_classify)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", lambda *args: None)
 
 	asyncio.run(
 		media_session._handle_unlinked_consent_response(
@@ -1198,6 +1367,7 @@ def test_new_speech_during_consent_decline_persistence_restores_pending(
 
 	media_session._speak_with_tts_retry = fake_speak
 	monkeypatch.setattr(phone_calls, "classify_unlinked_consent", lambda _: "decline")
+	monkeypatch.setattr(phone_calls, "_log_phone_event", lambda *args: None)
 
 	asyncio.run(
 		media_session._handle_unlinked_consent_response(
@@ -1255,6 +1425,7 @@ def test_barge_in_during_consent_decline_prompt_keeps_call_pending(
 
 	media_session._speak_with_tts_retry = fake_speak
 	monkeypatch.setattr(phone_calls, "classify_unlinked_consent", lambda _: "decline")
+	monkeypatch.setattr(phone_calls, "_log_phone_event", lambda *args: None)
 
 	asyncio.run(
 		media_session._handle_unlinked_consent_response(
@@ -1675,7 +1846,7 @@ def test_realtime_connection_open_overlaps_initial_greeting(monkeypatch) -> None
 	)
 
 	async def fake_speak_with_tts_retry(text, **kwargs):
-		assert media_session.mandatory_greeting_in_progress is True
+		assert media_session.mandatory_prompt_in_progress is True
 		events.append("greeting_started")
 		await open_started.wait()
 		events.append("greeting_finished")
@@ -1703,10 +1874,10 @@ def test_realtime_connection_open_overlaps_initial_greeting(monkeypatch) -> None
 		"realtime_open_finished",
 		"realtime_closed",
 	]
-	assert media_session.mandatory_greeting_in_progress is False
+	assert media_session.mandatory_prompt_in_progress is False
 
 
-def test_mandatory_initial_greeting_ignores_barge_in_audio() -> None:
+def test_mandatory_prompt_ignores_barge_in_audio() -> None:
 	sent = []
 
 	class FakeWebSocket:
@@ -1719,7 +1890,7 @@ def test_mandatory_initial_greeting_ignores_barge_in_audio() -> None:
 		_voice_session(consent_status="pending"),
 	)
 	media_session.speaking = True
-	media_session.mandatory_greeting_in_progress = True
+	media_session.mandatory_prompt_in_progress = True
 	message = phone_calls.AcsMediaMessage(
 		kind="audio",
 		audio=b"\x01\x00" * (phone_calls.CALL_AUDIO_FRAME_BYTES // 2),

@@ -278,6 +278,13 @@ services. Supervisor control-flow logging uses a bounded asynchronous writer so
 a stalled log filesystem cannot freeze child monitoring or signal handling;
 child log writers are daemonized and log shutdown uses bounded waits for the
 same reason.
+Child stdout is forwarded from each live pipe as soon as bytes are available,
+so flushed startup and request diagnostics appear in the service logs without
+waiting for a large read buffer or process exit. ACS events also emit compact,
+privacy-safe JSON summaries to `server.log` or `media-gateway.log`, depending on
+which process handled the event. Full structured event details remain in
+Postgres `rag_logs`; console summaries exclude transcripts, phone-number
+identifiers, provider contexts/tokens, and arbitrary nested details.
 For a supervised release, deployment startup is successful only when the
 supervisor and both managed children are alive by the end of a bounded
 60-second child-startup check and the same child process IDs have remained alive

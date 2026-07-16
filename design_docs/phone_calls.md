@@ -262,10 +262,12 @@ OpenAI realtime-transcription connection setup begins concurrently with the
 initial greeting. Caller audio remains in the local ACS queue until the greeting
 and disclosure finish, so the overlap removes setup delay without sending
 pre-disclosure speech to OpenAI.
-The mandatory opening greeting is not barge-in interruptible. CARIS continues
-receiving and queueing caller audio while it plays, then processes that audio
-after the complete safety and, when applicable, consent disclosure has been
-delivered. Later prompts and responses retain normal barge-in behavior.
+Mandatory control prompts are not barge-in interruptible: the opening greeting
+and disclosure must finish before any queued caller speech is processed, and an
+accepted-consent acknowledgement must finish before the anonymous conversation
+continues. CARIS keeps receiving and queueing caller audio while either prompt
+plays, so early speech and a caller repeating consent are not lost. Other later
+prompts and responses retain normal barge-in behavior.
 The media gateway disables its own WebSocket keepalive pings because ACS call
 media is already the active peer and may not respond to generic server ping
 frames during long CARIS processing turns. Call liveness is instead inferred
@@ -319,6 +321,10 @@ keyword heuristics, because short natural responses such as "sure", "go ahead",
 or "no problem" are not reliably handled by deterministic string matching. The
 classifier emits only `accept`, `decline`, or `unknown`; ambiguous or unrelated
 speech is reprompted.
+If the caller repeats an accepted consent phrase while classification or the
+acknowledgement is still in progress, CARIS recognizes the queued repeat as
+consent control input after the acknowledgement and does not submit it as the
+first anonymous SimpleChat turn. A later question remains a normal turn.
 
 ## One call, one chat
 
@@ -759,6 +765,11 @@ digests and masked display strings.
 Operational events should use `rag_logs` unless a normalized voice-call table is
 the better durable record. Every persistent log includes `caris_version`, with
 structured `jsonb` details preferred over free text.
+The Flask and media-gateway process logs also receive compact JSON summaries for
+live operator diagnosis. Those console summaries use a strict allowlist of
+non-content fields and never include transcripts, phone-number identifiers, ACS
+contexts/tokens, or arbitrary nested details; `rag_logs` remains the full
+structured record.
 
 ---
 
@@ -816,6 +827,9 @@ Focused coverage should include:
 - TTS PCM chunk framing into ACS outbound audio messages;
 - barge-in stop-audio behavior, delivered-prefix tracking, and replay context
   that includes an interruption marker;
+- accepted-consent acknowledgement when the caller repeats consent while the
+  classifier is still running, including queued-audio behavior during the
+  mandatory acknowledgement;
 - spoken phrase grouping, including decimals that must not split sentences;
 - media transport inactivity detection and malformed-frame tolerance;
 - a live realtime transcription session smoke test, so the provider contract

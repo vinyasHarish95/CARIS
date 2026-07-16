@@ -94,7 +94,7 @@ The separate non-user-facing `qa/` generator remains explicitly on the cheaper
 reported or requested service tier is `"priority"`.
 
 The shared OpenAI SDK client is configured with explicit network bounds:
-`CARIS_OPENAI_TIMEOUT_SECONDS` defaults to 120 seconds and
+`CARIS_OPENAI_TIMEOUT_SECONDS` defaults to 300 seconds and
 `CARIS_OPENAI_MAX_RETRIES` defaults to 1. This avoids relying on SDK defaults
 for patient-facing reliability while still allowing deployment-specific tuning.
 

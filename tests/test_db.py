@@ -3,7 +3,13 @@ import re
 
 import pytest
 from psycopg import OperationalError, sql
-from psycopg.errors import CheckViolation, SerializationFailure
+from psycopg.errors import (
+	CheckViolation,
+	LockNotAvailable,
+	QueryCanceled,
+	SerializationFailure,
+)
+from psycopg_pool import PoolTimeout
 
 import backend.rag.db as rag_db
 from backend.rag import (
@@ -239,8 +245,61 @@ def test_run_rag_transaction_does_not_retry_ambiguous_commit_failure(
 	assert pool_refreshes == 1
 
 
+@pytest.mark.parametrize(
+	"error_type",
+	[QueryCanceled, LockNotAvailable, PoolTimeout],
+)
+def test_run_rag_transaction_does_not_retry_operational_timeouts(
+	monkeypatch,
+	error_type,
+) -> None:
+	work_calls = 0
+	pool_refreshes = 0
+
+	@contextmanager
+	def fake_transaction():
+		yield
+
+	class FakeConnection:
+		def transaction(self):
+			return fake_transaction()
+
+	@contextmanager
+	def fake_connect_rag():
+		yield FakeConnection()
+
+	def refresh_pool():
+		nonlocal pool_refreshes
+		pool_refreshes += 1
+
+	def work(_conn):
+		nonlocal work_calls
+		work_calls += 1
+		raise error_type("configured database timeout")
+
+	monkeypatch.setattr(rag_db, "connect_rag", fake_connect_rag)
+	monkeypatch.setattr(
+		rag_db,
+		"_refresh_rag_pool_after_connection_failure",
+		refresh_pool,
+	)
+
+	with pytest.raises(error_type, match="configured database timeout"):
+		run_rag_transaction(work, attempts=5)
+	assert work_calls == 1
+	assert pool_refreshes == 0
+
+
 def test_create_rag_connection_pool_checks_connection_quality(monkeypatch) -> None:
 	created_kwargs = {}
+	for env_var in (
+		"CARIS_POSTGRES_CONNECT_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_POOL_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_STATEMENT_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_LOCK_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS",
+	):
+		monkeypatch.delenv(env_var, raising=False)
 
 	class FakeConnectionPool:
 		check_connection = staticmethod(lambda _conn: None)
@@ -258,20 +317,92 @@ def test_create_rag_connection_pool_checks_connection_quality(monkeypatch) -> No
 	assert created_kwargs["conninfo"] == "postgresql://example"
 	assert created_kwargs["configure"] is rag_db.configure_rag_connection
 	assert created_kwargs["check"] is FakeConnectionPool.check_connection
+	assert created_kwargs["kwargs"] == {
+		"autocommit": False,
+		"connect_timeout": 30,
+	}
+	assert created_kwargs["timeout"] == 60
+
+
+def test_create_rag_connection_pool_uses_configured_network_bounds(
+	monkeypatch,
+) -> None:
+	created_kwargs = {}
+	for env_var in (
+		"CARIS_POSTGRES_STATEMENT_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_LOCK_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS",
+	):
+		monkeypatch.delenv(env_var, raising=False)
+
+	class FakeConnectionPool:
+		check_connection = staticmethod(lambda _conn: None)
+
+		def __init__(self, _conninfo, **kwargs):
+			created_kwargs.update(kwargs)
+
+	monkeypatch.setattr(rag_db, "ConnectionPool", FakeConnectionPool)
+	monkeypatch.setattr(rag_db, "get_postgres_url", lambda: "postgresql://example")
+	monkeypatch.setenv("CARIS_POSTGRES_CONNECT_TIMEOUT_SECONDS", "17")
+	monkeypatch.setenv("CARIS_POSTGRES_POOL_TIMEOUT_SECONDS", "42")
+
+	create_rag_connection_pool()
+
+	assert created_kwargs["kwargs"]["connect_timeout"] == 17
+	assert created_kwargs["timeout"] == 42
+
+
+def test_create_rag_connection_pool_rejects_invalid_session_timeout_early(
+	monkeypatch,
+) -> None:
+	pool_created = False
+	for env_var in (
+		"CARIS_POSTGRES_CONNECT_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_POOL_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_LOCK_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS",
+	):
+		monkeypatch.delenv(env_var, raising=False)
+
+	class FakeConnectionPool:
+		check_connection = staticmethod(lambda _conn: None)
+
+		def __init__(self, *_args, **_kwargs):
+			nonlocal pool_created
+			pool_created = True
+
+	monkeypatch.setattr(rag_db, "ConnectionPool", FakeConnectionPool)
+	monkeypatch.setattr(rag_db, "get_postgres_url", lambda: "postgresql://example")
+	monkeypatch.setenv("CARIS_POSTGRES_STATEMENT_TIMEOUT_SECONDS", "0")
+
+	with pytest.raises(rag_db.RagDbError, match="must be at least 1"):
+		create_rag_connection_pool()
+
+	assert pool_created is False
 
 
 def test_configure_rag_connection_defers_pgvector_until_schema_ready(
 	monkeypatch,
 ) -> None:
 	registered_connections = []
+	for env_var in (
+		"CARIS_POSTGRES_STATEMENT_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_LOCK_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS",
+	):
+		monkeypatch.delenv(env_var, raising=False)
 
 	class FakeConnection:
 		def __init__(self) -> None:
 			self.isolation_level = None
 			self.commits = 0
+			self.executions = []
 
 		def set_isolation_level(self, level):
 			self.isolation_level = level
+
+		def execute(self, statement, params):
+			self.executions.append((statement, params))
 
 		def commit(self):
 			self.commits += 1
@@ -289,15 +420,38 @@ def test_configure_rag_connection_defers_pgvector_until_schema_ready(
 	assert conn.isolation_level == rag_db.IsolationLevel.SERIALIZABLE
 	assert conn.commits == 1
 	assert registered_connections == []
+	assert conn.executions == [
+		(
+			"SELECT set_config(%s, %s, false)",
+			("statement_timeout", "900s"),
+		),
+		(
+			"SELECT set_config(%s, %s, false)",
+			("lock_timeout", "120s"),
+		),
+		(
+			"SELECT set_config(%s, %s, false)",
+			("idle_in_transaction_session_timeout", "300s"),
+		),
+	]
 
 
 def test_configure_rag_connection_registers_pgvector_after_schema_ready(
 	monkeypatch,
 ) -> None:
 	registered_connections = []
+	for env_var in (
+		"CARIS_POSTGRES_STATEMENT_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_LOCK_TIMEOUT_SECONDS",
+		"CARIS_POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS",
+	):
+		monkeypatch.delenv(env_var, raising=False)
 
 	class FakeConnection:
 		def set_isolation_level(self, _level):
+			pass
+
+		def execute(self, _statement, _params):
 			pass
 
 		def commit(self):

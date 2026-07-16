@@ -49,6 +49,7 @@ Add:
 server {
 	listen 80;
 	server_name caris.canadacentral.cloudapp.azure.com;
+	client_max_body_size 30m;
 
 	location / {
 		proxy_pass http://127.0.0.1:5000;
@@ -138,9 +139,19 @@ CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT=true
 CARIS_SESSION_COOKIE_SECURE=true
 CARIS_WAITRESS_THREADS=16
 CARIS_SIMPLE_CHAT_JOB_WORKERS=4
+CARIS_SIMPLE_CHAT_MAX_QUEUED_JOBS=8
+CARIS_SIMPLE_CHAT_MAX_QUEUE_WAIT_SECONDS=3600
+CARIS_SIMPLE_CHAT_JOB_TIMEOUT_SECONDS=1200
 CARIS_TTS_JOB_WORKERS=2
 CARIS_POSTGRES_POOL_MIN_SIZE=1
 CARIS_POSTGRES_POOL_MAX_SIZE=8
+CARIS_POSTGRES_CONNECT_TIMEOUT_SECONDS=30
+CARIS_POSTGRES_POOL_TIMEOUT_SECONDS=60
+CARIS_POSTGRES_STATEMENT_TIMEOUT_SECONDS=900
+CARIS_POSTGRES_LOCK_TIMEOUT_SECONDS=120
+CARIS_POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS=300
+CARIS_OPENAI_TIMEOUT_SECONDS=300
+CARIS_OPENAI_MAX_RETRIES=1
 CARIS_VOICE_ENABLED=false
 CARIS_PUBLIC_BASE_URL=https://caris.canadacentral.cloudapp.azure.com
 CARIS_ACS_CALLBACK_URL=https://caris.canadacentral.cloudapp.azure.com/acs/callback
@@ -153,6 +164,10 @@ CARIS_ACS_WEBHOOK_AUTH_REQUIRED=true
 CARIS_ACS_WEBSOCKET_AUTH_REQUIRED=true
 CARIS_ACS_MEDIA_GATEWAY_HOST=127.0.0.1
 CARIS_ACS_MEDIA_GATEWAY_PORT=8765
+CARIS_ACS_CONNECTION_TIMEOUT_SECONDS=30
+CARIS_ACS_READ_TIMEOUT_SECONDS=120
+CARIS_ACS_RETRY_TOTAL=3
+CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS=600
 EOF
 ```
 
@@ -189,7 +204,7 @@ casing and ACS endpoint URL casing/trailing slash before comparison.
 If `CARIS_ACS_MEDIA_TOKEN_SECRET` is unset, both processes fall back to the
 shared Flask `.secret_key` file so media tokens still verify across processes;
 production should set an explicit secret. Voice SimpleChat turns run under
-`CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS` (default 180), a deliberately shorter
+`CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS` (default 600), a deliberately shorter
 deadline than the browser job timeout because callers wait live on hold audio.
 
 For local tunnel development, point `CARIS_PUBLIC_BASE_URL`,
@@ -236,28 +251,52 @@ not used. The committed `uv.lock` records the resolved transitive dependency set
 for reproducible deployments, and should be updated together with
 `pyproject.toml` whenever dependencies change.
 
-Run the app from the deployed project directory as `flaskapp`:
+Run the production supervisor from the deployed project directory as
+`flaskapp`:
 ```
-~/.local/bin/uv run python -m backend.entrypoint
-```
-
-Run the ACS media gateway as a sibling process:
-
-```
-~/.local/bin/uv run python -m backend.voice_media_gateway
+~/.local/bin/uv run python -m utils.process_supervisor
 ```
 
-By default the gateway listens on `127.0.0.1:8765`; nginx exposes it at
-`/acs/media` with WebSocket upgrade headers. The Flask app continues to serve
-ordinary HTTP routes, including `/acs/events` and `/acs/callback`, on port 5000.
-`utils/deploy.py` starts and stops both processes together regardless of
-`CARIS_VOICE_ENABLED`; with voice disabled the gateway simply idles because the
-Flask app never answers calls or mints media URLs.
+The supervisor starts `backend.entrypoint` and `backend.voice_media_gateway` as
+sibling child processes, restarts either child after a crash with capped
+exponential backoff, and forwards shutdown signals to both. It makes no system
+changes and installs no boot hook; a VM reboot or failure of the supervisor
+itself still requires an operator to start it. By default the gateway listens
+on `127.0.0.1:8765`; nginx exposes it at `/acs/media` with WebSocket upgrade
+headers. The Flask app continues to serve ordinary HTTP routes, including
+`/acs/events` and `/acs/callback`, on port 5000. With voice disabled the gateway
+simply idles because the Flask app never answers calls or mints media URLs.
 
-The ad-hoc `utils/deploy.py` VM helper starts, stops, restarts, and tails logs
-for both runtime processes. Flask writes to `server.log`; the media gateway
-writes to `media-gateway.log`. Both processes run as `flaskapp` under `nohup`,
-not as systemd services.
+The ad-hoc `utils/deploy.py` VM helper starts, stops, restarts, and tails the
+supervised runtime. The supervisor writes `supervisor.log`, Flask writes
+`server.log`, and the media gateway writes `media-gateway.log`; each retains a
+20 MiB current file plus two backups. The `nohup` bootstrap log is truncated on
+every supervisor start and captures failures before the supervisor's own
+logging is ready, plus at most one diagnostic if the rotating supervisor log
+later becomes unavailable. Everything runs as `flaskapp`, not as systemd
+services. Supervisor control-flow logging uses a bounded asynchronous writer so
+a stalled log filesystem cannot freeze child monitoring or signal handling;
+child log writers are daemonized and log shutdown uses bounded waits for the
+same reason.
+For a supervised release, deployment startup is successful only when the
+supervisor and both managed children are alive by the end of a bounded
+60-second child-startup check and the same child process IDs have remained alive
+for 10 continuous seconds within that window. The window allows `uv run` to
+finish normal environment synchronization while preventing a briefly visible or
+restarted crash-looping child from making an unstable release appear healthy.
+When a newly launched release cannot satisfy that stability check, the
+supervisor is stopped and the release is treated as failed so the deploy helper
+can restore the prior release. New deployment archives must contain the
+supervisor and both managed child entry points; the legacy direct-launch path
+exists only so a rollback to a release from before the supervisor remains
+recoverable.
+
+Full deploys also synchronize `/etc/nginx/conf.d/caris_limits.conf` with the
+30 MiB request-body limit used by Flask/Waitress. The update is atomic and
+idempotent: the helper validates the existing nginx configuration, writes the
+managed include, runs `nginx -t`, reloads nginx, and restores the prior file if
+validation or reload fails. The management menu exposes the same sync as a
+standalone operation.
 
 The menu log view shows the last 300 lines of each service log by default so
 tracebacks from ACS webhook retries are not truncated to the point of losing the

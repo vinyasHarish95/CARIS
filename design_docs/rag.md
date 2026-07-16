@@ -309,6 +309,13 @@ extension, but it does not install the operating-system Postgres extension
 package; missing server packages or insufficient `CREATE EXTENSION` privileges
 must fail clearly.
 
+Pool acquisition and database/network operations are explicitly finite. The
+defaults are 30 seconds to connect, 60 seconds to obtain a pooled connection,
+900 seconds per SQL statement, 120 seconds waiting for a lock, and 300 seconds
+idle inside a transaction. The values are deployment-configurable through the
+corresponding `CARIS_POSTGRES_*_TIMEOUT_SECONDS` variables, but must remain
+positive; timeout failures unwind the surrounding transaction.
+
 ---
 
 ## Ingestion

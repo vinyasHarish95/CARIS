@@ -24,11 +24,29 @@ import paramiko
 APP_USER = "flaskapp"
 APP_MODULE = "backend.entrypoint"
 MEDIA_GATEWAY_MODULE = "backend.voice_media_gateway"
+SUPERVISOR_MODULE = "utils.process_supervisor"
+SUPERVISOR_PROCESS_PATTERN = r"utils[.]process_supervisor"
 PROCESS_PATTERN = r"backend[.]entrypoint"
 MEDIA_GATEWAY_PROCESS_PATTERN = r"backend[.]voice_media_gateway"
+SUPERVISED_CHILD_PROCESS_PATTERNS = (
+    ("Flask app", PROCESS_PATTERN),
+    ("ACS media gateway", MEDIA_GATEWAY_PROCESS_PATTERN),
+)
+NGINX_LIMITS_PATH = "/etc/nginx/conf.d/caris_limits.conf"
+NGINX_LIMITS_CONTENT = (
+    "# Managed by the CARIS deployment helper.\n"
+    "client_max_body_size 30m;\n"
+)
 PROTECTED_TOP_LEVEL_NAMES = {".env", ".local", ".venv"}
 SKIP_ZIP_NAMES = {"__MACOSX", ".DS_Store"}
 DEPLOY_INTERNAL_PREFIXES = (".deploy_stage_", ".deploy_backup_")
+REQUIRED_DEPLOY_PATHS = (
+    "pyproject.toml",
+    "backend/entrypoint.py",
+    "backend/voice_media_gateway.py",
+    "utils/process_supervisor.py",
+    "rag_docs/manifest.json",
+)
 UV_INSTALL_URL = "https://astral.sh/uv/install.sh"
 UV_LOOKUP_SCRIPT = """
 uv_bin=$(command -v uv || true)
@@ -47,8 +65,12 @@ BANNER_TIMEOUT_SECONDS = 20
 OPEN_SESSION_TIMEOUT_SECONDS = 15
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 60
 LONG_COMMAND_TIMEOUT_SECONDS = 15 * 60
-STOP_TIMEOUT_SECONDS = 45
+PROCESS_STOP_GRACE_SECONDS = 50
+STOP_TIMEOUT_SECONDS = 65
 START_VERIFY_SECONDS = 10
+SUPERVISED_CHILD_VERIFY_SECONDS = 60
+SUPERVISED_CHILD_VERIFY_INTERVAL_SECONDS = 2
+SUPERVISED_CHILD_STABILITY_SECONDS = 10
 REBOOT_REQUEST_TIMEOUT_SECONDS = 10
 REBOOT_WAIT_TIMEOUT_SECONDS = 5 * 60
 REBOOT_RETRY_SECONDS = 10
@@ -159,13 +181,7 @@ def validate_deploy_zip(zip_path):
         with zipfile.ZipFile(zip_path) as zf:
             payload_prefix, file_entries = _payload_file_entries(zf)
 
-            required_paths = (
-                "pyproject.toml",
-                "backend/entrypoint.py",
-                "rag_docs/manifest.json",
-            )
-
-            for required_path in required_paths:
+            for required_path in REQUIRED_DEPLOY_PATHS:
                 if required_path not in file_entries:
                     errors.append(f"missing required file: {required_path}")
 
@@ -764,6 +780,7 @@ def get_running_processes(ssh, pattern=PROCESS_PATTERN):
 def check_status(ssh):
     print("Checking CARIS service status...")
     services = (
+        ("CARIS supervisor", SUPERVISOR_PROCESS_PATTERN),
         ("Flask app", PROCESS_PATTERN),
         ("ACS media gateway", MEDIA_GATEWAY_PROCESS_PATTERN),
     )
@@ -794,7 +811,100 @@ def read_remote_boot_id(ssh):
     return boot_id or None
 
 
-def _start_background_module(ssh, *, label, module, pattern, log_file, pid_file):
+def _supervised_child_processes(ssh):
+    return tuple(
+        (label, get_running_processes(ssh, pattern))
+        for label, pattern in SUPERVISED_CHILD_PROCESS_PATTERNS
+    )
+
+
+def _missing_supervised_children(ssh):
+    return [
+        label
+        for label, process_output in _supervised_child_processes(ssh)
+        if not process_output
+    ]
+
+
+def _supervised_child_identity(child_processes):
+    return tuple(
+        (label, process_output)
+        for label, process_output in child_processes
+        if process_output
+    )
+
+
+def _supervised_children_running(ssh):
+    """Return whether both supervisor-managed services are currently alive."""
+    missing = _missing_supervised_children(ssh)
+    if missing:
+        print(
+            "Supervisor is running, but these managed services are not: "
+            + ", ".join(missing)
+        )
+        return False
+    return True
+
+
+def _wait_for_supervised_children(ssh):
+    """Require both managed services to remain alive for a stability window."""
+    deadline = time.monotonic() + SUPERVISED_CHILD_VERIFY_SECONDS
+    healthy_since = None
+    healthy_identity = None
+    while True:
+        if not get_running_processes(ssh, SUPERVISOR_PROCESS_PATTERN):
+            print("CARIS supervisor exited during the child-startup check.")
+            return False
+        child_processes = _supervised_child_processes(ssh)
+        missing = [
+            label
+            for label, process_output in child_processes
+            if not process_output
+        ]
+        if not missing:
+            now = time.monotonic()
+            child_identity = _supervised_child_identity(child_processes)
+            if (
+                healthy_since is None
+                or healthy_identity != child_identity
+                or len(child_identity) != len(SUPERVISED_CHILD_PROCESS_PATTERNS)
+            ):
+                healthy_since = now
+                healthy_identity = child_identity
+            if now - healthy_since >= SUPERVISED_CHILD_STABILITY_SECONDS:
+                return True
+        else:
+            # A child that appears briefly and then crashes has not demonstrated a
+            # healthy release. Require a fresh uninterrupted stability window after
+            # the supervisor restarts it.
+            healthy_since = None
+            healthy_identity = None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if missing:
+                print(
+                    "Supervisor is running, but these managed services did not "
+                    "start before the deadline: " + ", ".join(missing)
+                )
+            else:
+                print(
+                    "Both managed services became visible but did not remain "
+                    "continuously healthy for the required stability window."
+                )
+            return False
+        time.sleep(min(SUPERVISED_CHILD_VERIFY_INTERVAL_SECONDS, remaining))
+
+
+def _start_background_module(
+    ssh,
+    *,
+    label,
+    module,
+    pattern,
+    log_file,
+    pid_file,
+    append_log=True,
+):
     print(f"Starting {label}...")
 
     already_running = get_running_processes(ssh, pattern)
@@ -803,12 +913,18 @@ def _start_background_module(ssh, *, label, module, pattern, log_file, pid_file)
         print(already_running)
         return True
 
+    log_redirect = ">>" if append_log else ">"
+    log_start_command = (
+        f"log_start=$(wc -l < {q(log_file)} 2>/dev/null || echo 0)"
+        if append_log
+        else "log_start=0"
+    )
     start_cmd = f"""
 cd ~
 test -f pyproject.toml
 {UV_LOOKUP_SCRIPT}
-log_start=$(wc -l < {q(log_file)} 2>/dev/null || echo 0)
-nohup "$uv_bin" run python -m {q(module)} >> {q(log_file)} 2>&1 < /dev/null &
+{log_start_command}
+nohup "$uv_bin" run python -m {q(module)} {log_redirect} {q(log_file)} 2>&1 < /dev/null &
 pid=$!
 echo "$pid" > {q(pid_file)}
 
@@ -842,23 +958,88 @@ echo "Started PID $pid; still running after {START_VERIFY_SECONDS} seconds."
 
 
 def start_server(ssh):
-    flask_ok = _start_background_module(
+    supervisor = get_running_processes(ssh, SUPERVISOR_PROCESS_PATTERN)
+    if supervisor:
+        print("CARIS supervisor already appears to be running:")
+        print(supervisor)
+        return _wait_for_supervised_children(ssh)
+
+    supervisor_available = run_as_flaskapp(
         ssh,
-        label="Flask app",
-        module=APP_MODULE,
-        pattern=PROCESS_PATTERN,
-        log_file="server.log",
-        pid_file="server.pid",
+        "cd ~ && test -f utils/process_supervisor.py",
+        abort_on_fail=False,
+        timeout=10,
     )
-    gateway_ok = _start_background_module(
+    if not supervisor_available:
+        # A rollback may restore a release from before the supervisor existed.
+        # Keep that release recoverable without weakening new-release startup.
+        print(
+            "This release predates the CARIS supervisor; starting the two "
+            "legacy background processes."
+        )
+        flask_ok = _start_background_module(
+            ssh,
+            label="Flask app",
+            module=APP_MODULE,
+            pattern=PROCESS_PATTERN,
+            log_file="server.log",
+            pid_file="server.pid",
+        )
+        gateway_ok = _start_background_module(
+            ssh,
+            label="ACS media gateway",
+            module=MEDIA_GATEWAY_MODULE,
+            pattern=MEDIA_GATEWAY_PROCESS_PATTERN,
+            log_file="media-gateway.log",
+            pid_file="media-gateway.pid",
+        )
+        if flask_ok and gateway_ok:
+            return True
+        print("Legacy CARIS startup was incomplete; stopping partial services.")
+        stop_server(ssh)
+        return False
+
+    legacy_processes = [
+        output
+        for output in (
+            get_running_processes(ssh, PROCESS_PATTERN),
+            get_running_processes(ssh, MEDIA_GATEWAY_PROCESS_PATTERN),
+        )
+        if output
+    ]
+    if legacy_processes:
+        print(
+            "Refusing to start the supervisor while unsupervised CARIS "
+            "processes are running. Stop services first."
+        )
+        for output in legacy_processes:
+            print(output)
+        return False
+
+    supervisor_started = _start_background_module(
         ssh,
-        label="ACS media gateway",
-        module=MEDIA_GATEWAY_MODULE,
-        pattern=MEDIA_GATEWAY_PROCESS_PATTERN,
-        log_file="media-gateway.log",
-        pid_file="media-gateway.pid",
+        label="CARIS supervisor",
+        module=SUPERVISOR_MODULE,
+        pattern=SUPERVISOR_PROCESS_PATTERN,
+        log_file="supervisor-bootstrap.log",
+        pid_file="supervisor.pid",
+        append_log=False,
     )
-    return flask_ok and gateway_ok
+    if not supervisor_started:
+        # The supervisor may have spawned one child before an unexpected
+        # startup failure. Remove any partial runtime before deploy rollback
+        # replaces files underneath it.
+        stop_server(ssh)
+        return False
+    if _wait_for_supervised_children(ssh):
+        return True
+
+    # A supervisor intentionally remains alive while a crashing child backs
+    # off and retries. Treat that as a failed release startup, and stop the
+    # complete runtime before the deploy path restores the previous release.
+    print("Supervised CARIS startup failed; stopping the incomplete runtime.")
+    stop_server(ssh)
+    return False
 
 
 def _stop_process(ssh, *, label, pattern):
@@ -868,7 +1049,7 @@ def _stop_process(ssh, *, label, pattern):
 if pgrep -u {q(APP_USER)} -f {q(pattern)} >/dev/null; then
     pkill -15 -u {q(APP_USER)} -f {q(pattern)} || true
 
-    for _ in $(seq 1 30); do
+    for _ in $(seq 1 {PROCESS_STOP_GRACE_SECONDS}); do
         if ! pgrep -u {q(APP_USER)} -f {q(pattern)} >/dev/null; then
             echo "Stopped."
             exit 0
@@ -909,6 +1090,13 @@ fi
 
 
 def stop_server(ssh):
+    supervisor_ok = _stop_process(
+        ssh,
+        label="CARIS supervisor",
+        pattern=SUPERVISOR_PROCESS_PATTERN,
+    )
+    # Clean up processes started by older deployments, and provide a backstop
+    # if the supervisor itself had to be killed before its children exited.
     gateway_ok = _stop_process(
         ssh,
         label="ACS media gateway",
@@ -919,7 +1107,7 @@ def stop_server(ssh):
         label="Flask app",
         pattern=PROCESS_PATTERN,
     )
-    return gateway_ok and flask_ok
+    return supervisor_ok and gateway_ok and flask_ok
 
 
 def restart_server(ssh):
@@ -1034,7 +1222,7 @@ def view_logs(ssh):
     cmd = f"""
 cd ~
 found=0
-for log_file in server.log media-gateway.log; do
+for log_file in supervisor.log supervisor-bootstrap.log server.log media-gateway.log; do
     if [ -f "$log_file" ]; then
         found=1
         echo "===== $log_file ====="
@@ -1069,18 +1257,18 @@ fi
 
 def live_tail_logs(ssh):
     print(
-        "Live tailing server.log and media-gateway.log. "
+        "Live tailing supervisor, bootstrap, server, and media-gateway logs. "
         "Press Ctrl+C to stop and return to the menu.\n"
     )
 
     cmd = f"""
 cd ~
-if [ ! -f server.log ] && [ ! -f media-gateway.log ]; then
+if [ ! -f supervisor.log ] && [ ! -f supervisor-bootstrap.log ] && [ ! -f server.log ] && [ ! -f media-gateway.log ]; then
     echo "No CARIS service logs exist." >&2
     exit 1
 fi
 
-tail -n {LIVE_LOG_INITIAL_LINES} -F server.log media-gateway.log
+tail -n {LIVE_LOG_INITIAL_LINES} -F supervisor.log supervisor-bootstrap.log server.log media-gateway.log
 """
 
     command, input_data = _flaskapp_command_for_context(cmd)
@@ -1575,6 +1763,97 @@ fi
     return success
 
 
+def sync_nginx_config(ssh):
+    """Install CARIS' nginx request-size include atomically and reload nginx."""
+    print("Synchronizing CARIS nginx configuration...")
+    cmd = f"""
+command -v nginx >/dev/null
+target={q(NGINX_LIMITS_PATH)}
+target_dir=$(dirname "$target")
+test -d "$target_dir"
+
+# Refuse to layer a change on top of an already-invalid nginx configuration.
+nginx -t
+
+tmp=$(mktemp "$target_dir/.caris_limits.XXXXXX")
+backup=$(mktemp "$target_dir/.caris_limits_backup.XXXXXX")
+had_target=0
+preserve_backup=0
+cleanup() {{
+    rm -f -- "$tmp"
+    if [ "$preserve_backup" -eq 0 ]; then
+        rm -f -- "$backup"
+    fi
+}}
+trap cleanup EXIT
+
+restore_prior() {{
+    if [ "$had_target" -eq 1 ]; then
+        if ! mv -f -- "$backup" "$target"; then
+            preserve_backup=1
+            echo "Automatic rollback failed; prior config retained at $backup" >&2
+            return 1
+        fi
+    elif ! rm -f -- "$target"; then
+        echo "Automatic rollback failed while removing new config: $target" >&2
+        return 1
+    fi
+}}
+
+printf '%s' {q(NGINX_LIMITS_CONTENT)} > "$tmp"
+chown root:root "$tmp"
+chmod 0644 "$tmp"
+
+if [ -L "$target" ]; then
+    echo "Refusing to replace symlinked nginx path: $target" >&2
+    exit 1
+fi
+if [ -e "$target" ] && [ ! -f "$target" ]; then
+    echo "Refusing to replace non-regular nginx path: $target" >&2
+    exit 1
+fi
+if [ -f "$target" ] && cmp -s -- "$tmp" "$target"; then
+    rm -f -- "$tmp" "$backup"
+    nginx -s reload
+    echo "nginx configuration already current; validated and reloaded."
+    exit 0
+fi
+if [ -f "$target" ]; then
+    cp -p -- "$target" "$backup"
+    had_target=1
+fi
+
+mv -f -- "$tmp" "$target"
+if ! nginx -t; then
+    if ! restore_prior; then
+        exit 1
+    fi
+    nginx -t || true
+    echo "New nginx configuration failed validation and was rolled back." >&2
+    exit 1
+fi
+
+if ! nginx -s reload; then
+    if ! restore_prior; then
+        exit 1
+    fi
+    if nginx -t; then
+        nginx -s reload || true
+    fi
+    echo "nginx reload failed; the prior configuration was restored." >&2
+    exit 1
+fi
+
+rm -f -- "$backup"
+echo "nginx configuration synchronized and reloaded."
+"""
+
+    success = run_root(ssh, cmd, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS)
+    if success:
+        print("CARIS nginx configuration is current.")
+    return success
+
+
 def full_deploy(ssh, host, user, password):
     if not stop_server(ssh):
         return False, ssh
@@ -1607,7 +1886,7 @@ def full_deploy(ssh, host, user, password):
 
     deploy_ok = False
 
-    if ensure_uv(ssh):
+    if ensure_uv(ssh) and sync_nginx_config(ssh):
         deploy_ok = start_server(ssh)
 
     if deploy_ok:
@@ -1689,10 +1968,11 @@ def main():
             print("8. Clean Directory")
             print("9. Upload, Validate & Promote Zip")
             print("10. Full Deploy (Stop, Reboot, Upload, Promote, Start)")
-            print("11. Live Tail Logs")
-            print("12. Exit")
+            print("11. Sync nginx Config")
+            print("12. Live Tail Logs")
+            print("13. Exit")
 
-            choice = input("Select an option (1-12): ").strip()
+            choice = input("Select an option (1-13): ").strip()
 
             if choice == "1":
                 check_status(ssh)
@@ -1729,9 +2009,12 @@ def main():
                     break
                 pause_for_menu()
             elif choice == "11":
-                live_tail_logs(ssh)
+                sync_nginx_config(ssh)
                 pause_for_menu()
             elif choice == "12":
+                live_tail_logs(ssh)
+                pause_for_menu()
+            elif choice == "13":
                 print("Exiting...")
                 break
             else:

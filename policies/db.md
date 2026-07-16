@@ -25,6 +25,16 @@ Production connection pools must validate pooled connections before handing
 them to callers, for example with psycopg's `ConnectionPool.check_connection`,
 so stale/dead idle connections are discarded before use.
 
+Every production connection must also have finite operational bounds. CARIS
+defaults to a 30-second connection attempt, 60-second pool-acquisition wait,
+15-minute statement timeout, 2-minute lock wait, and 5-minute
+idle-in-transaction timeout. These are deliberately generous and configurable,
+but they must not be disabled with zero/infinite values. A timed-out operation
+or pool-acquisition wait is not automatically retried, so the configured bound
+is not silently multiplied. An entered transaction is rolled back.
+Serialization failures, deadlocks, and transient connection failures retain the
+whole-transaction retry rules above.
+
 # Rule 3: Long-running Work Must Not Be In a DB Transaction
 
 Never run a blocking or long-running call within a DB transaction, such as an

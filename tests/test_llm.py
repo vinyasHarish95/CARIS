@@ -767,6 +767,24 @@ def test_openai_client_uses_configured_timeout_and_retries(monkeypatch) -> None:
 	assert calls == [{"timeout": 45.5, "max_retries": 0}]
 
 
+def test_openai_client_uses_generous_finite_defaults(monkeypatch) -> None:
+	calls = []
+
+	class FakeOpenAI:
+		def __init__(self, **kwargs):
+			calls.append(kwargs)
+
+	monkeypatch.delenv("CARIS_OPENAI_TIMEOUT_SECONDS", raising=False)
+	monkeypatch.delenv("CARIS_OPENAI_MAX_RETRIES", raising=False)
+	monkeypatch.setattr(openai_client_module, "OpenAI", FakeOpenAI)
+	monkeypatch.setattr(openai_client_module, "_client", None)
+
+	client = openai_client_module.get_openai_client()
+
+	assert isinstance(client, FakeOpenAI)
+	assert calls == [{"timeout": 300.0, "max_retries": 1}]
+
+
 def test_openai_client_rejects_nonfinite_timeout(monkeypatch) -> None:
 	monkeypatch.setenv("CARIS_OPENAI_TIMEOUT_SECONDS", "nan")
 	monkeypatch.setattr(openai_client_module, "_client", None)

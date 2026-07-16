@@ -82,6 +82,86 @@ TEST_OBSERVABILITY_TABLES = ObservabilityTableNames(
 )
 
 
+def test_default_call_automation_client_has_finite_transport_bounds(
+	monkeypatch,
+) -> None:
+	import azure.communication.callautomation as callautomation
+
+	calls = []
+	for env_var in (
+		"CARIS_ACS_CONNECTION_TIMEOUT_SECONDS",
+		"CARIS_ACS_READ_TIMEOUT_SECONDS",
+		"CARIS_ACS_RETRY_TOTAL",
+	):
+		monkeypatch.delenv(env_var, raising=False)
+
+	class FakeCallAutomationClient:
+		@classmethod
+		def from_connection_string(cls, connection_string, **kwargs):
+			calls.append((connection_string, kwargs))
+			return cls()
+
+	monkeypatch.setattr(
+		callautomation,
+		"CallAutomationClient",
+		FakeCallAutomationClient,
+	)
+	monkeypatch.setenv(
+		"CARIS_ACS_CONNECTION_STRING",
+		"endpoint=https://example.invalid/;accesskey=test",
+	)
+	service = PhoneCallService(voice_enabled=False)
+
+	client = service._default_call_automation_client()  # noqa: SLF001
+
+	assert isinstance(client, FakeCallAutomationClient)
+	assert calls == [
+		(
+			"endpoint=https://example.invalid/;accesskey=test",
+			{
+				"connection_timeout": 30.0,
+				"read_timeout": 120.0,
+				"retry_total": 3,
+			},
+		)
+	]
+
+
+def test_default_call_automation_client_rejects_nonfinite_timeout(
+	monkeypatch,
+) -> None:
+	monkeypatch.setenv(
+		"CARIS_ACS_CONNECTION_STRING",
+		"endpoint=https://example.invalid/;accesskey=test",
+	)
+	monkeypatch.setenv("CARIS_ACS_READ_TIMEOUT_SECONDS", "inf")
+	service = PhoneCallService(voice_enabled=False)
+
+	with pytest.raises(phone_calls.PhoneConfigurationError, match="finite number"):
+		service._default_call_automation_client()  # noqa: SLF001
+
+
+def test_voice_simple_chat_timeout_is_generous_and_never_nonfinite(
+	monkeypatch,
+) -> None:
+	monkeypatch.delenv("CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS", raising=False)
+	assert phone_calls._voice_simple_chat_timeout_seconds() == 600.0  # noqa: SLF001
+
+	monkeypatch.setenv("CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS", "inf")
+	assert phone_calls._voice_simple_chat_timeout_seconds() == 600.0  # noqa: SLF001
+
+	monkeypatch.setenv("CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS", "420")
+	assert phone_calls._voice_simple_chat_timeout_seconds() == 420.0  # noqa: SLF001
+
+
+def test_parsed_acs_audio_does_not_retain_duplicate_base64_payload() -> None:
+	audio = b"\x01\x02" * 20
+	message = parse_acs_media_message(build_acs_audio_message(audio))
+
+	assert message.audio == audio
+	assert not hasattr(message, "raw")
+
+
 def _pcm_frame(amplitude: int, *, samples: int = 480) -> bytes:
 	return amplitude.to_bytes(2, byteorder="little", signed=True) * samples
 

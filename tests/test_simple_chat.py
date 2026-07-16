@@ -1249,6 +1249,18 @@ def test_simple_chat_job_queue_parallelizes_across_chats_and_serializes_per_chat
 	]
 
 
+def test_simple_chat_job_queue_uses_small_generous_waiting_defaults(
+	monkeypatch,
+) -> None:
+	monkeypatch.delenv("CARIS_SIMPLE_CHAT_MAX_QUEUED_JOBS", raising=False)
+	monkeypatch.delenv("CARIS_SIMPLE_CHAT_MAX_QUEUE_WAIT_SECONDS", raising=False)
+
+	queue = simple_chat_module.SimpleChatJobQueue(object())
+
+	assert queue._max_queued_jobs == 8  # noqa: SLF001
+	assert queue._max_queue_wait_seconds == 3_600.0  # noqa: SLF001
+
+
 def test_simple_chat_job_queue_evicts_only_terminal_jobs_after_ttl() -> None:
 	class BlockingService:
 		def __init__(self) -> None:
@@ -1284,8 +1296,135 @@ def test_simple_chat_job_queue_evicts_only_terminal_jobs_after_ttl() -> None:
 	assert queue.snapshot(job.job_id) is None
 
 
+def test_simple_chat_job_queue_watchdog_actively_evicts_terminal_jobs() -> None:
+	class ImmediateService:
+		def handle_user_message(self, chat_id, message, user_id=None, progress_callback=None):
+			return None
+
+		def snapshot_visible_messages(self, chat_id, user_id=None):
+			return []
+
+	queue = simple_chat_module.SimpleChatJobQueue(
+		ImmediateService(),
+		worker_count=1,
+		max_queued_jobs=1,
+		terminal_job_retention_seconds=0.5,
+		job_timeout_seconds=1.0,
+		max_queue_wait_seconds=1.0,
+	)
+	job = queue.enqueue("active-ttl-chat", "hello", user_id=None)
+	_wait_for_queue_status(queue, job.job_id, "finished")
+
+	deadline = time.monotonic() + 3.0
+	while time.monotonic() < deadline:
+		with queue._condition:  # noqa: SLF001
+			if job.job_id not in queue._jobs:  # noqa: SLF001
+				break
+		time.sleep(0.02)
+	else:
+		pytest.fail("watchdog did not evict the terminal job after its TTL")
+
+
+def test_simple_chat_job_queue_expires_queued_audio_and_releases_capacity() -> None:
+	class BlockingService:
+		def __init__(self) -> None:
+			self.started = threading.Event()
+			self.release = threading.Event()
+
+		def handle_user_message(self, chat_id, message, user_id=None, progress_callback=None):
+			self.started.set()
+			assert self.release.wait(timeout=5)
+
+		def snapshot_visible_messages(self, chat_id, user_id=None):
+			return []
+
+	service = BlockingService()
+	queue = simple_chat_module.SimpleChatJobQueue(
+		service,
+		worker_count=1,
+		max_queued_jobs=1,
+		terminal_job_retention_seconds=60.0,
+		max_queue_wait_seconds=60.0,
+	)
+
+	queue.enqueue("busy-chat", "first", user_id=None)
+	assert service.started.wait(timeout=5)
+	queued = queue.enqueue_voice(
+		"busy-chat",
+		b"audio-bytes",
+		mime_type="audio/webm",
+		filename="recording.webm",
+		user_id=None,
+	)
+	with queue._condition:  # noqa: SLF001
+		queue._jobs[queued.job_id].created_at = time.time() - 61.0  # noqa: SLF001
+
+	replacement = queue.enqueue("another-chat", "replacement", user_id=None)
+	expired = queue.snapshot(queued.job_id)
+
+	assert expired is not None
+	assert expired.status == "failed"
+	assert expired.status_message == "The request waited too long in the queue."
+	assert expired.audio is None
+	assert replacement.status == "queued"
+	service.release.set()
+	_wait_for_queue_status(queue, replacement.job_id, "finished")
+
+
+def test_simple_chat_job_queue_removes_expired_ready_chat_entries() -> None:
+	class BlockingService:
+		def __init__(self) -> None:
+			self.started = threading.Event()
+			self.release = threading.Event()
+
+		def handle_user_message(self, chat_id, message, user_id=None, progress_callback=None):
+			if message == "busy":
+				self.started.set()
+				assert self.release.wait(timeout=5)
+
+		def snapshot_visible_messages(self, chat_id, user_id=None):
+			return []
+
+	service = BlockingService()
+	queue = simple_chat_module.SimpleChatJobQueue(
+		service,
+		worker_count=1,
+		max_queued_jobs=2,
+		terminal_job_retention_seconds=60.0,
+		max_queue_wait_seconds=60.0,
+	)
+
+	queue.enqueue("busy-chat", "busy", user_id=None)
+	assert service.started.wait(timeout=5)
+	stale_jobs = [
+		queue.enqueue("stale-chat-a", "stale a", user_id=None),
+		queue.enqueue("stale-chat-b", "stale b", user_id=None),
+	]
+	with queue._condition:  # noqa: SLF001
+		for stale_job in stale_jobs:
+			queue._jobs[stale_job.job_id].created_at = time.time() - 61.0  # noqa: SLF001
+
+	replacement = queue.enqueue("replacement-chat", "replacement", user_id=None)
+	with queue._condition:  # noqa: SLF001
+		assert list(queue._ready_chat_ids) == ["replacement-chat"]  # noqa: SLF001
+		assert queue._queued_job_count == 1  # noqa: SLF001
+
+	service.release.set()
+	_wait_for_queue_status(queue, replacement.job_id, "finished")
+
+
 def test_simple_chat_job_queue_rejects_nonfinite_timeout(monkeypatch) -> None:
 	monkeypatch.setenv("CARIS_SIMPLE_CHAT_JOB_TIMEOUT_SECONDS", "inf")
+	with pytest.raises(simple_chat_module.SimpleChatInputError, match="finite number"):
+		simple_chat_module.SimpleChatJobQueue(
+			object(),
+			worker_count=1,
+			max_queued_jobs=1,
+			terminal_job_retention_seconds=60.0,
+		)
+
+	monkeypatch.delenv("CARIS_SIMPLE_CHAT_JOB_TIMEOUT_SECONDS", raising=False)
+	monkeypatch.setenv("CARIS_SIMPLE_CHAT_MAX_QUEUE_WAIT_SECONDS", "nan")
 	with pytest.raises(simple_chat_module.SimpleChatInputError, match="finite number"):
 		simple_chat_module.SimpleChatJobQueue(
 			object(),
@@ -1390,6 +1529,58 @@ def test_simple_chat_job_queue_times_out_and_preserves_same_chat_serialization()
 	service.release_slow.set()
 	_wait_for_queue_status(queue, job_slow.job_id, "finished")
 	_wait_for_queue_status(queue, job_after.job_id, "finished")
+
+
+def test_simple_chat_job_queue_running_timeout_releases_retained_audio() -> None:
+	class BlockingTranscriptionService:
+		def __init__(self) -> None:
+			self.transcription_started = threading.Event()
+			self.release_transcription = threading.Event()
+			self.worker_finished = threading.Event()
+			self.cancelled: list[tuple[str, str | None, str]] = []
+
+		def transcribe(self, audio, **_kwargs):
+			assert audio == b"retained-audio"
+			self.transcription_started.set()
+			assert self.release_transcription.wait(timeout=5)
+			return "late transcript"
+
+		def handle_user_message(self, *_args, **_kwargs):
+			self.worker_finished.set()
+			return None
+
+		def cancel_active_turn(self, chat_id, user_id, turn_token):
+			self.cancelled.append((chat_id, user_id, turn_token))
+
+		def snapshot_visible_messages(self, chat_id, user_id=None):
+			return []
+
+	service = BlockingTranscriptionService()
+	queue = simple_chat_module.SimpleChatJobQueue(
+		service,
+		worker_count=1,
+		max_queued_jobs=1,
+		terminal_job_retention_seconds=60.0,
+		job_timeout_seconds=0.2,
+	)
+	job = queue.enqueue_voice(
+		"voice-timeout-chat",
+		b"retained-audio",
+		mime_type="audio/webm",
+		filename="recording.webm",
+		user_id=None,
+	)
+	assert service.transcription_started.wait(timeout=5)
+
+	try:
+		failed = _wait_for_queue_status(queue, job.job_id, "failed")
+		assert failed.audio is None
+		assert service.cancelled == [
+			("voice-timeout-chat", None, job.job_id)
+		]
+	finally:
+		service.release_transcription.set()
+		assert service.worker_finished.wait(timeout=5)
 
 
 def test_simple_chat_ignores_stale_turn_completion_after_cancel(monkeypatch) -> None:

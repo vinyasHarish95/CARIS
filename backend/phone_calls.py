@@ -69,11 +69,17 @@ from backend.transcription import (
 from backend.tts import stream_speech_pcm_chunks
 from config import (
 	ACS_CALLBACK_URL_ENV,
+	ACS_CONNECTION_TIMEOUT_SECONDS_DEFAULT,
+	ACS_CONNECTION_TIMEOUT_SECONDS_ENV,
 	ACS_CONNECTION_STRING_ENV,
 	ACS_MEDIA_TOKEN_SECRET_ENV,
 	ACS_MEDIA_TOKEN_MAX_AGE_SECONDS,
 	ACS_MEDIA_WS_URL_ENV,
 	ACS_RESOURCE_ID_ENV,
+	ACS_READ_TIMEOUT_SECONDS_DEFAULT,
+	ACS_READ_TIMEOUT_SECONDS_ENV,
+	ACS_RETRY_TOTAL_DEFAULT,
+	ACS_RETRY_TOTAL_ENV,
 	REALTIME_TRANSCRIPTION_MODEL,
 	ACS_WEBHOOK_AUTH_REQUIRED_DEFAULT,
 	ACS_WEBHOOK_AUTH_REQUIRED_ENV,
@@ -284,7 +290,6 @@ class AcsMediaMessage:
 	audio: bytes = b""
 	silent: bool = False
 	dtmf_tone: str | None = None
-	raw: Mapping[str, Any] | None = None
 	received_speech_sequence: int | None = None
 	received_possible_speech_sequence: int | None = None
 
@@ -1346,7 +1351,21 @@ class PhoneCallService:
 			raise PhoneConfigurationError("CARIS_ACS_CONNECTION_STRING is required.")
 		from azure.communication.callautomation import CallAutomationClient
 
-		return CallAutomationClient.from_connection_string(connection_string)
+		return CallAutomationClient.from_connection_string(
+			connection_string,
+			connection_timeout=_read_positive_float_env(
+				ACS_CONNECTION_TIMEOUT_SECONDS_ENV,
+				ACS_CONNECTION_TIMEOUT_SECONDS_DEFAULT,
+			),
+			read_timeout=_read_positive_float_env(
+				ACS_READ_TIMEOUT_SECONDS_ENV,
+				ACS_READ_TIMEOUT_SECONDS_DEFAULT,
+			),
+			retry_total=_read_nonnegative_int_env(
+				ACS_RETRY_TOTAL_ENV,
+				ACS_RETRY_TOTAL_DEFAULT,
+			),
+		)
 
 
 class VoiceMediaSession:
@@ -1438,10 +1457,11 @@ class VoiceMediaSession:
 			self.session.voice_call_id,
 		)
 		# The queue is deliberately unbounded: inbound ACS media is ~50 small
-		# messages per second and a backlog only accumulates while a turn is
-		# being processed, which the voice SimpleChat deadline bounds. A bounded
-		# queue would block the receiver task once full, silently disabling
-		# barge-in and new-speech detection exactly during long turns.
+		# messages per second and a backlog only accumulates while the main task
+		# performs finite STT/LLM/TTS work. A bounded queue would block the receiver
+		# task once full, silently disabling barge-in and new-speech detection
+		# exactly during long turns. Parsed messages retain decoded PCM only, not
+		# the duplicate base64/raw payload.
 		message_queue: asyncio.Queue[AcsMediaMessage | None] = asyncio.Queue()
 		receiver_task = asyncio.create_task(
 			self._receive_media_messages(message_queue)
@@ -3828,7 +3848,6 @@ def parse_acs_media_message(raw_message: str | bytes | Mapping[str, Any]) -> Acs
 		audio=audio_bytes,
 		silent=silent,
 		dtmf_tone=dtmf_tone,
-		raw=payload,
 	)
 
 
@@ -4487,6 +4506,34 @@ def _read_bool_env(env_var: str, default: bool) -> bool:
 	raise PhoneConfigurationError(f"{env_var} must be true or false")
 
 
+def _read_positive_float_env(env_var: str, default: float) -> float:
+	raw_value = os.environ.get(env_var)
+	if raw_value is None or not raw_value.strip():
+		return default
+	try:
+		value = float(raw_value)
+	except ValueError as exc:
+		raise PhoneConfigurationError(f"{env_var} must be a number") from exc
+	if not math.isfinite(value) or value <= 0:
+		raise PhoneConfigurationError(
+			f"{env_var} must be a finite number greater than 0"
+		)
+	return value
+
+
+def _read_nonnegative_int_env(env_var: str, default: int) -> int:
+	raw_value = os.environ.get(env_var)
+	if raw_value is None or not raw_value.strip():
+		return default
+	try:
+		value = int(raw_value)
+	except ValueError as exc:
+		raise PhoneConfigurationError(f"{env_var} must be an integer") from exc
+	if value < 0:
+		raise PhoneConfigurationError(f"{env_var} must be at least 0")
+	return value
+
+
 def _voice_simple_chat_timeout_seconds() -> float:
 	raw_value = os.environ.get(VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS_ENV)
 	if raw_value is None or not raw_value.strip():
@@ -4495,7 +4542,11 @@ def _voice_simple_chat_timeout_seconds() -> float:
 		seconds = float(raw_value)
 	except ValueError:
 		return VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS_DEFAULT
-	return seconds if seconds > 0 else VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS_DEFAULT
+	return (
+		seconds
+		if math.isfinite(seconds) and seconds > 0
+		else VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS_DEFAULT
+	)
 
 
 def _is_hex_id(value: str | None) -> bool:

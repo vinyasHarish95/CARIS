@@ -49,12 +49,15 @@ User turns run through a keyed background job queue. Jobs for different chats
 may run in parallel, while jobs for the same chat are serialized FIFO so turn
 indexes, replay history, and visible transcript order remain linear. Terminal
 job snapshots (`finished` / `failed`) are retained for one day by default and
-then evicted; queued jobs are not evicted by TTL. Running jobs are bounded by
-`CARIS_SIMPLE_CHAT_JOB_TIMEOUT_SECONDS`, defaulting to 1,200 seconds. Timeout
-handling is separate from TTL retention: a timed-out running job becomes a
-terminal failed job, releases the chat for the next queued turn, and is guarded
-by a `SimpleChatService` process-local per-turn token so a late worker return
-cannot overwrite newer chat state. That token is not persisted in the chat row.
+then evicted. The default admission limit is 8 waiting jobs, separate from the
+4 running workers. Queued jobs have a generous 3,600-second maximum wait; an
+expired queued job becomes terminal and releases any retained STT audio.
+Running jobs are bounded by `CARIS_SIMPLE_CHAT_JOB_TIMEOUT_SECONDS`, defaulting
+to 1,200 seconds. Timeout handling is separate from TTL retention: a timed-out
+running job becomes a terminal failed job, releases any retained STT audio and
+the chat for the next queued turn, and is guarded by a `SimpleChatService`
+process-local per-turn token so a late worker return cannot overwrite newer
+chat state. That token is not persisted in the chat row.
 
 The browser polls active jobs with ordinary short requests every 500 ms. Each
 status response carries a stable render revision derived from visible messages

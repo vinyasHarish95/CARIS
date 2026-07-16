@@ -35,13 +35,16 @@ blocking work.
 SimpleChat uses a keyed background scheduler. The default
 `CARIS_SIMPLE_CHAT_JOB_WORKERS` value is 4, so independent chats can progress
 in parallel. Jobs for a single chat are serialized FIFO under the scheduler
-lock to preserve turn order. Terminal job snapshots are retained for one day by
-default; queued jobs are never TTL-evicted. Running jobs have a separate
-wall-clock deadline controlled by `CARIS_SIMPLE_CHAT_JOB_TIMEOUT_SECONDS`,
-defaulting to 1,200 seconds. When a running job exceeds that deadline, the
-scheduler marks it failed, releases that chat for the next queued turn, and
-uses a process-local per-turn token in `SimpleChatService` so a late-returning
-worker cannot overwrite newer chat state.
+lock to preserve turn order. At most 8 waiting jobs are accepted by default;
+running jobs are counted separately. A queued job may wait for at most 3,600
+seconds by default (`CARIS_SIMPLE_CHAT_MAX_QUEUE_WAIT_SECONDS`) before it fails
+and releases any retained STT audio. Terminal job snapshots are
+retained for one day by default. Running jobs have a separate wall-clock
+deadline controlled by `CARIS_SIMPLE_CHAT_JOB_TIMEOUT_SECONDS`, defaulting to
+1,200 seconds. When a running job exceeds that deadline, the scheduler marks it
+failed, releases any retained STT audio and that chat for the next queued turn,
+and uses a process-local per-turn token in `SimpleChatService` so a
+late-returning worker cannot overwrite newer chat state.
 
 # Rule 5: No Keep-Alive Transports For Product Flows
 

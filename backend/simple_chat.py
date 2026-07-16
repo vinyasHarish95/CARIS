@@ -118,6 +118,8 @@ from config import (
 	SIMPLE_CHAT_JOB_TIMEOUT_SECONDS_ENV,
 	SIMPLE_CHAT_MAX_QUEUED_JOBS_DEFAULT,
 	SIMPLE_CHAT_MAX_QUEUED_JOBS_ENV,
+	SIMPLE_CHAT_MAX_QUEUE_WAIT_SECONDS_DEFAULT,
+	SIMPLE_CHAT_MAX_QUEUE_WAIT_SECONDS_ENV,
 	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_DEFAULT,
 	SIMPLE_CHAT_TERMINAL_JOB_RETENTION_SECONDS_ENV,
 	TRANSCRIPTION_MODEL,
@@ -2994,6 +2996,7 @@ class SimpleChatJobQueue:
 		max_queued_jobs: int | None = None,
 		terminal_job_retention_seconds: float | None = None,
 		job_timeout_seconds: float | None = None,
+		max_queue_wait_seconds: float | None = None,
 	) -> None:
 		self._service = service
 		if worker_count is None:
@@ -3005,6 +3008,11 @@ class SimpleChatJobQueue:
 			max_queued_jobs = _read_positive_int_env(
 				SIMPLE_CHAT_MAX_QUEUED_JOBS_ENV,
 				SIMPLE_CHAT_MAX_QUEUED_JOBS_DEFAULT,
+			)
+		if max_queue_wait_seconds is None:
+			max_queue_wait_seconds = _read_positive_float_env(
+				SIMPLE_CHAT_MAX_QUEUE_WAIT_SECONDS_ENV,
+				SIMPLE_CHAT_MAX_QUEUE_WAIT_SECONDS_DEFAULT,
 			)
 		if terminal_job_retention_seconds is None:
 			terminal_job_retention_seconds = _read_positive_float_env(
@@ -3020,12 +3028,18 @@ class SimpleChatJobQueue:
 			raise ValueError("worker_count must be positive")
 		if max_queued_jobs <= 0:
 			raise ValueError("max_queued_jobs must be positive")
-		if terminal_job_retention_seconds <= 0:
+		if (
+			not math.isfinite(terminal_job_retention_seconds)
+			or terminal_job_retention_seconds <= 0
+		):
 			raise ValueError("terminal_job_retention_seconds must be positive")
-		if job_timeout_seconds <= 0:
+		if not math.isfinite(job_timeout_seconds) or job_timeout_seconds <= 0:
 			raise ValueError("job_timeout_seconds must be positive")
+		if not math.isfinite(max_queue_wait_seconds) or max_queue_wait_seconds <= 0:
+			raise ValueError("max_queue_wait_seconds must be positive")
 		self._worker_count = worker_count
 		self._max_queued_jobs = max_queued_jobs
+		self._max_queue_wait_seconds = max_queue_wait_seconds
 		self._terminal_job_retention_seconds = terminal_job_retention_seconds
 		self._job_timeout_seconds = job_timeout_seconds
 		self._condition = threading.Condition(threading.Lock())
@@ -3090,6 +3104,7 @@ class SimpleChatJobQueue:
 
 	def _submit_job(self, job: SimpleChatJob) -> SimpleChatJob:
 		with self._condition:
+			self._expire_queued_jobs_locked(time.time())
 			self._evict_terminal_jobs_locked()
 			if self._queued_job_count >= self._max_queued_jobs:
 				raise SimpleChatInputError(
@@ -3108,7 +3123,7 @@ class SimpleChatJobQueue:
 		return queued_snapshot
 
 	def snapshot(self, job_id: str) -> SimpleChatJob | None:
-		self._expire_running_jobs()
+		self._expire_jobs()
 		with self._condition:
 			self._evict_terminal_jobs_locked()
 			job = self._jobs.get(job_id)
@@ -3305,10 +3320,14 @@ class SimpleChatJobQueue:
 		self._watchdog.start()
 
 	def _run_watchdog(self) -> None:
-		sleep_seconds = min(5.0, max(0.25, self._job_timeout_seconds / 20.0))
+		shortest_deadline = min(
+			self._job_timeout_seconds,
+			self._max_queue_wait_seconds,
+		)
+		sleep_seconds = min(5.0, max(0.25, shortest_deadline / 20.0))
 		while True:
 			try:
-				self._expire_running_jobs()
+				self._expire_jobs()
 			except Exception:
 				logger.exception("SimpleChat watchdog failed unexpectedly")
 			time.sleep(sleep_seconds)
@@ -3328,9 +3347,11 @@ class SimpleChatJobQueue:
 	def _take_next_job(self) -> tuple[str, str]:
 		with self._condition:
 			while True:
+				self._expire_queued_jobs_locked(time.time())
 				self._evict_terminal_jobs_locked()
 				while not self._ready_chat_ids:
 					self._condition.wait(timeout=60.0)
+					self._expire_queued_jobs_locked(time.time())
 					self._evict_terminal_jobs_locked()
 				chat_id = self._ready_chat_ids.popleft()
 				if chat_id in self._active_chat_job_ids:
@@ -3486,10 +3507,12 @@ class SimpleChatJobQueue:
 				job.completed_at = time.time()
 				job.last_progress_at = job.completed_at
 
-	def _expire_running_jobs(self) -> None:
+	def _expire_jobs(self) -> None:
 		with self._condition:
+			expired_queued_job_count = self._expire_queued_jobs_locked(time.time())
 			expired_jobs = self._expire_running_jobs_locked(time.time())
-			if expired_jobs:
+			self._evict_terminal_jobs_locked()
+			if expired_queued_job_count or expired_jobs:
 				self._condition.notify_all()
 		for chat_id, user_id, job_id in expired_jobs:
 			cancel_active_turn = getattr(self._service, "cancel_active_turn", None)
@@ -3571,6 +3594,10 @@ class SimpleChatJobQueue:
 					"Chat turn exceeded the configured timeout. "
 					"Please try again."
 				)
+				# A local worker may still hold the immutable bytes until its bounded
+				# transcription call returns, but the terminal job must not retain a
+				# second reference for the full result-retention window.
+				job.audio = None
 				job.completed_at = now
 				job.last_progress_at = now
 				if self._active_chat_job_ids.get(job.chat_id) == job.job_id:
@@ -3579,6 +3606,60 @@ class SimpleChatJobQueue:
 						self._ready_chat_ids.append(job.chat_id)
 				expired_jobs.append((job.chat_id, job.user_id, job.job_id))
 		return expired_jobs
+
+	def _expire_queued_jobs_locked(self, now: float) -> int:
+		expired_count = 0
+		empty_chat_ids: set[str] = set()
+		for chat_id, pending in tuple(self._pending_by_chat.items()):
+			retained_job_ids: deque[str] = deque()
+			for job_id in pending:
+				job = self._jobs.get(job_id)
+				if job is None:
+					self._queued_job_count -= 1
+					continue
+				if (
+					job.status == "queued"
+					and now - job.created_at >= self._max_queue_wait_seconds
+				):
+					logger.warning(
+						"SimpleChat job expired while queued: job_id=%s chat_hash=%s",
+						job.job_id,
+						_chat_hash(job.chat_id),
+					)
+					job.status = "failed"
+					self._set_job_status_message_locked(
+						job,
+						"The request waited too long in the queue.",
+						force=True,
+						now=now,
+					)
+					job.error = (
+						"Chat turn exceeded the configured queue wait time. "
+						"Please try again."
+					)
+					job.audio = None
+					job.completed_at = now
+					job.last_progress_at = now
+					self._queued_job_count -= 1
+					expired_count += 1
+					continue
+				retained_job_ids.append(job_id)
+			if retained_job_ids:
+				self._pending_by_chat[chat_id] = retained_job_ids
+			else:
+				self._pending_by_chat.pop(chat_id, None)
+				empty_chat_ids.add(chat_id)
+		if empty_chat_ids:
+			# A ready entry normally lives only as long as its chat has pending
+			# work. Remove entries invalidated by queue expiry so repeated expiry
+			# and admission cycles cannot grow scheduler metadata beyond the
+			# bounded waiting jobs.
+			self._ready_chat_ids = deque(
+				chat_id
+				for chat_id in self._ready_chat_ids
+				if chat_id not in empty_chat_ids
+			)
+		return expired_count
 
 	def _evict_terminal_jobs_locked(self) -> None:
 		now = time.time()

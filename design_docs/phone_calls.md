@@ -130,9 +130,14 @@ Production and local development use environment-configured public URLs:
   default to `true`; set to `false` only for local tunnel debugging paths where
   ACS JWT headers are unavailable.
 - `CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS`: SimpleChat deadline for voice
-  turns, defaulting to 180 seconds. Callers wait live on hold audio, so this is
-  deliberately far shorter than the browser job timeout; at the deadline the
-  call falls into the spoken-apology failure path.
+  turns, defaulting to 600 seconds. This accommodates a slow OpenAI request and
+  its configured retry while remaining shorter than the browser job timeout;
+  at the deadline the call falls into the spoken-apology failure path.
+- ACS Call Automation REST calls use explicit transport bounds: 30 seconds to
+  connect, 120 seconds waiting for a response, and 3 Azure SDK retries by
+  default. `CARIS_ACS_CONNECTION_TIMEOUT_SECONDS`,
+  `CARIS_ACS_READ_TIMEOUT_SECONDS`, and `CARIS_ACS_RETRY_TOTAL` may tune these
+  without allowing non-finite values.
 
 Local development uses a tunnel that supports HTTPS and WSS, such as ngrok,
 Cloudflare Tunnel, or Azure Dev Tunnels. Because the media gateway is a

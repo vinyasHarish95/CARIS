@@ -27,17 +27,32 @@ from psycopg import (
 	OperationalError,
 	sql,
 )
-from psycopg.errors import DeadlockDetected, SerializationFailure
-from psycopg_pool import ConnectionPool
+from psycopg.errors import (
+	DeadlockDetected,
+	LockNotAvailable,
+	QueryCanceled,
+	SerializationFailure,
+)
+from psycopg_pool import ConnectionPool, PoolTimeout
 from pgvector.psycopg import register_vector
 
 from backend.rag.preparation import PreparedRagDocument, validate_prepared_rag_document
 from backend.themes import MAX_THEMES_PER_TURN, THEME_DEFINITIONS, THEME_KEYS
 from config import (
+	POSTGRES_CONNECT_TIMEOUT_SECONDS_DEFAULT,
+	POSTGRES_CONNECT_TIMEOUT_SECONDS_ENV,
+	POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS_DEFAULT,
+	POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS_ENV,
+	POSTGRES_LOCK_TIMEOUT_SECONDS_DEFAULT,
+	POSTGRES_LOCK_TIMEOUT_SECONDS_ENV,
 	POSTGRES_POOL_MAX_SIZE_DEFAULT,
 	POSTGRES_POOL_MAX_SIZE_ENV,
 	POSTGRES_POOL_MIN_SIZE_DEFAULT,
 	POSTGRES_POOL_MIN_SIZE_ENV,
+	POSTGRES_POOL_TIMEOUT_SECONDS_DEFAULT,
+	POSTGRES_POOL_TIMEOUT_SECONDS_ENV,
+	POSTGRES_STATEMENT_TIMEOUT_SECONDS_DEFAULT,
+	POSTGRES_STATEMENT_TIMEOUT_SECONDS_ENV,
 )
 from constants import N_EMBD
 
@@ -189,10 +204,45 @@ def _read_positive_int_env(env_var: str, default: int) -> int:
 
 def configure_rag_connection(conn: Connection) -> None:
 	conn.set_isolation_level(IsolationLevel.SERIALIZABLE)
+	_configure_session_timeouts(conn)
 	if _pgvector_adapter_registration_enabled():
 		_register_pgvector_adapter(conn)
 	conn.commit()
 	logger.debug("Configured RAG Postgres connection")
+
+
+def _configure_session_timeouts(conn: Connection) -> None:
+	for setting_name, seconds in _session_timeout_settings():
+		conn.execute(
+			"SELECT set_config(%s, %s, false)",
+			(setting_name, f"{seconds}s"),
+		)
+
+
+def _session_timeout_settings() -> tuple[tuple[str, int], ...]:
+	return (
+		(
+			"statement_timeout",
+			_read_positive_int_env(
+				POSTGRES_STATEMENT_TIMEOUT_SECONDS_ENV,
+				POSTGRES_STATEMENT_TIMEOUT_SECONDS_DEFAULT,
+			),
+		),
+		(
+			"lock_timeout",
+			_read_positive_int_env(
+				POSTGRES_LOCK_TIMEOUT_SECONDS_ENV,
+				POSTGRES_LOCK_TIMEOUT_SECONDS_DEFAULT,
+			),
+		),
+		(
+			"idle_in_transaction_session_timeout",
+			_read_positive_int_env(
+				POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS_ENV,
+				POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS_DEFAULT,
+			),
+		),
+	)
 
 
 def _pgvector_adapter_registration_enabled() -> bool:
@@ -246,6 +296,18 @@ def create_rag_connection_pool() -> ConnectionPool:
 		POSTGRES_POOL_MAX_SIZE_ENV,
 		POSTGRES_POOL_MAX_SIZE_DEFAULT,
 	)
+	connect_timeout_seconds = _read_positive_int_env(
+		POSTGRES_CONNECT_TIMEOUT_SECONDS_ENV,
+		POSTGRES_CONNECT_TIMEOUT_SECONDS_DEFAULT,
+	)
+	pool_timeout_seconds = _read_positive_int_env(
+		POSTGRES_POOL_TIMEOUT_SECONDS_ENV,
+		POSTGRES_POOL_TIMEOUT_SECONDS_DEFAULT,
+	)
+	# Validate session settings synchronously. Otherwise an invalid value is
+	# discovered only in the pool's background configure callback, which can
+	# cause repeated failed connection creation until callers time out.
+	_session_timeout_settings()
 	if min_size > max_size:
 		raise RagDbError(
 			f"{POSTGRES_POOL_MIN_SIZE_ENV} must be less than or equal to "
@@ -258,9 +320,13 @@ def create_rag_connection_pool() -> ConnectionPool:
 	)
 	return ConnectionPool(
 		get_postgres_url(),
-		kwargs={"autocommit": False},
+		kwargs={
+			"autocommit": False,
+			"connect_timeout": connect_timeout_seconds,
+		},
 		min_size=min_size,
 		max_size=max_size,
+		timeout=pool_timeout_seconds,
 		configure=configure_rag_connection,
 		check=ConnectionPool.check_connection,
 		open=True,
@@ -321,6 +387,13 @@ def run_rag_transaction(
 				attempts,
 				"transient concurrency failure",
 			)
+		except (QueryCanceled, LockNotAvailable, PoolTimeout):
+			# Statement, lock, and pool-acquisition timeouts are OperationalError
+			# subclasses, but they are explicit operation bounds rather than broken
+			# connections. Retrying here would multiply the configured limit and run
+			# an irrelevant pool health check. An entered transaction is rolled back
+			# by its context manager before propagation.
+			raise
 		except OperationalError as exc:
 			_refresh_rag_pool_after_connection_failure()
 			if work_completed:

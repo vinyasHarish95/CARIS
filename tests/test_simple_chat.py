@@ -4523,7 +4523,8 @@ def test_simple_cite_routes_render_viewer_and_pdf(
 	assert viewer_response.headers["X-Frame-Options"] == "SAMEORIGIN"
 	assert viewer_response.headers["Content-Security-Policy"] == "frame-ancestors 'self'"
 	assert b"pdfjs-dist" in viewer_response.data
-	assert b"pdfjs-dist@5.7.284/+esm" in viewer_response.data
+	assert b"pdfjs-dist@5.7.284/build/pdf.mjs" in viewer_response.data
+	assert b"pdfjs-dist@5.7.284/+esm" not in viewer_response.data
 	assert b"caris.css" in viewer_response.data
 	assert b"Patient Guide" in viewer_response.data
 	assert b'body class="viewer-fitted"' in viewer_response.data

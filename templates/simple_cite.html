@@ -19,7 +19,9 @@
 		<section id="viewer" aria-label="PDF viewer"></section>
 	</main>
 	<script type="module">
-		import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/+esm";
+		// PDF.js is already browser-ready ESM. jsDelivr's +esm wrapper injects a
+		// process shim that makes PDF.js incorrectly select its Node-only path.
+		import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.mjs";
 
 		pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.worker.mjs";
 

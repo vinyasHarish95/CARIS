@@ -84,11 +84,6 @@ body {
 	text-rendering: optimizeLegibility;
 }
 
-html.reference-viewer-page-locked,
-html.reference-viewer-page-locked body {
-	overflow: hidden;
-}
-
 a {
 	color: var(--caris-primary);
 }
@@ -242,8 +237,7 @@ md-checkbox {
 }
 
 .shell,
-.chat-shell,
-.viewer-shell {
+.chat-shell {
 	margin: 0 auto;
 	padding: 32px 20px 48px;
 	width: 100%;
@@ -270,8 +264,7 @@ md-checkbox {
 }
 
 .topbar,
-.page-header,
-.viewer-header {
+.page-header {
 	align-items: center;
 	display: flex;
 	gap: 16px;
@@ -294,8 +287,7 @@ md-checkbox {
 .chart-panel,
 .chat-list,
 .composer,
-.message,
-.pdf-page {
+.message {
 	background: var(--caris-surface);
 	border: 1px solid var(--caris-border);
 	border-radius: var(--md-sys-shape-corner-large);
@@ -1119,117 +1111,6 @@ md-checkbox {
 	text-decoration: underline;
 }
 
-.reference-viewer-dialog {
-	--reference-viewer-inset: 24px;
-	/* Keep the longest action label and its icon visible without wrapping. */
-	--reference-viewer-actions-width: 180px;
-	background: var(--caris-surface-container);
-	border: 0;
-	border-radius: var(--md-sys-shape-corner-large);
-	box-shadow: var(--caris-elevation-2);
-	color: var(--caris-text);
-	height: 100vh;
-	height: 100dvh;
-	margin: 0 auto;
-	max-height: 100vh;
-	max-height: 100dvh;
-	max-width: calc(100vw - (var(--reference-viewer-inset) * 2));
-	overflow: hidden;
-	padding: 0;
-	width: min(1440px, calc(100vw - (var(--reference-viewer-inset) * 2)));
-}
-
-.reference-viewer-dialog[open] {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) var(--reference-viewer-actions-width);
-}
-
-.reference-viewer-dialog::backdrop {
-	background: rgb(0 0 0 / 0.32);
-}
-
-.reference-viewer-content {
-	height: 100%;
-	min-width: 0;
-	overflow-y: auto;
-	position: relative;
-	width: 100%;
-}
-
-.reference-viewer-content.is-loading {
-	overflow: hidden;
-}
-
-.reference-viewer-frame {
-	background: var(--caris-surface-container);
-	border: 0;
-	display: block;
-	height: 100%;
-	overflow: hidden;
-	width: 100%;
-}
-
-.reference-viewer-content.is-loading .reference-viewer-frame {
-	pointer-events: none;
-}
-
-.reference-viewer-loading {
-	align-items: center;
-	background: rgb(246 247 248 / 0.94);
-	color: var(--caris-muted);
-	display: flex;
-	flex-direction: column;
-	font-size: 0.95rem;
-	gap: 12px;
-	inset: 0;
-	justify-content: center;
-	position: absolute;
-	text-align: center;
-	z-index: 2;
-}
-
-.reference-viewer-loading[hidden] {
-	display: none;
-}
-
-.reference-viewer-loading md-circular-progress {
-	--md-circular-progress-active-indicator-color: var(--caris-muted);
-	height: 42px;
-	width: 42px;
-}
-
-.reference-viewer-actions {
-	align-items: center;
-	background: var(--caris-surface-container);
-	border-left: 1px solid var(--caris-border);
-	box-sizing: border-box;
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
-	justify-content: flex-end;
-	padding: 16px 12px;
-}
-
-.reference-viewer-actions md-outlined-button,
-.reference-viewer-actions md-filled-button {
-	width: 100%;
-}
-
-.reference-viewer-open-pdf {
-	--md-outlined-button-label-text-color: var(--caris-text);
-	--md-outlined-button-hover-label-text-color: var(--caris-text);
-	--md-outlined-button-focus-label-text-color: var(--caris-text);
-	--md-outlined-button-pressed-label-text-color: var(--caris-text);
-	--md-outlined-button-icon-color: var(--caris-text);
-	--md-outlined-button-hover-icon-color: var(--caris-text);
-	--md-outlined-button-focus-icon-color: var(--caris-text);
-	--md-outlined-button-pressed-icon-color: var(--caris-text);
-	--md-outlined-button-outline-color: var(--caris-border);
-	--md-outlined-button-hover-state-layer-color: var(--caris-text);
-	--md-outlined-button-focus-state-layer-color: var(--caris-text);
-	--md-outlined-button-pressed-state-layer-color: var(--caris-text);
-}
-
 .composer {
 	box-shadow: var(--caris-elevation-1);
 	padding: 16px;
@@ -1494,15 +1375,13 @@ md-checkbox {
 	.composer,
 	.message-actions,
 	.chat-nudge,
-	.reference-viewer-dialog,
 	.stt-dialog,
 	.caris-footer {
 		display: none !important;
 	}
 
 	.shell,
-	.chat-shell,
-	.viewer-shell {
+	.chat-shell {
 		max-width: none;
 		padding: 0;
 	}
@@ -2014,118 +1893,9 @@ details[open] > summary::before {
 	display: flex;
 }
 
-#status.viewer-status[hidden] {
-	display: none;
-}
-
 .file-list {
 	margin: 18px 0 0;
 	padding-left: 20px;
-}
-
-.viewer-shell {
-	max-width: 1120px;
-}
-
-.viewer-fitted {
-	background: var(--caris-surface-container);
-	min-height: 100vh;
-}
-
-.viewer-fitted .viewer-shell {
-	max-width: none;
-	padding: 18px;
-}
-
-.viewer-header {
-	align-items: flex-start;
-}
-
-.viewer-fitted .viewer-header {
-	margin-bottom: 14px;
-}
-
-.viewer-title {
-	font-size: clamp(1.25rem, 2.4vw, 1.65rem);
-	font-weight: 650;
-	line-height: 1.2;
-	margin: 0 0 6px;
-}
-
-.viewer-meta {
-	color: var(--caris-muted);
-	font-size: 0.9rem;
-	overflow-wrap: anywhere;
-}
-
-.pdf-page {
-	box-shadow: var(--caris-elevation-1);
-	margin: 0 auto 24px;
-	max-width: 920px;
-	overflow: hidden;
-	position: relative;
-}
-
-.pdf-page-target {
-	border-color: var(--caris-primary);
-}
-
-.viewer-fitted #viewer {
-	overflow: visible;
-}
-
-.viewer-fitted .pdf-page {
-	margin: 0 auto 24px;
-	max-width: none;
-	/* A stable scale avoids layout changes as browser breakpoints are crossed. */
-	width: 70%;
-}
-
-.pdf-page-header {
-	align-items: center;
-	background: var(--caris-surface-container);
-	border-bottom: 1px solid var(--caris-border);
-	display: flex;
-	justify-content: space-between;
-	padding: 8px 12px;
-}
-
-.pdf-canvas-wrap {
-	position: relative;
-}
-
-.viewer-fitted .pdf-canvas-wrap {
-	width: 100%;
-}
-
-.pdf-canvas {
-	display: block;
-	height: auto;
-	width: 100%;
-}
-
-.pdf-link-layer {
-	inset: 0;
-	pointer-events: none;
-	position: absolute;
-	z-index: 1;
-}
-
-.pdf-link {
-	border-radius: 2px;
-	display: block;
-	font-size: 0;
-	line-height: 0;
-	pointer-events: auto;
-	position: absolute;
-	text-decoration: none;
-}
-
-.pdf-link:hover,
-.pdf-link:focus-visible {
-	background: rgba(25, 103, 210, 0.14);
-	outline: 2px solid var(--caris-primary);
-	outline-offset: -2px;
 }
 
 @media (min-width: 1120px) {
@@ -2186,14 +1956,12 @@ details[open] > summary::before {
 	}
 
 	.shell,
-	.chat-shell,
-	.viewer-shell {
+	.chat-shell {
 		padding: 22px 14px;
 	}
 
 	.page-header,
-	.chat-row,
-	.viewer-header {
+	.chat-row {
 		align-items: flex-start;
 		flex-direction: column;
 	}

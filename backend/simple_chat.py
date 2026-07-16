@@ -6064,63 +6064,6 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 			mimetype=mime_type,
 		)
 
-	@app.get("/simple_cite/<chunk_id>")
-	@login_required
-	def simple_cite(chunk_id: str):
-		started_at = time.perf_counter()
-		try:
-			source = load_chunk_page_source(chunk_id)
-		except Exception:
-			duration_ms = _elapsed_ms(started_at)
-			logger.exception(
-				"Failed to serve SimpleChat citation viewer: chunk_id=%s duration_ms=%.1f",
-				chunk_id,
-				duration_ms,
-			)
-			_log_simple_chat_event(
-				"ERROR",
-				"simple_chat.citation_viewer.failed",
-				{
-					"chunk_id_hash": hash_text(chunk_id),
-					"duration_ms": duration_ms,
-				},
-			)
-			raise
-		if source is None or not source.source_path.is_file():
-			duration_ms = _elapsed_ms(started_at)
-			_log_simple_chat_event(
-				"WARNING",
-				"simple_chat.citation_viewer.missing",
-				{
-					"chunk_id_hash": hash_text(chunk_id),
-					"duration_ms": duration_ms,
-				},
-			)
-			abort(404)
-		duration_ms = _elapsed_ms(started_at)
-		logger.info(
-			"Serving SimpleChat citation viewer: chunk_id=%s filename=%s page=%s duration_ms=%.1f",
-			chunk_id,
-			source.filename,
-			source.page_number,
-			duration_ms,
-		)
-		_log_simple_chat_event(
-			"INFO",
-			"simple_chat.citation_viewer.served",
-			{
-				"chunk_id": source.chunk_id,
-				"filename": source.filename,
-				"page_number": source.page_number,
-				"duration_ms": duration_ms,
-			},
-		)
-		return render_template(
-			"simple_cite.html",
-			source=source,
-			pdf_url=f"/simple_cite/assets/pdfs/{chunk_id}",
-		)
-
 	@app.get("/simple_cite/assets/pdfs/<chunk_id>")
 	@login_required
 	def simple_cite_pdf(chunk_id: str):
@@ -7058,7 +7001,7 @@ def _citation_part(chunk_id: str) -> dict[str, Any]:
 		"type": "citation",
 		"available": True,
 		"chunk_id": chunk_id,
-		"href": f"/simple_cite/{chunk_id}#page={source.page_start}",
+		"href": f"/simple_cite/assets/pdfs/{chunk_id}#page={source.page_start}",
 		"label": title,
 		"title": title,
 		"document_name": source.document_name,

@@ -3343,7 +3343,9 @@ def test_render_visible_payload_resolves_compact_refs(monkeypatch) -> None:
 	)
 
 	assert payload["citations"]["c1"]["chunk_id"] == chunk_id
-	assert payload["citations"]["c1"]["href"] == f"/simple_cite/{chunk_id}#page=5"
+	assert payload["citations"]["c1"]["href"] == (
+		f"/simple_cite/assets/pdfs/{chunk_id}#page=5"
+	)
 	assert payload["images"]["img1"]["image_id"] == image.image_id
 
 
@@ -4431,37 +4433,9 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b'class="references-summary"' in response.data
 	assert b'class="references-count"' in response.data
 	assert b'class="references-divider"' in response.data
-	assert b"<dialog id=\"reference-viewer-dialog\"" in response.data
-	assert b'id="reference-viewer-dialog"' in response.data
-	assert b'id="reference-viewer-frame"' in response.data
-	assert b'id="reference-viewer-loading"' in response.data
-	assert b"md-circular-progress indeterminate" in response.data
-	assert b'class="reference-viewer-actions"' in response.data
-	assert b'id="reference-viewer-open-pdf"' in response.data
-	assert b"Open PDF" in response.data
-	assert b"open_in_new" in response.data
-	assert b"Done" in response.data
-	assert b"function openReferenceViewer" in response.data
-	assert b"function referenceViewerPdfUrl" in response.data
-	assert b"return `${url.pathname}${url.hash}`" in response.data
-	assert b"function setReferenceViewerLoading" in response.data
-	assert b"function openReferenceViewerPdf" in response.data
-	assert b"function setReferenceViewerPageScrollLocked" in response.data
-	assert b"function cleanupReferenceViewer" in response.data
-	assert b"function resizeReferenceViewerFrame" in response.data
-	assert b"simple_cite_viewer_height" in response.data
-	assert b"event.data.ready === true" in response.data
-	assert b"showModal" in response.data
-	assert b"reference-viewer-page-locked" in response.data
-	assert b'scrolling="no"' in response.data
-	assert b'a[href^="/simple_cite/"]' in response.data
-	assert b'<div class="reference-viewer-content">' in response.data
-	assert b'<div class="reference-viewer-actions">' in response.data
-	assert b"id=\"reference-viewer-open\"" not in response.data
-	assert b"Open in new tab" not in response.data
-	assert b"<md-icon slot=\"icon\">close</md-icon>" in response.data
-	assert b"embedded=1" not in response.data
-	assert b"referenceViewerFrameHref" not in response.data
+	assert b'target="_blank" rel="noopener"' in response.data
+	assert b"reference-viewer" not in response.data
+	assert b"simple_cite_viewer_height" not in response.data
 	assert b"const POLL_INTERVAL_MS = 500;" in response.data
 	assert b"MAX_CONSECUTIVE_POLL_ERRORS" in response.data
 	assert b'form.dataset.busy === "true"' in response.data
@@ -4494,7 +4468,7 @@ def test_simple_chat_get_renders_template() -> None:
 	assert response.headers["Cache-Control"] == "no-store, no-cache, must-revalidate"
 
 
-def test_simple_cite_routes_render_viewer_and_pdf(
+def test_simple_cite_pdf_route_serves_native_pdf(
 	monkeypatch, workspace_tmp_dir
 ) -> None:
 	pdf_path = workspace_tmp_dir / "patient-guide.pdf"
@@ -4517,45 +4491,16 @@ def test_simple_cite_routes_render_viewer_and_pdf(
 	app = create_app(auth_enabled=False)
 
 	with app.test_client() as client:
-		viewer_response = client.get(f"/simple_cite/{source.chunk_id}")
+		removed_viewer_response = client.get(f"/simple_cite/{source.chunk_id}")
 		pdf_response = client.get(f"/simple_cite/assets/pdfs/{source.chunk_id}")
 
-	assert viewer_response.status_code == 200
-	assert viewer_response.headers["X-Frame-Options"] == "SAMEORIGIN"
-	assert viewer_response.headers["Content-Security-Policy"] == "frame-ancestors 'self'"
-	assert b"pdfjs-dist" in viewer_response.data
-	assert b"pdfjs-dist@5.7.284/build/pdf.mjs" in viewer_response.data
-	assert b"pdfjs-dist@5.7.284/+esm" not in viewer_response.data
-	assert b"caris.css" in viewer_response.data
-	assert b"Patient Guide" in viewer_response.data
-	assert b'body class="viewer-fitted"' in viewer_response.data
-	assert b"caris-navbar" not in viewer_response.data
-	assert b"Open PDF" not in viewer_response.data
-	assert b"highlight" not in viewer_response.data
-	assert b"getTextContent" not in viewer_response.data
-	assert b"getAnnotations" in viewer_response.data
-	assert b"pdf-link-layer" in viewer_response.data
-	assert b"resolveDestinationPage" in viewer_response.data
-	assert b"notifyViewerHeight" in viewer_response.data
-	assert b"simple_cite_viewer_height" in viewer_response.data
-	assert b"focusTarget" in viewer_response.data
-	assert b"targetTop" in viewer_response.data
-	assert b"ready" in viewer_response.data
-	assert b"viewportForPage" not in viewer_response.data
-	assert b"pageNumber <= targetPage" in viewer_response.data
-	assert b"PDF loaded." not in viewer_response.data
-	assert b"Ready" not in viewer_response.data
-	assert b"Rendered" not in viewer_response.data
-	assert b"PDF rendered." not in viewer_response.data
+	assert removed_viewer_response.status_code == 404
 	assert pdf_response.status_code == 200
 	assert pdf_response.headers["X-Frame-Options"] == "DENY"
 	assert pdf_response.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
 	assert pdf_response.data == pdf_bytes
 	assert pdf_response.mimetype == "application/pdf"
-	assert [event[1] for event in log_events] == [
-		"simple_chat.citation_viewer.served",
-		"simple_chat.citation_pdf.served",
-	]
+	assert [event[1] for event in log_events] == ["simple_chat.citation_pdf.served"]
 
 
 def test_simple_chat_image_route_normalizes_unsupported_image_mime(monkeypatch) -> None:
@@ -4634,7 +4579,7 @@ def test_visible_chat_parts_resolve_citation_links(monkeypatch) -> None:
 
 	assert parts[1]["type"] == "citation"
 	assert parts[1]["available"] is True
-	assert parts[1]["href"] == f"/simple_cite/{chunk_id}#page=5"
+	assert parts[1]["href"] == f"/simple_cite/assets/pdfs/{chunk_id}#page=5"
 	assert parts[1]["document_name"] == "Patient Guide"
 	assert parts[1]["filename"] == "patient-guide.pdf"
 	assert parts[1]["page_start"] == 5
@@ -4650,7 +4595,7 @@ def test_visible_chat_payload_numbers_unique_citations(monkeypatch) -> None:
 			"type": "citation",
 			"available": True,
 			"chunk_id": chunk_id,
-			"href": f"/simple_cite/{chunk_id}",
+			"href": f"/simple_cite/assets/pdfs/{chunk_id}#page=5",
 			"label": f"Guide {chunk_id[:1]}",
 			"title": f"Guide {chunk_id[:1]}",
 		}

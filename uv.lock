@@ -186,7 +186,7 @@ wheels = [
 
 [[package]]
 name = "caris"
-version = "0.17.7"
+version = "0.17.9"
 source = { virtual = "." }
 dependencies = [
     { name = "annotated-types" },

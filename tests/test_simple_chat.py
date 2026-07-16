@@ -3343,7 +3343,7 @@ def test_render_visible_payload_resolves_compact_refs(monkeypatch) -> None:
 	)
 
 	assert payload["citations"]["c1"]["chunk_id"] == chunk_id
-	assert payload["citations"]["c1"]["href"] == f"/simple_cite/{chunk_id}"
+	assert payload["citations"]["c1"]["href"] == f"/simple_cite/{chunk_id}#page=5"
 	assert payload["images"]["img1"]["image_id"] == image.image_id
 
 
@@ -4443,6 +4443,7 @@ def test_simple_chat_get_renders_template() -> None:
 	assert b"Done" in response.data
 	assert b"function openReferenceViewer" in response.data
 	assert b"function referenceViewerPdfUrl" in response.data
+	assert b"return `${url.pathname}${url.hash}`" in response.data
 	assert b"function setReferenceViewerLoading" in response.data
 	assert b"function openReferenceViewerPdf" in response.data
 	assert b"function setReferenceViewerPageScrollLocked" in response.data
@@ -4633,7 +4634,7 @@ def test_visible_chat_parts_resolve_citation_links(monkeypatch) -> None:
 
 	assert parts[1]["type"] == "citation"
 	assert parts[1]["available"] is True
-	assert parts[1]["href"] == f"/simple_cite/{chunk_id}"
+	assert parts[1]["href"] == f"/simple_cite/{chunk_id}#page=5"
 	assert parts[1]["document_name"] == "Patient Guide"
 	assert parts[1]["filename"] == "patient-guide.pdf"
 	assert parts[1]["page_start"] == 5

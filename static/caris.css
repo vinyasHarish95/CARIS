@@ -1122,11 +1122,13 @@ md-checkbox {
 .reference-viewer-dialog {
 	--reference-viewer-inset: 24px;
 	--reference-viewer-actions-height: 88px;
+	--reference-viewer-actions-width: 136px;
 	background: var(--caris-surface-container);
 	border: 0;
 	border-radius: var(--md-sys-shape-corner-large);
 	box-shadow: var(--caris-elevation-2);
 	color: var(--caris-text);
+	height: calc(100vh - (var(--reference-viewer-inset) * 2));
 	margin: auto;
 	max-height: calc(100vh - (var(--reference-viewer-inset) * 2));
 	max-width: calc(100vw - (var(--reference-viewer-inset) * 2));
@@ -1135,12 +1137,18 @@ md-checkbox {
 	width: min(1440px, calc(100vw - (var(--reference-viewer-inset) * 2)));
 }
 
+.reference-viewer-dialog[open] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) var(--reference-viewer-actions-width);
+}
+
 .reference-viewer-dialog::backdrop {
 	background: rgb(0 0 0 / 0.32);
 }
 
 .reference-viewer-content {
-	height: calc(100vh - (var(--reference-viewer-inset) * 2) - var(--reference-viewer-actions-height));
+	height: 100%;
+	min-width: 0;
 	overflow-y: auto;
 	position: relative;
 	width: 100%;
@@ -1154,7 +1162,7 @@ md-checkbox {
 	background: var(--caris-surface-container);
 	border: 0;
 	display: block;
-	height: calc(100vh - (var(--reference-viewer-inset) * 2) - var(--reference-viewer-actions-height));
+	height: 100%;
 	overflow: hidden;
 	width: 100%;
 }
@@ -1191,13 +1199,18 @@ md-checkbox {
 .reference-viewer-actions {
 	align-items: center;
 	background: var(--caris-surface-container);
-	border-top: 1px solid var(--caris-border);
+	border-left: 1px solid var(--caris-border);
 	box-sizing: border-box;
 	display: flex;
+	flex-direction: column;
 	gap: 12px;
 	justify-content: flex-end;
-	min-height: var(--reference-viewer-actions-height);
-	padding: 16px 24px;
+	padding: 16px 12px;
+}
+
+.reference-viewer-actions md-outlined-button,
+.reference-viewer-actions md-filled-button {
+	width: 100%;
 }
 
 .reference-viewer-open-pdf {
@@ -2060,9 +2073,10 @@ details[open] > summary::before {
 }
 
 .viewer-fitted .pdf-page {
-	margin: 0 0 24px;
+	margin: 0 auto 24px;
 	max-width: none;
-	width: 100%;
+	/* Preserve useful reading width on medium screens while leaving a gutter. */
+	width: 90%;
 }
 
 .pdf-page-header {
@@ -2113,8 +2127,40 @@ details[open] > summary::before {
 }
 
 @media (min-width: 1120px) {
+	.viewer-fitted .pdf-page {
+		/* The large dialog can otherwise make typical letter-sized pages feel
+		   magnified even though the entire width technically fits. */
+		width: 80%;
+	}
+
 	.hero p {
 		white-space: nowrap;
+	}
+}
+
+@media (max-width: 760px) {
+	.reference-viewer-dialog[open] {
+		grid-template-columns: 1fr;
+		grid-template-rows: minmax(0, 1fr) auto;
+	}
+
+	.reference-viewer-content,
+	.reference-viewer-frame {
+		height: calc(100vh - (var(--reference-viewer-inset) * 2) - var(--reference-viewer-actions-height));
+	}
+
+	.reference-viewer-actions {
+		border-left: 0;
+		border-top: 1px solid var(--caris-border);
+		flex-direction: row;
+		justify-content: flex-end;
+		min-height: var(--reference-viewer-actions-height);
+		padding: 16px 24px;
+	}
+
+	.reference-viewer-actions md-outlined-button,
+	.reference-viewer-actions md-filled-button {
+		width: auto;
 	}
 }
 
@@ -2158,6 +2204,10 @@ details[open] > summary::before {
 }
 
 @media (max-width: 640px) {
+	.viewer-fitted .pdf-page {
+		width: 100%;
+	}
+
 	.caris-navbar {
 		align-items: flex-start;
 		flex-direction: column;

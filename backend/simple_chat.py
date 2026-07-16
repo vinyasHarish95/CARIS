@@ -7058,7 +7058,7 @@ def _citation_part(chunk_id: str) -> dict[str, Any]:
 		"type": "citation",
 		"available": True,
 		"chunk_id": chunk_id,
-		"href": f"/simple_cite/{chunk_id}",
+		"href": f"/simple_cite/{chunk_id}#page={source.page_start}",
 		"label": title,
 		"title": title,
 		"document_name": source.document_name,

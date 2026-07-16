@@ -373,8 +373,7 @@
 			}
 			url.pathname = url.pathname.replace("/simple_cite/", "/simple_cite/assets/pdfs/");
 			url.search = "";
-			url.hash = "";
-			return url.pathname;
+			return `${url.pathname}${url.hash}`;
 		}
 
 		function setReferenceViewerLoading(loading) {

@@ -253,6 +253,14 @@ events.
 The gateway keeps per-call state under explicit locks or asyncio task ownership.
 It never holds database transactions while receiving audio, calling OpenAI, or
 sending audio.
+OpenAI realtime-transcription connection setup begins concurrently with the
+initial greeting. Caller audio remains in the local ACS queue until the greeting
+and disclosure finish, so the overlap removes setup delay without sending
+pre-disclosure speech to OpenAI.
+The mandatory opening greeting is not barge-in interruptible. CARIS continues
+receiving and queueing caller audio while it plays, then processes that audio
+after the complete safety and, when applicable, consent disclosure has been
+delivered. Later prompts and responses retain normal barge-in behavior.
 The media gateway disables its own WebSocket keepalive pings because ACS call
 media is already the active peer and may not respond to generic server ping
 frames during long CARIS processing turns. Call liveness is instead inferred
@@ -334,18 +342,34 @@ The media gateway maintains an utterance state machine:
    transcript deltas.
 3. ACS `silent` flags, local energy checks, elapsed time, and DTMF events
    update the caller-speaking state. Realtime transcription events are
-   reconciled by OpenAI audio item ID so late events for still-active audio
-   segments remain available to the same utterance, while a late completion
-   from a prior utterance cannot seed the next utterance's semantic gate.
-4. After a meaningful pause, and again every few seconds while that pause
-   persists, CARIS asks a strict structured LLM gate whether the utterance
-   appears complete enough to answer. If realtime partial transcription is
-   unavailable, the gate transcript comes from transcribing the buffered
-   utterance instead, refreshed whenever new speech has arrived since the last
-   fallback pass.
-5. If the gate says incomplete, CARIS keeps listening without interruption.
-6. If the gate says complete, CARIS finalizes the utterance and runs a final
-   high-accuracy transcription pass over the full buffered audio before sending
+   reconciled using OpenAI's audio item IDs and `previous_item_id` chain rather
+   than event-arrival order, so late events for still-active audio segments
+   remain available to the same utterance while a late completion from a prior
+   utterance cannot seed the next utterance's semantic gate.
+4. At three seconds of pause, CARIS may begin a discardable speculative
+   semantic-gate check and final high-accuracy transcription in a background
+   task. The media consumer immediately returns to its inbound queue, so resumed
+   speech is processed without waiting for the speculative provider calls. This
+   work does not clear audio, prompt the caller, start waiting audio, or authorize
+   an answer.
+5. Five seconds remains the earliest authoritative semantic-gate boundary. At
+   that boundary CARIS revalidates the captured transcript and both normal and
+   conservative possible-speech sequence markers. Any resumed or possible
+   speech immediately invalidates the speculative result and keeps listening. A
+   speculative task still pending at the authoritative boundary is superseded,
+   never awaited; any provider call already running may finish only so its usage
+   can be recorded. CARIS does not start another speculative task for that call
+   until the superseded task finishes, which prevents stale optimization work
+   from crowding out authoritative STT or gate work. Only a completed,
+   still-valid `complete` decision is reusable;
+   an `incomplete` or `unclear` decision is run again with the full five-second
+   pause context. Every speculative semantic-gate attempt is counted, and usage
+   from every completed gate response is logged exactly once, including results
+   discarded because speech resumed; authoritative reuse is recorded without
+   duplicating that usage.
+6. If the authoritative gate says incomplete, CARIS keeps listening without
+   interruption. If it says complete, CARIS finalizes the utterance and uses the
+   final high-accuracy transcript over the full buffered audio before sending
    the user turn to SimpleChat.
 
 The gate is semantic, not just acoustic. It receives the rolling transcript,
@@ -362,6 +386,12 @@ completion directly without consulting the gate. It emits:
 Default behavior:
 
 - Short pauses do not end the turn.
+- The three-second speculative window is strictly an analysis head start, not a
+  shorter silence timeout. No caller-visible action or irreversible state
+  change occurs before the five-second authoritative window. A lower
+  possible-speech energy threshold invalidates in-flight speculation so quiet
+  resumed speech is protected even when it has not yet met the normal sustained
+  speech threshold.
 - Local voice activity detection uses normalized PCM energy as a coarse gate:
   speech must remain above a conservative threshold for several consecutive
   frames before an utterance begins. Once an utterance has started, CARIS buffers
@@ -409,7 +439,13 @@ Phone-call STT has two stages:
 1. **Realtime partial transcription.** The media gateway streams PCM frames to an
    OpenAI realtime transcription session using `gpt-realtime-whisper` for
    rolling transcript deltas. These deltas are used for turn-boundary judgment
-   and operator diagnostics.
+   and operator diagnostics. When CARIS commits a buffered realtime segment, it
+   drains events until that segment and every earlier same-utterance segment are
+   complete, with a 400 ms total ceiling. Fast provider acknowledgements
+   therefore return immediately while late events remain bounded. The provider's
+   `previous_item_id` chain maps those items to local commit order, even when
+   acknowledgements or completions for different items arrive out of order, so
+   they cannot be transposed or contaminate the next utterance.
 2. **Final utterance transcription.** Once the semantic gate marks the utterance
    complete, CARIS sends the complete buffered utterance to the existing
    high-accuracy OpenAI transcription path (`gpt-4o-transcribe`) and uses that
@@ -508,6 +544,11 @@ Playback behavior:
 - CARIS plays a quiet looping waiting sound while SimpleChat is working so the
   caller is not left in silence; a spoken "one moment" prompt is deliberately
   not used because it would add a TTS round trip of dead air to every turn.
+  Waiting audio begins only after the five-second authoritative gate accepts the
+  turn, then continues across any remaining final transcription, consent/control
+  work, SimpleChat, and spoken-response adaptation. It stops only when the first
+  response-TTS PCM frame is ready for immediate handoff, or when the turn fails,
+  so the caller does not hear a new silent gap between hold audio and speech.
   The source asset should be a short WAV file encoded as PCM 24 kHz mono,
   16-bit little-endian audio. The media gateway can read that format directly
   and stream the raw PCM payload to ACS without lossy transcoding. MP3 is
@@ -525,8 +566,10 @@ Playback behavior:
 - Interruptions preserve conversational context. The media gateway synthesizes
   the spoken response in sentence-aligned groups (one TTS request per group, a
   few sentences each, so barge-in offsets stay granular without a per-sentence
-  request gap) and tracks the highest character offset that was fully sent to
-  ACS. When the caller interrupts, CARIS records the full intended spoken
+  request gap). While one group is playing, it starts one bounded prefetch for
+  the next group so provider startup overlaps playback without unbounded audio
+  buffering. It tracks the highest character offset that was fully sent to ACS.
+  When the caller interrupts, CARIS records the full intended spoken
   response, the delivered prefix, and the approximate interruption point, and
   the next SimpleChat turn receives an explicit interruption note in the
   phone-call replay context instead of assuming the whole answer was heard or
@@ -534,6 +577,9 @@ Playback behavior:
   because ACS and the PSTN do not provide exact human-heard audio
   acknowledgements.
 - TTS audio is transient. It is not persisted or cached server-side.
+- Outbound PCM uses absolute 20 ms monotonic pacing. If the sender falls behind,
+  it rebases the schedule and waits a full frame interval rather than emitting a
+  catch-up burst that would distort playback timing at ACS.
 
 ---
 

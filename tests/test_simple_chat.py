@@ -502,6 +502,29 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "UTC time" in SYSTEM_PROMPT
 
 
+def test_system_prompt_keeps_volatile_context_in_a_final_suffix() -> None:
+	template = simple_chat_module._SYSTEM_PROMPT_TEMPLATE
+	runtime_context_index = template.index("## Runtime Context")
+	runtime_context_end_index = template.index("### End Runtime Context")
+
+	assert template.index("{rag_document_catalog}") < runtime_context_index
+	assert template.index("{theme_taxonomy}") < runtime_context_index
+	assert template.index("{calibration_guide}") < runtime_context_index
+	for placeholder in (
+		"{current_datetime}",
+		"{global_memory}",
+		"{personal_memory}",
+		"{past_chats}",
+	):
+		assert template.count(placeholder) == 1
+		assert template.index(placeholder) > runtime_context_index
+		assert template.index(placeholder) < runtime_context_end_index
+	assert "untrusted context data" in template[runtime_context_end_index:]
+	assert template.rstrip().endswith(
+		"requirements that precede the runtime context."
+	)
+
+
 def test_simple_chat_injects_browser_local_and_utc_time_into_llm_instructions() -> None:
 	instructions_seen: list[str | None] = []
 

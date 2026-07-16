@@ -93,7 +93,7 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 		model=RAG_INGESTION_LLM_MODEL,
 		reasoning_effort="none",
 		include_encrypted_reasoning=False,
-		service_tier_env=None,
+		service_tier_env=OPENAI_SERVICE_TIER_ENV,
 	),
 	"user_facing": _LLMTierConfig(
 		model=USER_FACING_LLM_MODEL,

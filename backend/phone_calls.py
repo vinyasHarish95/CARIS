@@ -134,10 +134,21 @@ CALL_AUDIO_FRAME_BYTES = (
 # frames so isolated clicks and breaths do not trigger the state machine.
 CALLER_SPEECH_START_ENERGY_THRESHOLD = 0.028
 CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD = CALLER_SPEECH_START_ENERGY_THRESHOLD
+# Speculative work is invalidated more readily than normal turn timing. This
+# lower threshold can sacrifice the latency win in noisy audio, but it avoids
+# reusing a three-second transcript when quieter possible speech arrived before
+# the authoritative boundary.
+CALLER_SPECULATION_INVALIDATION_ENERGY_THRESHOLD = (
+	CALLER_SPEECH_START_ENERGY_THRESHOLD / 2
+)
 CALLER_BARGE_IN_ENERGY_THRESHOLD = 0.04
 CALLER_SPEECH_START_FRAME_COUNT = 6
 CALLER_BARGE_IN_FRAME_COUNT = 4
 MIN_UTTERANCE_AUDIO_SECONDS = 0.35
+# Three seconds starts discardable gate/final-STT work only. CARIS does not
+# clear, persist, or answer the utterance until the existing five-second
+# patient-friendly boundary is reached.
+SEMANTIC_GATE_SPECULATION_PAUSE_SECONDS = 3.0
 SEMANTIC_GATE_PAUSE_SECONDS = 5.0
 # Gate checks run on a quiet-timeout loop rather than ACS silence alone. The
 # recheck and prompt intervals keep slow callers from being cut off while also
@@ -240,6 +251,21 @@ class VoiceTurnCompletionDecision:
 	usage: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class VoiceTurnSpeculation:
+	"""Discardable gate/STT results produced before the five-second boundary."""
+
+	speech_sequence: int
+	possible_speech_sequence: int
+	audio_byte_count: int
+	transcript_for_gate: str
+	decision: VoiceTurnCompletionDecision | None
+	gate_latency_ms: float | None
+	final_transcript: str | None
+	final_transcription_ms: float | None
+	utterance_generation: int = 0
+
+
 VoiceConsentDecision = Literal["accept", "decline", "unknown"]
 
 
@@ -259,6 +285,8 @@ class AcsMediaMessage:
 	silent: bool = False
 	dtmf_tone: str | None = None
 	raw: Mapping[str, Any] | None = None
+	received_speech_sequence: int | None = None
+	received_possible_speech_sequence: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1339,13 +1367,25 @@ class VoiceMediaSession:
 		self.latest_transcript = ""
 		self.turn_idx = 0
 		self.speaking = False
+		# Every caller must receive the opening safety/consent disclosure before
+		# queued speech is processed. Keep receiving audio during the greeting so
+		# early caller speech is not lost, but do not let it stop mandatory playback.
+		self.mandatory_greeting_in_progress = False
 		self.interrupt_requested = asyncio.Event()
 		self.websocket_send_lock = asyncio.Lock()
+		self._last_outbound_audio_frame_sent_at: float | None = None
 		self.dtmf_digits = ""
 		self.last_interruption_context: str | None = None
 		self.realtime_transcription: OpenAIRealtimeTranscriptionSession | None = None
 		self.realtime_uncommitted_audio_bytes = 0
-		self.realtime_pending_commits = 0
+		self.realtime_next_commit_sequence = 0
+		self.realtime_commit_generations: dict[int, int] = {}
+		self.realtime_commit_item_ids: dict[int, str] = {}
+		self.realtime_item_commit_sequences: dict[str, int] = {}
+		self.realtime_item_previous_ids: dict[str, str | None] = {}
+		self.realtime_item_transcripts: dict[str, str] = {}
+		self.realtime_completed_item_ids: set[str] = set()
+		self.realtime_completed_commit_sequences: set[int] = set()
 		self.realtime_active_item_ids: set[str] = set()
 		self.realtime_stale_item_ids: set[str] = set()
 		self.pending_speech_start_audio = bytearray()
@@ -1358,6 +1398,14 @@ class VoiceMediaSession:
 		# not make CARIS skip a completed answer and leave the caller in silence.
 		self.received_speech_sequence = 0
 		self.received_speech_candidate_frames = 0
+		# Any provider-marked non-silent frame or lower-energy possible speech
+		# invalidates speculative STT. False positives only lose the optimization.
+		self.received_possible_speech_sequence = 0
+		# The receiver can run ahead while the main task awaits OpenAI. Per-message
+		# sequence snapshots let the main task distinguish speech already folded
+		# into ``utterance_audio`` from speech still waiting in its local queue.
+		self.processed_speech_sequence = 0
+		self.processed_possible_speech_sequence = 0
 		# Wall-clock (monotonic) time of the last inbound ACS message of any
 		# kind; drives the dead-peer inactivity timeout.
 		self.last_media_received_at = time.monotonic()
@@ -1370,6 +1418,14 @@ class VoiceMediaSession:
 		self.gate_decision_counts: dict[str, int] = {}
 		self.final_transcription_ms: float | None = None
 		self.pending_turn_metrics: dict[str, Any] | None = None
+		self.turn_speculation: VoiceTurnSpeculation | None = None
+		self.utterance_generation = 0
+		self.turn_speculation_task: asyncio.Task[None] | None = None
+		# Keep detached tasks strongly referenced until their provider calls finish.
+		# Superseded work must still record any usage already incurred, so cancelling
+		# the asyncio wrapper (which cannot stop an active to_thread call) would be
+		# both misleading and observability-lossy.
+		self.background_turn_speculation_tasks: set[asyncio.Task[None]] = set()
 
 	async def run(self) -> None:
 		await asyncio.to_thread(
@@ -1392,54 +1448,51 @@ class VoiceMediaSession:
 		)
 		final_status = "ended"
 		try:
-			if await self._speak_with_tts_retry(await self._initial_greeting()) is None:
-				return
 			async with contextlib.AsyncExitStack() as stack:
+				# OpenAI connection setup overlaps the greeting, but caller audio
+				# remains only in the local ACS queue until the disclosure finishes.
+				realtime_open_task = asyncio.create_task(
+					self._open_realtime_transcription(stack)
+				)
 				try:
-					self.realtime_transcription = await stack.enter_async_context(
-						OpenAIRealtimeTranscriptionSession()
-					)
-					_log_phone_event(
-						"INFO",
-						"voice_call.realtime_transcription.opened",
-						{
-							"voice_call_id": self.session.voice_call_id,
-							"model": REALTIME_TRANSCRIPTION_MODEL,
-						},
-					)
-				except RealtimeTranscriptionError as exc:
-					self.realtime_transcription = None
-					_log_phone_event(
-						"WARNING",
-						"voice_call.realtime_transcription.unavailable",
-						{
-							"voice_call_id": self.session.voice_call_id,
-							"error_type": type(exc).__name__,
-						},
-					)
-				while True:
+					self.mandatory_greeting_in_progress = True
 					try:
-						message = await asyncio.wait_for(
-							message_queue.get(),
-							timeout=UTTERANCE_MONITOR_INTERVAL_SECONDS,
+						greeting_playback = await self._speak_with_tts_retry(
+							await self._initial_greeting()
 						)
-					except TimeoutError:
-						if self._peer_inactive():
-							_log_phone_event(
-								"WARNING",
-								"voice_call.media_inactive_timeout",
-								{
-									"voice_call_id": self.session.voice_call_id,
-									"timeout_seconds": VOICE_CALL_INACTIVITY_TIMEOUT_SECONDS,
-								},
+					finally:
+						self.mandatory_greeting_in_progress = False
+					if greeting_playback is None:
+						return
+					self.realtime_transcription = await realtime_open_task
+					while True:
+						try:
+							message = await asyncio.wait_for(
+								message_queue.get(),
+								timeout=UTTERANCE_MONITOR_INTERVAL_SECONDS,
 							)
-							await self._close_websocket()
+						except TimeoutError:
+							if self._peer_inactive():
+								_log_phone_event(
+									"WARNING",
+									"voice_call.media_inactive_timeout",
+									{
+										"voice_call_id": self.session.voice_call_id,
+										"timeout_seconds": VOICE_CALL_INACTIVITY_TIMEOUT_SECONDS,
+									},
+								)
+								await self._close_websocket()
+								break
+							await self._maybe_finalize_utterance(pressed_completion_key=False)
+							continue
+						if message is None:
 							break
-						await self._maybe_finalize_utterance(pressed_completion_key=False)
-						continue
-					if message is None:
-						break
-					await self._handle_media_message(message)
+						await self._handle_media_message(message)
+				finally:
+					if not realtime_open_task.done():
+						realtime_open_task.cancel()
+					with contextlib.suppress(asyncio.CancelledError):
+						await realtime_open_task
 		except PhoneCallDisconnected as exc:
 			_log_phone_event(
 				"INFO",
@@ -1474,6 +1527,7 @@ class VoiceMediaSession:
 			)
 			await self._close_websocket()
 		finally:
+			self._discard_turn_speculation(stage="session_end")
 			receiver_task.cancel()
 			try:
 				await receiver_task
@@ -1496,6 +1550,32 @@ class VoiceMediaSession:
 				status=final_status,
 				ended=True,
 			)
+
+	async def _open_realtime_transcription(
+		self,
+		stack: contextlib.AsyncExitStack,
+	) -> OpenAIRealtimeTranscriptionSession | None:
+		try:
+			session = await stack.enter_async_context(OpenAIRealtimeTranscriptionSession())
+		except RealtimeTranscriptionError as exc:
+			_log_phone_event(
+				"WARNING",
+				"voice_call.realtime_transcription.unavailable",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+				},
+			)
+			return None
+		_log_phone_event(
+			"INFO",
+			"voice_call.realtime_transcription.opened",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"model": REALTIME_TRANSCRIPTION_MODEL,
+			},
+		)
+		return session
 
 	def _peer_inactive(self) -> bool:
 		return (
@@ -1525,6 +1605,14 @@ class VoiceMediaSession:
 					continue
 				energy = _pcm_energy(message.audio) if message.audio else None
 				self._observe_received_audio_energy(energy)
+				self._observe_possible_speculation_speech(message, energy=energy)
+				message = replace(
+					message,
+					received_speech_sequence=self.received_speech_sequence,
+					received_possible_speech_sequence=(
+						self.received_possible_speech_sequence
+					),
+				)
 				try:
 					await self._maybe_interrupt_playback(message, energy=energy)
 				except PhoneCallDisconnected as exc:
@@ -1555,6 +1643,12 @@ class VoiceMediaSession:
 			message_queue.put_nowait(None)
 
 	async def _handle_media_message(self, message: AcsMediaMessage) -> None:
+		if message.received_speech_sequence is not None:
+			self.processed_speech_sequence = message.received_speech_sequence
+		if message.received_possible_speech_sequence is not None:
+			self.processed_possible_speech_sequence = (
+				message.received_possible_speech_sequence
+			)
 		if message.dtmf_tone:
 			await self._handle_dtmf(message.dtmf_tone)
 			return
@@ -1575,6 +1669,9 @@ class VoiceMediaSession:
 		*,
 		energy: float | None = None,
 	) -> None:
+		if self.mandatory_greeting_in_progress:
+			self.barge_in_candidate_frames = 0
+			return
 		if not message.audio or not self.speaking or self.interrupt_requested.is_set():
 			self.barge_in_candidate_frames = 0
 			return
@@ -1701,10 +1798,11 @@ class VoiceMediaSession:
 		now = time.monotonic()
 		if not self.utterance_audio:
 			self.utterance_started_at = now - _pcm_duration_seconds(audio_to_append)
-			self.next_gate_check_at = now + SEMANTIC_GATE_PAUSE_SECONDS
+			self.next_gate_check_at = now + SEMANTIC_GATE_SPECULATION_PAUSE_SECONDS
 		self.utterance_audio.extend(audio_to_append)
 		if energy > CALLER_SPEECH_CONTINUE_ENERGY_THRESHOLD:
 			self.last_audio_received_at = now
+			self._discard_turn_speculation(stage="continued_speech")
 		return audio_to_append
 
 	def _reset_voice_activity_gate(self) -> None:
@@ -1729,10 +1827,35 @@ class VoiceMediaSession:
 		if self.received_speech_candidate_frames >= CALLER_SPEECH_START_FRAME_COUNT:
 			self.received_speech_sequence += 1
 
+	def _observe_possible_speculation_speech(
+		self,
+		message: AcsMediaMessage,
+		*,
+		energy: float | None,
+	) -> None:
+		if not message.audio:
+			return
+		if (
+			not message.silent
+			or (
+				energy is not None
+				and energy > CALLER_SPECULATION_INVALIDATION_ENERGY_THRESHOLD
+			)
+		):
+			self.received_possible_speech_sequence += 1
+			self._discard_turn_speculation(stage="possible_speech")
+
 	def _clear_utterance_state(self) -> None:
+		self._supersede_pending_turn_speculation(stage="utterance_reset")
+		self.turn_speculation = None
+		self.utterance_generation += 1
 		self.realtime_stale_item_ids.update(self.realtime_active_item_ids)
+		for item_id in self.realtime_active_item_ids:
+			commit_sequence = self.realtime_item_commit_sequences.get(item_id)
+			if commit_sequence is not None:
+				self.realtime_completed_commit_sequences.discard(commit_sequence)
+			self.realtime_item_transcripts.pop(item_id, None)
 		self.realtime_active_item_ids.clear()
-		self.realtime_pending_commits = 0
 		self.realtime_uncommitted_audio_bytes = 0
 		self.utterance_audio.clear()
 		self.utterance_started_at = None
@@ -1802,14 +1925,26 @@ class VoiceMediaSession:
 			# available to the semantic gate. Prior utterance items are fenced by
 			# _clear_utterance_state marking their item IDs stale.
 			await self._drain_realtime_transcription(timeout=0.001)
-			self.realtime_pending_commits += 1
+			commit_sequence = self.realtime_next_commit_sequence
+			self.realtime_next_commit_sequence += 1
+			self.realtime_commit_generations[commit_sequence] = (
+				self.utterance_generation
+			)
 			await self.realtime_transcription.commit_audio()
 			self.realtime_uncommitted_audio_bytes = 0
-			await self._drain_realtime_transcription(timeout=0.4)
+			await self._drain_realtime_transcription(
+				timeout=0.4,
+				until_commit_sequence=commit_sequence,
+			)
 		except Exception as exc:
 			self.realtime_transcription = None
 			self.realtime_uncommitted_audio_bytes = 0
-			self.realtime_pending_commits = 0
+			self.realtime_commit_generations.clear()
+			self.realtime_commit_item_ids.clear()
+			self.realtime_item_commit_sequences.clear()
+			self.realtime_item_previous_ids.clear()
+			self.realtime_completed_item_ids.clear()
+			self.realtime_completed_commit_sequences.clear()
 			_log_phone_event(
 				"WARNING",
 				"voice_call.realtime_transcription.commit_failed",
@@ -1819,45 +1954,170 @@ class VoiceMediaSession:
 				},
 			)
 
-	async def _drain_realtime_transcription(self, *, timeout: float) -> None:
+	async def _drain_realtime_transcription(
+		self,
+		*,
+		timeout: float,
+		until_commit_sequence: int | None = None,
+	) -> bool:
 		if self.realtime_transcription is None:
-			return
+			return False
+		deadline = time.monotonic() + timeout
 		while True:
+			if (
+				until_commit_sequence is not None
+				and self._realtime_commits_complete_through(until_commit_sequence)
+			):
+				return True
+			remaining = deadline - time.monotonic()
+			if remaining <= 0:
+				break
 			try:
 				delta = await asyncio.wait_for(
 					self.realtime_transcription.receive_delta(),
-					timeout=timeout,
+					timeout=remaining,
 				)
 			except TimeoutError:
 				break
 			if delta is None:
 				continue
-			# OpenAI may finish transcription events from different committed
-			# audio items out of order. Use the committed item IDs as the
-			# utterance boundary instead of letting a late previous completion
-			# seed the next caller turn.
+			# OpenAI may deliver events from different committed audio items out of
+			# order. Reconstruct provider order from committed item links instead of
+			# letting arrival order transpose segments or cross an utterance boundary.
 			if delta.committed:
 				if delta.item_id is None:
 					continue
-				if delta.item_id in self.realtime_stale_item_ids:
-					continue
-				if self.realtime_pending_commits <= 0:
-					self.realtime_stale_item_ids.add(delta.item_id)
-					continue
-				self.realtime_pending_commits -= 1
-				self.realtime_active_item_ids.add(delta.item_id)
+				self.realtime_item_previous_ids[delta.item_id] = (
+					delta.previous_item_id
+				)
+				self.realtime_item_transcripts.setdefault(delta.item_id, "")
+				self._resolve_realtime_item_order()
 				continue
 			if delta.item_id is not None:
 				if delta.item_id in self.realtime_stale_item_ids:
 					continue
-				if delta.item_id not in self.realtime_active_item_ids:
+				if (
+					delta.item_id not in self.realtime_active_item_ids
+					and delta.item_id not in self.realtime_item_previous_ids
+				):
 					continue
 			elif self.realtime_active_item_ids or self.realtime_stale_item_ids:
 				continue
-			self.latest_transcript = _merge_partial_transcript(
-				self.latest_transcript,
-				delta.text,
-			)
+			if delta.item_id is not None:
+				if delta.final:
+					# The completion payload is the provider's final transcript for
+					# this item, not another incremental delta. An empty completion
+					# must also clear provisional text produced for silent audio.
+					self.realtime_item_transcripts[delta.item_id] = " ".join(
+						delta.text.split()
+					)
+				else:
+					self.realtime_item_transcripts[delta.item_id] = (
+						_merge_partial_transcript(
+							self.realtime_item_transcripts.get(delta.item_id, ""),
+							delta.text,
+						)
+					)
+				if delta.item_id in self.realtime_active_item_ids:
+					self._refresh_realtime_transcript()
+			else:
+				self.latest_transcript = _merge_partial_transcript(
+					self.latest_transcript,
+					delta.text,
+				)
+			if delta.final and delta.item_id is not None:
+				self.realtime_completed_item_ids.add(delta.item_id)
+				commit_sequence = self.realtime_item_commit_sequences.get(delta.item_id)
+				if (
+					commit_sequence is not None
+					and self.realtime_commit_generations.get(commit_sequence)
+					== self.utterance_generation
+				):
+					self.realtime_completed_commit_sequences.add(commit_sequence)
+		return (
+			until_commit_sequence is not None
+			and self._realtime_commits_complete_through(until_commit_sequence)
+		)
+
+	def _realtime_commits_complete_through(self, commit_sequence: int) -> bool:
+		"""Return whether every current-utterance commit through the target is final."""
+		current_generation = self.utterance_generation
+		if self.realtime_commit_generations.get(commit_sequence) != current_generation:
+			return False
+		return all(
+			candidate_sequence in self.realtime_completed_commit_sequences
+			for candidate_sequence, generation in self.realtime_commit_generations.items()
+			if generation == current_generation
+			and candidate_sequence <= commit_sequence
+		)
+
+	def _resolve_realtime_item_order(self) -> None:
+		"""Map provider items to local commits using the provider item chain.
+
+		OpenAI does not guarantee cross-item event ordering. Each committed event
+		provides ``previous_item_id`` specifically so clients can reconstruct the
+		conversation order. Acknowledgements may therefore be received in any order;
+		items remain provisional until the chain from its null head is known.
+		"""
+		children_by_previous_id: dict[str | None, list[str]] = {}
+		for item_id, previous_item_id in self.realtime_item_previous_ids.items():
+			children_by_previous_id.setdefault(previous_item_id, []).append(item_id)
+
+		ordered_item_ids: list[str] = []
+		previous_item_id: str | None = None
+		visited: set[str] = set()
+		while True:
+			children = children_by_previous_id.get(previous_item_id, [])
+			if len(children) != 1:
+				break
+			item_id = children[0]
+			if item_id in visited:
+				break
+			visited.add(item_id)
+			ordered_item_ids.append(item_id)
+			previous_item_id = item_id
+
+		for commit_sequence, item_id in enumerate(ordered_item_ids):
+			if commit_sequence >= self.realtime_next_commit_sequence:
+				self.realtime_stale_item_ids.add(item_id)
+				continue
+			existing_item_id = self.realtime_commit_item_ids.get(commit_sequence)
+			if existing_item_id is not None and existing_item_id != item_id:
+				continue
+			self.realtime_commit_item_ids[commit_sequence] = item_id
+			self.realtime_item_commit_sequences[item_id] = commit_sequence
+			if (
+				self.realtime_commit_generations.get(commit_sequence)
+				== self.utterance_generation
+			):
+				self.realtime_active_item_ids.add(item_id)
+				self.realtime_stale_item_ids.discard(item_id)
+				if item_id in self.realtime_completed_item_ids:
+					self.realtime_completed_commit_sequences.add(commit_sequence)
+			else:
+				self.realtime_active_item_ids.discard(item_id)
+				self.realtime_stale_item_ids.add(item_id)
+				self.realtime_completed_commit_sequences.discard(commit_sequence)
+				self.realtime_item_transcripts.pop(item_id, None)
+		self._refresh_realtime_transcript()
+
+	def _refresh_realtime_transcript(self) -> None:
+		"""Assemble committed realtime items in audio-commit order.
+
+		OpenAI explicitly does not guarantee completion-event ordering across
+		different committed speech items. Keeping each item's rolling text separate
+		prevents a fast later completion from moving later speech ahead of an older
+		item whose completion arrives afterward.
+		"""
+		ordered_item_ids = sorted(
+			self.realtime_active_item_ids,
+			key=self.realtime_item_commit_sequences.__getitem__,
+		)
+		self.latest_transcript = " ".join(
+			transcript
+			for item_id in ordered_item_ids
+			if (transcript := self.realtime_item_transcripts.get(item_id, "").strip())
+		)
 
 	async def _maybe_finalize_utterance(self, *, pressed_completion_key: bool) -> None:
 		if not self.utterance_audio:
@@ -1881,20 +2141,35 @@ class VoiceMediaSession:
 			if self.last_audio_received_at is not None
 			else utterance_elapsed
 		)
-		if (
-			not pressed_completion_key
-			and utterance_elapsed < MAX_UTTERANCE_SECONDS
-			and pause_duration < SEMANTIC_GATE_PAUSE_SECONDS
-		):
+		uses_semantic_gate = (
+			not pressed_completion_key and utterance_elapsed < MAX_UTTERANCE_SECONDS
+		)
+		if self._receiver_has_queued_speech():
+			# The main task must append receiver-observed speech before finalizing any
+			# buffered utterance. This also protects pound-forced and duration-capped
+			# turns from treating speech already waiting in the local queue as part of
+			# the response-generation baseline and later playing over it.
 			return
-		if (
-			not pressed_completion_key
-			and utterance_elapsed < MAX_UTTERANCE_SECONDS
-			and now < self.next_gate_check_at
-		):
+		if uses_semantic_gate and pause_duration < SEMANTIC_GATE_SPECULATION_PAUSE_SECONDS:
 			return
+		if uses_semantic_gate and now < self.next_gate_check_at:
+			return
+		if uses_semantic_gate and pause_duration < SEMANTIC_GATE_PAUSE_SECONDS:
+			self._start_turn_speculation(
+				pause_duration=pause_duration,
+				utterance_elapsed=utterance_elapsed,
+			)
+			# Three-second analysis is only a background head start. Returning to
+			# the media queue immediately is what lets resumed speech invalidate it
+			# without waiting for either provider call.
+			return
+		if uses_semantic_gate:
+			self._supersede_pending_turn_speculation(
+				stage="authoritative_boundary_pending"
+			)
 		decision_speech_sequence = self.received_speech_sequence
-		if not pressed_completion_key:
+		decision_possible_speech_sequence = self.received_possible_speech_sequence
+		if uses_semantic_gate:
 			await self._commit_realtime_transcription()
 			if self._defer_turn_decision_if_new_speech(
 				decision_speech_sequence,
@@ -1904,103 +2179,181 @@ class VoiceMediaSession:
 				utterance_elapsed=utterance_elapsed,
 			):
 				return
+			if self._defer_turn_decision_if_possible_speech(
+				decision_possible_speech_sequence,
+				stage="realtime_commit",
+			):
+				return
 		transcript_for_gate = self.latest_transcript.strip()
+		speculation = (
+			self._current_turn_speculation(transcript_for_gate)
+			if uses_semantic_gate
+			else None
+		)
+		if (
+			not transcript_for_gate
+			and speculation is not None
+			and speculation.transcript_for_gate.strip()
+		):
+			transcript_for_gate = speculation.transcript_for_gate.strip()
+			self.latest_transcript = transcript_for_gate
 		fallback_final_transcript: str | None = None
-		if not transcript_for_gate or self._fallback_gate_transcript_stale():
-			fallback_speech_sequence = self.received_speech_sequence
-			fallback_started = time.perf_counter()
-			try:
-				fallback_final_transcript = await asyncio.to_thread(
-					_transcribe_phone_pcm,
-					bytes(self.utterance_audio),
+		fallback_final_transcript_audio_byte_count: int | None = None
+		if uses_semantic_gate and (
+			not transcript_for_gate or self._fallback_gate_transcript_stale()
+		):
+			if speculation is not None and speculation.final_transcript is not None:
+				fallback_final_transcript = speculation.final_transcript
+				fallback_final_transcript_audio_byte_count = (
+					speculation.audio_byte_count
 				)
-			# Provider/network failures surface as raw SDK errors, not only
-			# TranscriptionError; every transcription failure takes the
-			# ask-to-repeat path instead of tearing down the live call.
-			except Exception as exc:
+				self.final_transcription_ms = speculation.final_transcription_ms
+				transcript_for_gate = fallback_final_transcript
+				self.latest_transcript = transcript_for_gate.strip()
+			else:
+				fallback_speech_sequence = self.received_speech_sequence
+				fallback_possible_speech_sequence = (
+					self.received_possible_speech_sequence
+				)
+				fallback_started = time.perf_counter()
+				fallback_audio_snapshot = bytes(self.utterance_audio)
+				fallback_final_transcript_audio_byte_count = len(
+					fallback_audio_snapshot
+				)
+				try:
+					fallback_final_transcript = await asyncio.to_thread(
+						_transcribe_phone_pcm,
+						fallback_audio_snapshot,
+					)
+				# Provider/network failures surface as raw SDK errors, not only
+				# TranscriptionError; every authoritative transcription failure
+				# takes the ask-to-repeat path instead of ending the live call.
+				except Exception as exc:
+					if self._defer_turn_decision_if_new_speech(
+						fallback_speech_sequence,
+						stage="fallback_transcription_error",
+						transcript_for_gate="",
+						pause_duration=pause_duration,
+						utterance_elapsed=utterance_elapsed,
+					):
+						return
+					if self._defer_turn_decision_if_possible_speech(
+						fallback_possible_speech_sequence,
+						stage="fallback_transcription_error",
+					):
+						return
+					await self._handle_transcription_failure(
+						exc,
+						response_generation_speech_sequence=(
+							fallback_speech_sequence
+						),
+					)
+					return
 				if self._defer_turn_decision_if_new_speech(
 					fallback_speech_sequence,
-					stage="fallback_transcription_error",
-					transcript_for_gate="",
+					stage="fallback_transcription",
+					transcript_for_gate=fallback_final_transcript,
 					pause_duration=pause_duration,
 					utterance_elapsed=utterance_elapsed,
 				):
 					return
-				await self._handle_transcription_failure(exc)
-				return
-			if self._defer_turn_decision_if_new_speech(
-				fallback_speech_sequence,
-				stage="fallback_transcription",
-				transcript_for_gate=fallback_final_transcript,
-				pause_duration=pause_duration,
-				utterance_elapsed=utterance_elapsed,
-			):
-				return
-			self.fallback_transcript_taken_at = time.monotonic()
-			self.final_transcription_ms = (
-				time.perf_counter() - fallback_started
-			) * 1000.0
-			transcript_for_gate = fallback_final_transcript
-			self.latest_transcript = transcript_for_gate.strip()
-		if not pressed_completion_key and utterance_elapsed < MAX_UTTERANCE_SECONDS:
+				if self._defer_turn_decision_if_possible_speech(
+					fallback_possible_speech_sequence,
+					stage="fallback_transcription",
+				):
+					return
+				self.fallback_transcript_taken_at = time.monotonic()
+				self.final_transcription_ms = (
+					time.perf_counter() - fallback_started
+				) * 1000.0
+				transcript_for_gate = fallback_final_transcript
+				self.latest_transcript = transcript_for_gate.strip()
+		if uses_semantic_gate:
 			self.next_gate_check_at = now + SEMANTIC_GATE_RECHECK_SECONDS
-			gate_speech_sequence = self.received_speech_sequence
-			self.gate_check_count += 1
-			gate_started = time.perf_counter()
-			try:
-				decision = await asyncio.to_thread(
-					judge_voice_turn_completion,
-					partial_transcript=transcript_for_gate,
-					pause_duration_seconds=pause_duration,
-					utterance_duration_seconds=utterance_elapsed,
+			reused_speculative_gate = (
+				speculation is not None
+				and speculation.decision is not None
+				and speculation.decision.state == "complete"
+			)
+			if reused_speculative_gate:
+				assert speculation is not None and speculation.decision is not None
+				decision = speculation.decision
+				gate_latency_ms = speculation.gate_latency_ms or 0.0
+			else:
+				gate_speech_sequence = self.received_speech_sequence
+				gate_possible_speech_sequence = (
+					self.received_possible_speech_sequence
 				)
-			except Exception as exc:
+				self.gate_check_count += 1
+				gate_started = time.perf_counter()
+				try:
+					decision = await asyncio.to_thread(
+						judge_voice_turn_completion,
+						partial_transcript=transcript_for_gate,
+						pause_duration_seconds=pause_duration,
+						utterance_duration_seconds=utterance_elapsed,
+					)
+				except Exception as exc:
+					if self._defer_turn_decision_if_new_speech(
+						gate_speech_sequence,
+						stage="semantic_gate_error",
+						transcript_for_gate=transcript_for_gate,
+						pause_duration=pause_duration,
+						utterance_elapsed=utterance_elapsed,
+					):
+						return
+					if self._defer_turn_decision_if_possible_speech(
+						gate_possible_speech_sequence,
+						stage="semantic_gate_error",
+					):
+						return
+					_log_phone_event(
+						"WARNING",
+						"voice_call.turn_gate_failed",
+						{
+							"voice_call_id": self.session.voice_call_id,
+							"error_type": type(exc).__name__,
+							"partial_transcript": user_input_log_details(
+								transcript_for_gate
+							),
+						},
+					)
+					if (
+						now - self.last_clarifying_prompt_at
+						>= CLARIFYING_PROMPT_MIN_INTERVAL_SECONDS
+					):
+						self.last_clarifying_prompt_at = now
+						await self._speak_with_tts_retry(
+							"I'm sorry, I had trouble telling whether you were finished. "
+							"Please keep speaking, or press pound when you are done.",
+							response_generation_speech_sequence=gate_speech_sequence,
+						)
+					return
+				gate_latency_ms = (time.perf_counter() - gate_started) * 1000.0
+				self.gate_decision_counts[decision.state] = (
+					self.gate_decision_counts.get(decision.state, 0) + 1
+				)
 				if self._defer_turn_decision_if_new_speech(
 					gate_speech_sequence,
-					stage="semantic_gate_error",
+					stage="semantic_gate",
 					transcript_for_gate=transcript_for_gate,
 					pause_duration=pause_duration,
 					utterance_elapsed=utterance_elapsed,
+					decision_state=decision.state,
 				):
 					return
-				_log_phone_event(
-					"WARNING",
-					"voice_call.turn_gate_failed",
-					{
-						"voice_call_id": self.session.voice_call_id,
-						"error_type": type(exc).__name__,
-						"partial_transcript": user_input_log_details(transcript_for_gate),
-					},
-				)
-				if (
-					now - self.last_clarifying_prompt_at
-					>= CLARIFYING_PROMPT_MIN_INTERVAL_SECONDS
+				if self._defer_turn_decision_if_possible_speech(
+					gate_possible_speech_sequence,
+					stage="semantic_gate",
 				):
-					self.last_clarifying_prompt_at = now
-					await self._speak_with_tts_retry(
-						"I'm sorry, I had trouble telling whether you were finished. "
-						"Please keep speaking, or press pound when you are done."
-					)
-				return
-			gate_latency_ms = (time.perf_counter() - gate_started) * 1000.0
-			self.gate_decision_counts[decision.state] = (
-				self.gate_decision_counts.get(decision.state, 0) + 1
-			)
-			if self._defer_turn_decision_if_new_speech(
-				gate_speech_sequence,
-				stage="semantic_gate",
-				transcript_for_gate=transcript_for_gate,
-				pause_duration=pause_duration,
-				utterance_elapsed=utterance_elapsed,
-				decision_state=decision.state,
-			):
-				return
+					return
 			self._log_turn_gate_decision(
 				decision,
 				transcript_for_gate=transcript_for_gate,
 				pause_duration=pause_duration,
 				utterance_elapsed=utterance_elapsed,
 				gate_latency_ms=gate_latency_ms,
+				speculative_result_reused=reused_speculative_gate,
 			)
 			if decision.state == "incomplete":
 				if pause_duration < SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS:
@@ -2024,14 +2377,39 @@ class VoiceMediaSession:
 						"Take your time. You can keep speaking, or press pound when you are done."
 					)
 					self.last_clarifying_prompt_at = now
-					await self._speak_with_tts_retry(prompt)
+					await self._speak_with_tts_retry(
+						prompt,
+						response_generation_speech_sequence=decision_speech_sequence,
+					)
 				return
+		self.interrupt_requested.clear()
+		waiting_task = asyncio.create_task(self._play_waiting_sound())
 		final_speech_sequence = self.received_speech_sequence
+		final_possible_speech_sequence = self.received_possible_speech_sequence
 		final_started = time.perf_counter()
+		authoritative_audio_byte_count = len(self.utterance_audio)
+		reusable_final_transcript: str | None = None
+		if (
+			fallback_final_transcript is not None
+			and fallback_final_transcript_audio_byte_count
+			== authoritative_audio_byte_count
+		):
+			reusable_final_transcript = fallback_final_transcript
+		elif (
+			speculation is not None
+			and speculation.final_transcript is not None
+			and speculation.audio_byte_count == authoritative_audio_byte_count
+		):
+			reusable_final_transcript = speculation.final_transcript
 		try:
+			# Speculative gate decisions remain reusable after silence-only buffer
+			# growth, but the canonical transcript may be reused only when it was
+			# produced from the exact authoritative audio buffer. This preserves the
+			# latency head start without omitting quiet speech received after three
+			# seconds.
 			transcript = (
-				fallback_final_transcript
-				if fallback_final_transcript is not None
+				reusable_final_transcript
+				if reusable_final_transcript is not None
 				else await asyncio.to_thread(
 					_transcribe_phone_pcm,
 					bytes(self.utterance_audio),
@@ -2048,10 +2426,21 @@ class VoiceMediaSession:
 				pause_duration=pause_duration,
 				utterance_elapsed=utterance_elapsed,
 			):
+				await self._cancel_waiting_sound(waiting_task)
 				return
-			await self._handle_transcription_failure(exc)
+			if self._defer_turn_decision_if_possible_speech(
+				final_possible_speech_sequence,
+				stage="final_transcription_error",
+			):
+				await self._cancel_waiting_sound(waiting_task)
+				return
+			await self._handle_transcription_failure(
+				exc,
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=final_speech_sequence,
+			)
 			return
-		if fallback_final_transcript is None:
+		if reusable_final_transcript is None:
 			self.final_transcription_ms = (time.perf_counter() - final_started) * 1000.0
 		if self._defer_turn_decision_if_new_speech(
 			final_speech_sequence,
@@ -2060,6 +2449,13 @@ class VoiceMediaSession:
 			pause_duration=pause_duration,
 			utterance_elapsed=utterance_elapsed,
 		):
+			await self._cancel_waiting_sound(waiting_task)
+			return
+		if self._defer_turn_decision_if_possible_speech(
+			final_possible_speech_sequence,
+			stage="final_transcription",
+		):
+			await self._cancel_waiting_sound(waiting_task)
 			return
 		self.pending_turn_metrics = {
 			"utterance_audio_seconds": round(duration, 2),
@@ -2070,8 +2466,349 @@ class VoiceMediaSession:
 			),
 			"gate_check_count": self.gate_check_count,
 			"gate_decision_counts": dict(self.gate_decision_counts),
+			"speculative_turn_analysis_reused": (
+				speculation is not None
+				and (
+					speculation.final_transcript is not None
+					or (
+						speculation.decision is not None
+						and speculation.decision.state == "complete"
+					)
+				)
+			),
 		}
-		await self._handle_final_transcript(transcript)
+		await self._handle_final_transcript(
+			transcript,
+			waiting_task=waiting_task,
+			response_generation_speech_sequence=final_speech_sequence,
+		)
+
+	def _start_turn_speculation(
+		self,
+		*,
+		pause_duration: float,
+		utterance_elapsed: float,
+	) -> None:
+		if self._receiver_has_queued_speech():
+			self._discard_turn_speculation(stage="queued_speech")
+			return
+		if self.turn_speculation is not None:
+			if (
+				self.turn_speculation.utterance_generation
+				== self.utterance_generation
+				and self.turn_speculation.speech_sequence
+				== self.received_speech_sequence
+				and self.turn_speculation.possible_speech_sequence
+				== self.received_possible_speech_sequence
+			):
+				return
+			self._discard_turn_speculation(stage="preexisting_result")
+		if self.turn_speculation_task is not None:
+			return
+		if self.background_turn_speculation_tasks:
+			# A logically superseded to_thread call cannot be forcibly stopped. Do
+			# not stack more speculative provider work behind it and risk starving
+			# the same event loop's authoritative STT/gate executor work.
+			return
+
+		# The realtime WebSocket has a single receive stream. Committing and
+		# draining it inside this detached task could race with media ingestion, so
+		# speculation snapshots the rolling text already available and uses the
+		# independent high-accuracy transcription request when that text is empty.
+		speech_sequence = self.received_speech_sequence
+		possible_speech_sequence = self.received_possible_speech_sequence
+		utterance_generation = self.utterance_generation
+		audio_snapshot = bytes(self.utterance_audio)
+		transcript_for_gate = self.latest_transcript.strip()
+		self.next_gate_check_at = (
+			(self.last_audio_received_at or time.monotonic()) + SEMANTIC_GATE_PAUSE_SECONDS
+		)
+		task = asyncio.create_task(
+			self._run_turn_speculation(
+				pause_duration=pause_duration,
+				utterance_elapsed=utterance_elapsed,
+				speech_sequence=speech_sequence,
+				possible_speech_sequence=possible_speech_sequence,
+				utterance_generation=utterance_generation,
+				audio_snapshot=audio_snapshot,
+				transcript_for_gate=transcript_for_gate,
+			)
+		)
+		self.turn_speculation_task = task
+		self.background_turn_speculation_tasks.add(task)
+		task.add_done_callback(self._finish_turn_speculation_task)
+
+	def _finish_turn_speculation_task(self, task: asyncio.Task[None]) -> None:
+		self.background_turn_speculation_tasks.discard(task)
+		if self.turn_speculation_task is task:
+			self.turn_speculation_task = None
+		try:
+			task.result()
+		except asyncio.CancelledError:
+			pass
+		except Exception as exc:
+			_log_phone_event(
+				"WARNING",
+				"voice_call.turn_analysis_speculation_task_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+				},
+			)
+
+	async def _run_turn_speculation(
+		self,
+		*,
+		pause_duration: float,
+		utterance_elapsed: float,
+		speech_sequence: int,
+		possible_speech_sequence: int,
+		utterance_generation: int,
+		audio_snapshot: bytes,
+		transcript_for_gate: str,
+	) -> None:
+		current_task = asyncio.current_task()
+		assert current_task is not None
+
+		def is_current_candidate() -> bool:
+			return (
+				self.turn_speculation_task is current_task
+				and self.utterance_generation == utterance_generation
+				and self.received_speech_sequence == speech_sequence
+				and self.received_possible_speech_sequence
+				== possible_speech_sequence
+				and not self._receiver_has_queued_speech()
+			)
+
+		async def run_final_stt() -> tuple[str | None, float | None, Exception | None]:
+			started = time.perf_counter()
+			try:
+				transcript = await asyncio.to_thread(_transcribe_phone_pcm, audio_snapshot)
+			except Exception as exc:
+				return None, (time.perf_counter() - started) * 1000.0, exc
+			return transcript, (time.perf_counter() - started) * 1000.0, None
+
+		final_transcript: str | None
+		final_transcription_ms: float | None
+		final_error: Exception | None
+		decision: VoiceTurnCompletionDecision | None = None
+		gate_latency_ms: float | None = None
+		gate_error: Exception | None = None
+		gate_call_attempted = False
+
+		async def run_gate() -> tuple[
+			VoiceTurnCompletionDecision | None,
+			float | None,
+			Exception | None,
+		]:
+			started = time.perf_counter()
+			try:
+				gate_decision = await asyncio.to_thread(
+					judge_voice_turn_completion,
+					partial_transcript=transcript_for_gate,
+					pause_duration_seconds=pause_duration,
+					utterance_duration_seconds=utterance_elapsed,
+				)
+			except Exception as exc:
+				return None, (time.perf_counter() - started) * 1000.0, exc
+			return gate_decision, (time.perf_counter() - started) * 1000.0, None
+
+		if transcript_for_gate:
+			gate_call_attempted = True
+			self.gate_check_count += 1
+			(
+				(decision, gate_latency_ms, gate_error),
+				(final_transcript, final_transcription_ms, final_error),
+			) = await asyncio.gather(run_gate(), run_final_stt())
+		else:
+			final_transcript, final_transcription_ms, final_error = await run_final_stt()
+			if final_transcript is not None and is_current_candidate():
+				transcript_for_gate = final_transcript.strip()
+				gate_started = time.perf_counter()
+				gate_call_attempted = True
+				self.gate_check_count += 1
+				try:
+					decision = await asyncio.to_thread(
+						judge_voice_turn_completion,
+						partial_transcript=transcript_for_gate,
+						pause_duration_seconds=pause_duration,
+						utterance_duration_seconds=utterance_elapsed,
+					)
+				except Exception as exc:
+					gate_error = exc
+				gate_latency_ms = (time.perf_counter() - gate_started) * 1000.0
+		if gate_error is not None:
+			_log_phone_event(
+				"WARNING",
+				"voice_call.turn_gate_speculation_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(gate_error).__name__,
+				},
+			)
+		if final_error is not None:
+			_log_phone_event(
+				"WARNING",
+				"voice_call.final_transcription_speculation_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(final_error).__name__,
+				},
+			)
+		if decision is not None and self.utterance_generation == utterance_generation:
+			self.gate_decision_counts[decision.state] = (
+				self.gate_decision_counts.get(decision.state, 0) + 1
+			)
+		discarded = not is_current_candidate()
+		discarded_stage: str | None = None
+		if discarded:
+			if self.utterance_generation != utterance_generation:
+				discarded_stage = "utterance_reset"
+			elif self.turn_speculation_task is not current_task:
+				discarded_stage = "superseded"
+			else:
+				discarded_stage = "analysis"
+		self._log_turn_speculation_result(
+			decision=decision,
+			gate_call_attempted=gate_call_attempted,
+			gate_latency_ms=gate_latency_ms,
+			final_transcription_ms=final_transcription_ms,
+			audio_byte_count=len(audio_snapshot),
+			disposition="discarded" if discarded else "candidate",
+			discarded_stage=discarded_stage,
+		)
+		if discarded:
+			if self.turn_speculation_task is current_task:
+				self.turn_speculation_task = None
+			return
+		self.turn_speculation = VoiceTurnSpeculation(
+			speech_sequence=speech_sequence,
+			possible_speech_sequence=possible_speech_sequence,
+			audio_byte_count=len(audio_snapshot),
+			transcript_for_gate=transcript_for_gate,
+			decision=decision,
+			gate_latency_ms=gate_latency_ms,
+			final_transcript=final_transcript,
+			final_transcription_ms=final_transcription_ms,
+			utterance_generation=utterance_generation,
+		)
+		if self.turn_speculation_task is current_task:
+			self.turn_speculation_task = None
+
+	def _log_turn_speculation_result(
+		self,
+		*,
+		decision: VoiceTurnCompletionDecision | None,
+		gate_call_attempted: bool,
+		gate_latency_ms: float | None,
+		final_transcription_ms: float | None,
+		audio_byte_count: int,
+		disposition: Literal["candidate", "discarded"],
+		discarded_stage: str | None,
+	) -> None:
+		"""Record each speculative analysis attempt, even when speech stales it."""
+		_log_phone_event(
+			"INFO",
+			"voice_call.turn_analysis_speculated",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"disposition": disposition,
+				"discarded_stage": discarded_stage,
+				"gate_call_attempted": gate_call_attempted,
+				"decision_state": decision.state if decision is not None else None,
+				"gate_latency_ms": (
+					round(gate_latency_ms, 1) if gate_latency_ms is not None else None
+				),
+				"final_transcription_ms": (
+					round(final_transcription_ms, 1)
+					if final_transcription_ms is not None
+					else None
+				),
+				"audio_bytes": audio_byte_count,
+				"usage": decision.usage if decision is not None else None,
+			},
+		)
+
+	def _current_turn_speculation(
+		self,
+		transcript_for_gate: str,
+	) -> VoiceTurnSpeculation | None:
+		speculation = self.turn_speculation
+		if speculation is None:
+			return None
+		speculative_transcript = speculation.transcript_for_gate.strip()
+		current_transcript = transcript_for_gate.strip()
+		if (
+			speculation.utterance_generation != self.utterance_generation
+			or speculation.speech_sequence != self.received_speech_sequence
+			or speculation.possible_speech_sequence
+			!= self.received_possible_speech_sequence
+			or speculation.audio_byte_count > len(self.utterance_audio)
+			or (
+				current_transcript
+				and speculative_transcript
+				and speculative_transcript != current_transcript
+			)
+		):
+			self._discard_turn_speculation(stage="authoritative_boundary")
+			return None
+		return speculation
+
+	def _supersede_pending_turn_speculation(self, *, stage: str) -> None:
+		if self.turn_speculation_task is None:
+			return
+		self._log_speculation_discarded(stage=stage)
+		# Do not cancel: asyncio cannot stop an already-running to_thread call, and
+		# the wrapper must remain alive to persist completed gate usage exactly once.
+		self.turn_speculation_task = None
+
+	def _discard_turn_speculation(self, *, stage: str) -> None:
+		if self.turn_speculation is None and self.turn_speculation_task is None:
+			return
+		self._log_speculation_discarded(stage=stage)
+		self.turn_speculation = None
+		# Logical invalidation is immediate even though provider work already in a
+		# worker thread may finish later for usage accounting.
+		self.turn_speculation_task = None
+
+	def _log_speculation_discarded(self, *, stage: str) -> None:
+		_log_phone_event(
+			"INFO",
+			"voice_call.turn_analysis_speculation_discarded",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"stage": stage,
+			},
+		)
+
+	def _receiver_has_queued_speech(self) -> bool:
+		return (
+			self.received_speech_sequence != self.processed_speech_sequence
+			or self.received_possible_speech_sequence
+			!= self.processed_possible_speech_sequence
+		)
+
+	def _defer_turn_decision_if_possible_speech(
+		self,
+		possible_speech_sequence: int,
+		*,
+		stage: str,
+	) -> bool:
+		if self.received_possible_speech_sequence == possible_speech_sequence:
+			return False
+		_log_phone_event(
+			"INFO",
+			"voice_call.turn_decision_deferred_for_possible_speech",
+			{
+				"voice_call_id": self.session.voice_call_id,
+				"stage": stage,
+				"possible_speech_sequence_before": possible_speech_sequence,
+				"possible_speech_sequence_after": (
+					self.received_possible_speech_sequence
+				),
+			},
+		)
+		return True
 
 	def _fallback_gate_transcript_stale(self) -> bool:
 		"""Whether new speech arrived since the last fallback gate transcript.
@@ -2087,7 +2824,13 @@ class VoiceMediaSession:
 			and self.last_audio_received_at > self.fallback_transcript_taken_at
 		)
 
-	async def _handle_transcription_failure(self, exc: Exception) -> None:
+	async def _handle_transcription_failure(
+		self,
+		exc: Exception,
+		*,
+		waiting_task: asyncio.Task[None] | None = None,
+		response_generation_speech_sequence: int | None = None,
+	) -> None:
 		await self._reset_utterance_state()
 		_log_phone_event(
 			"WARNING",
@@ -2098,40 +2841,85 @@ class VoiceMediaSession:
 			},
 		)
 		await self._speak_with_tts_retry(
-			"I'm sorry, I had trouble understanding that audio. Please say it again."
+			"I'm sorry, I had trouble understanding that audio. Please say it again.",
+			waiting_task=waiting_task,
+			response_generation_speech_sequence=(
+				response_generation_speech_sequence
+			),
 		)
 
-	async def _handle_final_transcript(self, transcript: str) -> None:
+	async def _handle_final_transcript(
+		self,
+		transcript: str,
+		*,
+		waiting_task: asyncio.Task[None] | None = None,
+		response_generation_speech_sequence: int | None = None,
+	) -> None:
+		try:
+			await self._handle_final_transcript_inner(
+				transcript,
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=(
+					response_generation_speech_sequence
+				),
+			)
+		finally:
+			await self._cancel_waiting_sound(waiting_task)
+
+	async def _handle_final_transcript_inner(
+		self,
+		transcript: str,
+		*,
+		waiting_task: asyncio.Task[None] | None,
+		response_generation_speech_sequence: int | None,
+	) -> None:
 		clean_transcript = transcript.strip()
 		turn_started_at = datetime.now(UTC)
 		utterance_metrics = self.pending_turn_metrics or {}
 		self.pending_turn_metrics = None
 		await self._reset_utterance_state()
-		self.interrupt_requested.clear()
 		if not clean_transcript:
 			await self._speak_with_tts_retry(
-				"I did not catch that. Please say it again, or press pound when you are done."
+				"I did not catch that. Please say it again, or press pound when you are done.",
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=(
+					response_generation_speech_sequence
+				),
 			)
 			return
 		if (
 			self.session.link_status == "unlinked"
 			and self.session.consent_status == "pending"
 		):
-			await self._handle_unlinked_consent_response(clean_transcript)
+			await self._handle_unlinked_consent_response(
+				clean_transcript,
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=(
+					response_generation_speech_sequence
+				),
+			)
 			return
 		if self.session.consent_status == "declined":
 			await self._speak_with_tts_retry(
 				"This call is not set up to continue. You can link your phone number "
-				"from your CARIS account settings and call again."
+				"from your CARIS account settings and call again.",
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=(
+					response_generation_speech_sequence
+				),
 			)
 			return
 		if self.service.simple_chat_service is None or self.session.chat_id is None:
 			await self._speak_with_tts_retry(
-				"I'm sorry, the phone chat is not available right now."
+				"I'm sorry, the phone chat is not available right now.",
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=(
+					response_generation_speech_sequence
+				),
 			)
 			return
-		response_generation_speech_sequence = self.received_speech_sequence
-		waiting_task = asyncio.create_task(self._play_waiting_sound())
+		if response_generation_speech_sequence is None:
+			response_generation_speech_sequence = self.received_speech_sequence
 		simple_chat_error: Exception | None = None
 		simple_chat_started = time.perf_counter()
 		try:
@@ -2146,10 +2934,6 @@ class VoiceMediaSession:
 			)
 		except Exception as exc:
 			simple_chat_error = exc
-		finally:
-			waiting_task.cancel()
-			with contextlib.suppress(asyncio.CancelledError):
-				await waiting_task
 		simple_chat_ms = (time.perf_counter() - simple_chat_started) * 1000.0
 		if simple_chat_error is not None:
 			if self._skip_error_prompt_for_new_speech(
@@ -2171,7 +2955,11 @@ class VoiceMediaSession:
 			)
 			await self._speak_with_tts_retry(
 				"I'm sorry, CARIS could not complete that answer by phone right now. "
-				"Please try again in a moment or use the web chat if you can."
+				"Please try again in a moment or use the web chat if you can.",
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=(
+					response_generation_speech_sequence
+				),
 			)
 			return
 		if await self._record_spoken_response_skipped_for_new_speech(
@@ -2232,10 +3020,32 @@ class VoiceMediaSession:
 			adapter_ms=adapter_ms,
 		):
 			return
-		spoken_playback = await self._speak_with_tts_retry(spoken_text)
+		spoken_playback = await self._speak_with_tts_retry(
+			spoken_text,
+			waiting_task=waiting_task,
+			response_generation_speech_sequence=(
+				response_generation_speech_sequence
+			),
+		)
 		if spoken_playback is None:
 			return
 		spoken_text, playback = spoken_playback
+		if (
+			playback.pcm_bytes_sent == 0
+			and await self._record_spoken_response_skipped_for_new_speech(
+				response_generation_speech_sequence,
+				clean_transcript=clean_transcript,
+				result=result,
+				spoken_text=spoken_text,
+				adapter_failed=adapter_failed,
+				adapter_usage=adapter_usage,
+				turn_started_at=turn_started_at,
+				utterance_metrics=utterance_metrics,
+				simple_chat_ms=simple_chat_ms,
+				adapter_ms=adapter_ms,
+			)
+		):
+			return
 		if playback.interrupted:
 			self.last_interruption_context = (
 				"[Phone-call context: CARIS' previous spoken response was interrupted "
@@ -2273,27 +3083,111 @@ class VoiceMediaSession:
 			},
 		)
 
-	async def _speak(self, text: str) -> PlaybackResult:
-		self.speaking = True
-		self.interrupt_requested.clear()
+	async def _speak(
+		self,
+		text: str,
+		*,
+		waiting_task: asyncio.Task[None] | None = None,
+		response_generation_speech_sequence: int | None = None,
+	) -> PlaybackResult:
+		if (
+			response_generation_speech_sequence is not None
+			and self.received_speech_sequence
+			!= response_generation_speech_sequence
+		):
+			await self._cancel_waiting_sound(waiting_task)
+			return PlaybackResult(0, True, "")
+		if waiting_task is not None and self.interrupt_requested.is_set():
+			# Barge-in may have already allowed the waiting task to finish before
+			# response TTS reaches this method. Preserve that interruption instead
+			# of treating the completed task as permission to clear it and speak.
+			await self._cancel_waiting_sound(waiting_task)
+			return PlaybackResult(0, True, "")
+		waiting_active = waiting_task is not None and not waiting_task.done()
+		response_owns_speaking = not waiting_active
+		if response_owns_speaking:
+			self.speaking = True
+			self.interrupt_requested.clear()
 		delivered_chars = 0
 		pcm_bytes_sent = 0
 		first_audio_latency_ms: float | None = None
 		speak_started = time.perf_counter()
+		phrase_groups = list(_iter_spoken_phrase_groups(text))
+		current_prefetch: _TTSFramePrefetch | None = (
+			_TTSFramePrefetch(phrase_groups[0][0]) if phrase_groups else None
+		)
+		next_prefetch: _TTSFramePrefetch | None = None
+		next_frame_at: float | None = None
 		try:
-			for phrase, phrase_end in _iter_spoken_phrase_groups(text):
+			for phrase_index, (_, phrase_end) in enumerate(phrase_groups):
 				if self.interrupt_requested.is_set():
 					break
-				async for chunk in _iter_tts_pcm_frames(phrase):
+				assert current_prefetch is not None
+				first_frame = await current_prefetch.first_frame()
+				if first_frame is None:
+					raise PhoneCallError("phone TTS returned no PCM audio")
+				if (
+					response_generation_speech_sequence is not None
+					and self.received_speech_sequence
+					!= response_generation_speech_sequence
+				):
+					await self._cancel_waiting_sound(waiting_task)
+					return PlaybackResult(0, True, "")
+				if phrase_index + 1 < len(phrase_groups):
+					next_prefetch = _TTSFramePrefetch(
+						phrase_groups[phrase_index + 1][0]
+					)
+				if self.interrupt_requested.is_set():
+					break
+				if waiting_active:
+					await self._cancel_waiting_sound(waiting_task)
+					waiting_active = False
+					if self.interrupt_requested.is_set():
+						return PlaybackResult(0, True, "")
+					self.speaking = True
+					response_owns_speaking = True
+					if (
+						response_generation_speech_sequence is not None
+						and self.received_speech_sequence
+						!= response_generation_speech_sequence
+					):
+						return PlaybackResult(0, True, "")
+				if first_audio_latency_ms is None:
+					first_audio_latency_ms = (
+						time.perf_counter() - speak_started
+					) * 1000.0
+					next_frame_at = time.monotonic()
+				for chunk in (first_frame,):
+					first_frame_kwargs: dict[str, Any] = {
+						"abort_if_interrupted": True,
+					}
+					if response_generation_speech_sequence is not None:
+						first_frame_kwargs["abort_if_speech_sequence_changed"] = (
+							response_generation_speech_sequence
+						)
+					next_frame_at = await self._send_paced_audio_frame(
+						chunk,
+						next_frame_at=next_frame_at,
+						**first_frame_kwargs,
+					)
+					if next_frame_at is None:
+						return PlaybackResult(0, True, "")
+					pcm_bytes_sent += len(chunk)
+				async for chunk in current_prefetch.remaining_frames():
 					if self.interrupt_requested.is_set():
 						break
-					if first_audio_latency_ms is None:
-						first_audio_latency_ms = (
-							time.perf_counter() - speak_started
-						) * 1000.0
-					await self._send_websocket_message(build_acs_audio_message(chunk))
+					assert next_frame_at is not None
+					next_frame_at = await self._send_paced_audio_frame(
+						chunk,
+						next_frame_at=next_frame_at,
+						abort_if_interrupted=True,
+					)
+					if next_frame_at is None:
+						break
 					pcm_bytes_sent += len(chunk)
-					await asyncio.sleep(_pcm_duration_seconds(chunk))
+				await current_prefetch.close()
+				current_prefetch = next_prefetch
+				next_prefetch = None
 				if not self.interrupt_requested.is_set():
 					delivered_chars = phrase_end
 			return PlaybackResult(
@@ -2305,18 +3199,35 @@ class VoiceMediaSession:
 				first_audio_latency_ms=first_audio_latency_ms,
 			)
 		finally:
-			self.speaking = False
+			if current_prefetch is not None:
+				await current_prefetch.close()
+			if next_prefetch is not None:
+				await next_prefetch.close()
+			if response_owns_speaking:
+				self.speaking = False
 
 	async def _speak_with_tts_retry(
 		self,
 		text: str,
 		*,
+		waiting_task: asyncio.Task[None] | None = None,
+		response_generation_speech_sequence: int | None = None,
 		fallback_text: str = (
 			"I'm sorry, the phone audio failed. Please try again later or use the web chat if you can."
 		),
 	) -> tuple[str, PlaybackResult] | None:
+		async def speak_once(value: str) -> PlaybackResult:
+			options: dict[str, Any] = {}
+			if waiting_task is not None:
+				options["waiting_task"] = waiting_task
+			if response_generation_speech_sequence is not None:
+				options["response_generation_speech_sequence"] = (
+					response_generation_speech_sequence
+				)
+			return await self._speak(value, **options)
+
 		try:
-			return text, await self._speak(text)
+			return text, await speak_once(text)
 		except PhoneCallDisconnected:
 			raise
 		except Exception as exc:
@@ -2332,7 +3243,7 @@ class VoiceMediaSession:
 		clean_fallback = fallback_text.strip()
 		if clean_fallback and clean_fallback != text.strip():
 			try:
-				return clean_fallback, await self._speak(clean_fallback)
+				return clean_fallback, await speak_once(clean_fallback)
 			except PhoneCallDisconnected:
 				raise
 			except Exception as retry_exc:
@@ -2345,6 +3256,7 @@ class VoiceMediaSession:
 						"spoken_text_chars": len(clean_fallback),
 					},
 				)
+		await self._cancel_waiting_sound(waiting_task)
 		await asyncio.to_thread(
 			self.service.update_voice_call_session,
 			self.session.voice_call_id,
@@ -2356,14 +3268,86 @@ class VoiceMediaSession:
 	async def _send_stop_audio(self) -> None:
 		await self._send_websocket_message(build_acs_stop_audio_message())
 
-	async def _send_websocket_message(self, message: str) -> None:
+	async def _send_websocket_message(
+		self,
+		message: str,
+		*,
+		abort_if_interrupted: bool = False,
+		abort_if_speech_sequence_changed: int | None = None,
+	) -> bool:
 		async with self.websocket_send_lock:
+			if abort_if_interrupted and self.interrupt_requested.is_set():
+				return False
+			if (
+				abort_if_speech_sequence_changed is not None
+				and self.received_speech_sequence
+				!= abort_if_speech_sequence_changed
+			):
+				return False
 			try:
 				await self.websocket.send(message)
 			except ConnectionClosed as exc:
 				raise PhoneCallDisconnected(str(exc)) from exc
+		return True
 
-	async def _handle_unlinked_consent_response(self, transcript: str) -> None:
+	async def _send_paced_audio_frame(
+		self,
+		pcm_frame: bytes,
+		*,
+		next_frame_at: float,
+		abort_if_speech_sequence_changed: int | None = None,
+		abort_if_interrupted: bool = False,
+	) -> float | None:
+		frame_duration = _pcm_duration_seconds(pcm_frame)
+		target_send_at = next_frame_at
+		if self._last_outbound_audio_frame_sent_at is not None:
+			target_send_at = max(
+				target_send_at,
+				self._last_outbound_audio_frame_sent_at + frame_duration
+			)
+		delay_before_send = target_send_at - time.monotonic()
+		if delay_before_send > 0:
+			# A waiting-sound task can be cancelled during its post-frame sleep.
+			# Preserve the shared ACS cadence across that task handoff instead of
+			# sending the first response frame in the same 20 ms window.
+			await asyncio.sleep(delay_before_send)
+		if abort_if_interrupted and self.interrupt_requested.is_set():
+			return None
+		if (
+			abort_if_speech_sequence_changed is not None
+			and self.received_speech_sequence
+			!= abort_if_speech_sequence_changed
+		):
+			return None
+		send_started_at = time.monotonic()
+		sent = await self._send_websocket_message(
+			build_acs_audio_message(pcm_frame),
+			abort_if_interrupted=abort_if_interrupted,
+			abort_if_speech_sequence_changed=(
+				abort_if_speech_sequence_changed
+			),
+		)
+		if not sent:
+			return None
+		send_completed_at = time.monotonic()
+		self._last_outbound_audio_frame_sent_at = send_started_at
+		next_frame_at = target_send_at + frame_duration
+		if next_frame_at <= send_completed_at:
+			# A genuine overrun rebases to a full future interval; ordinary socket
+			# send time is absorbed by the absolute schedule instead of accumulating.
+			next_frame_at = send_completed_at + frame_duration
+		delay = next_frame_at - time.monotonic()
+		if delay > 0:
+			await asyncio.sleep(delay)
+		return next_frame_at
+
+	async def _handle_unlinked_consent_response(
+		self,
+		transcript: str,
+		*,
+		waiting_task: asyncio.Task[None] | None = None,
+		response_generation_speech_sequence: int | None = None,
+	) -> None:
 		try:
 			decision = await asyncio.to_thread(classify_unlinked_consent, transcript)
 		except Exception as exc:
@@ -2378,10 +3362,48 @@ class VoiceMediaSession:
 			)
 			decision = "unknown"
 		if decision == "accept":
-			await self._grant_unlinked_consent({"consent_input": "spoken"})
+			await self._grant_unlinked_consent(
+				{"consent_input": "spoken"},
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=(
+					response_generation_speech_sequence
+				),
+			)
+			return
+		if (
+			response_generation_speech_sequence is not None
+			and self.received_speech_sequence
+			!= response_generation_speech_sequence
+		):
+			# A clear acceptance remains safe to apply while the next utterance is
+			# already arriving. Declines and ambiguous results may instead be
+			# clarified by that new speech, so do not close or reprompt over it.
+			await self._cancel_waiting_sound(waiting_task)
 			return
 		if decision == "decline":
-			self.session = replace(self.session, consent_status="declined")
+			decline_playback = await self._speak_with_tts_retry(
+				"Okay. I will not continue an unpersonalized call. You can link your "
+				"phone number from your CARIS account settings and call again.",
+				waiting_task=waiting_task,
+				response_generation_speech_sequence=(
+					response_generation_speech_sequence
+				),
+			)
+			if decline_playback is None:
+				return
+			_, decline_playback_result = decline_playback
+			if (
+				decline_playback_result.interrupted
+				or (
+					response_generation_speech_sequence is not None
+					and self.received_speech_sequence
+					!= response_generation_speech_sequence
+				)
+			):
+				# The caller corrected or continued the response while the decline
+				# explanation was playing. Playback interruption is checked directly
+				# because barge-in requires fewer frames than the normal speech marker.
+				return
 			await asyncio.to_thread(
 				self.service.update_voice_call_session,
 				self.session.voice_call_id,
@@ -2389,14 +3411,34 @@ class VoiceMediaSession:
 				status="ending",
 				details={"unlinked_consent": "declined"},
 			)
-			await self._speak_with_tts_retry(
-				"Okay. I will not continue an unpersonalized call. You can link your "
-				"phone number from your CARIS account settings and call again."
-			)
+			if (
+				response_generation_speech_sequence is not None
+				and self.received_speech_sequence
+				!= response_generation_speech_sequence
+			):
+				# The database write runs off the event loop, so caller speech can
+				# arrive while it is in flight. Compensate the transient decline
+				# before returning to the queued correction instead of closing on it.
+				await asyncio.to_thread(
+					self.service.update_voice_call_session,
+					self.session.voice_call_id,
+					consent_status="pending",
+					status="media_connected",
+					details={
+						"unlinked_consent": "pending",
+						"decline_superseded_by_new_speech": True,
+					},
+				)
+				return
+			self.session = replace(self.session, consent_status="declined")
 			await self._close_websocket()
 			return
 		await self._speak_with_tts_retry(
-			"To continue, please say yes, I consent."
+			"To continue, please say yes, I consent.",
+			waiting_task=waiting_task,
+			response_generation_speech_sequence=(
+				response_generation_speech_sequence
+			),
 		)
 
 	async def _close_websocket(self) -> None:
@@ -2407,7 +3449,13 @@ class VoiceMediaSession:
 		if hasattr(result, "__await__"):
 			await result
 
-	async def _grant_unlinked_consent(self, details: Mapping[str, Any]) -> None:
+	async def _grant_unlinked_consent(
+		self,
+		details: Mapping[str, Any],
+		*,
+		waiting_task: asyncio.Task[None] | None = None,
+		response_generation_speech_sequence: int | None = None,
+	) -> None:
 		self.session = replace(self.session, consent_status="spoken")
 		await asyncio.to_thread(
 			self.service.update_voice_call_session,
@@ -2416,7 +3464,11 @@ class VoiceMediaSession:
 			details={"unlinked_consent": "spoken", **dict(details)},
 		)
 		await self._speak_with_tts_retry(
-			"Thank you. How can CARIS help you?"
+			"Thank you. How can CARIS help you?",
+			waiting_task=waiting_task,
+			response_generation_speech_sequence=(
+				response_generation_speech_sequence
+			),
 		)
 
 	async def _play_waiting_sound(self) -> None:
@@ -2424,19 +3476,48 @@ class VoiceMediaSession:
 		if not audio:
 			return
 		self.speaking = True
+		next_frame_at = time.monotonic()
 		try:
 			while True:
 				for offset in range(0, len(audio), CALL_AUDIO_FRAME_BYTES):
 					if self.interrupt_requested.is_set():
 						return
-					await self._send_websocket_message(
-						build_acs_audio_message(
-							audio[offset : offset + CALL_AUDIO_FRAME_BYTES]
-						)
+					frame = audio[offset : offset + CALL_AUDIO_FRAME_BYTES]
+					if len(frame) < CALL_AUDIO_FRAME_BYTES:
+						frame += b"\x00" * (CALL_AUDIO_FRAME_BYTES - len(frame))
+					next_frame_at = await self._send_paced_audio_frame(
+						frame,
+						next_frame_at=next_frame_at,
+						abort_if_interrupted=True,
 					)
-					await asyncio.sleep(CALL_AUDIO_FRAME_DURATION_MS / 1000)
+					if next_frame_at is None:
+						return
 		finally:
 			self.speaking = False
+
+	async def _cancel_waiting_sound(
+		self,
+		waiting_task: asyncio.Task[None] | None,
+	) -> None:
+		if waiting_task is None:
+			return
+		if not waiting_task.done():
+			waiting_task.cancel()
+		try:
+			await waiting_task
+		except asyncio.CancelledError:
+			pass
+		except Exception as exc:
+			# Hold audio is perceptual only; failure must not replace the
+			# canonical answer path or hide a later TTS/WebSocket outcome.
+			_log_phone_event(
+				"WARNING",
+				"voice_call.waiting_sound_failed",
+				{
+					"voice_call_id": self.session.voice_call_id,
+					"error_type": type(exc).__name__,
+				},
+			)
 
 	async def _initial_greeting(self) -> str:
 		if self.session.link_status == "linked":
@@ -2508,6 +3589,7 @@ class VoiceMediaSession:
 		pause_duration: float,
 		utterance_elapsed: float,
 		gate_latency_ms: float,
+		speculative_result_reused: bool = False,
 	) -> None:
 		_log_phone_event(
 			"INFO",
@@ -2520,7 +3602,11 @@ class VoiceMediaSession:
 				"gate_latency_ms": round(gate_latency_ms, 1),
 				"partial_transcript": user_input_log_details(transcript_for_gate),
 				"clarifying_prompt_chars": len(decision.clarifying_prompt),
-				"usage": decision.usage,
+				# The speculative completion event owns provider usage. The
+				# authoritative decision event records reuse without charging the same
+				# successful request twice in downstream cost aggregation.
+				"usage": None if speculative_result_reused else decision.usage,
+				"speculative_result_reused": speculative_result_reused,
 			},
 		)
 
@@ -3256,14 +4342,19 @@ async def _iter_tts_pcm_chunks(text: str):
 	threading.Thread(target=_produce, name="caris-phone-tts", daemon=True).start()
 	try:
 		while True:
-			item = await asyncio.to_thread(chunk_queue.get)
+			try:
+				item = await asyncio.to_thread(chunk_queue.get, True, 0.1)
+			except queue.Empty:
+				if cancel_event.is_set():
+					break
+				continue
 			if item is None:
 				break
 			if isinstance(item, BaseException):
 				raise item
 			yield item
 	finally:
-		cancel_event.set()
+		_cancel_tts_queue_stream(chunk_queue, cancel_event)
 
 
 async def _iter_tts_pcm_frames(text: str):
@@ -3281,6 +4372,36 @@ async def _iter_tts_pcm_frames(text: str):
 		yield bytes(buffer)
 
 
+class _TTSFramePrefetch:
+	"""Start one bounded phrase producer and expose its first ACS-sized frame."""
+
+	def __init__(self, text: str) -> None:
+		self._frames = _iter_tts_pcm_frames(text)
+		self._first_task: asyncio.Task[bytes] = asyncio.create_task(anext(self._frames))
+		self._first_taken = False
+
+	async def first_frame(self) -> bytes | None:
+		if self._first_taken:
+			raise RuntimeError("prefetched TTS first frame was already consumed")
+		self._first_taken = True
+		try:
+			return await self._first_task
+		except StopAsyncIteration:
+			return None
+
+	async def remaining_frames(self):
+		async for frame in self._frames:
+			yield frame
+
+	async def close(self) -> None:
+		if not self._first_task.done():
+			self._first_task.cancel()
+		with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration, Exception):
+			await self._first_task
+		with contextlib.suppress(Exception):
+			await self._frames.aclose()
+
+
 def _put_tts_queue_item(
 	chunk_queue: queue.Queue[bytes | BaseException | None],
 	item: bytes | BaseException | None,
@@ -3292,6 +4413,19 @@ def _put_tts_queue_item(
 			return
 		except queue.Full:
 			continue
+
+
+def _cancel_tts_queue_stream(
+	chunk_queue: queue.Queue[bytes | BaseException | None],
+	cancel_event: threading.Event,
+) -> None:
+	"""Cancel production and wake a worker blocked in the executor-side get."""
+	cancel_event.set()
+	# Cancelling ``asyncio.to_thread`` does not stop its underlying function.
+	# The sentinel releases an empty-queue waiter immediately; the bounded get
+	# timeout remains a backstop when a producer filled the queue concurrently.
+	with contextlib.suppress(queue.Full):
+		chunk_queue.put_nowait(None)
 
 
 def _iter_spoken_phrase_groups(text: str) -> Iterable[tuple[str, int]]:

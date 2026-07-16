@@ -267,10 +267,10 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.as_details()["temperature_requested"] is None
 	assert result.usage.as_details()["temperature_actual"] == 1.0
 	assert result.usage.as_details()["top_p_actual"] == 0.98
-	assert result.usage.service_tier_requested == "default"
+	assert result.usage.service_tier_requested == "priority"
 	assert result.usage.service_tier_actual == "default"
 	assert result.usage.as_details()["service_tier_cost_multiplier"] == 1.0
-	assert result.usage.as_details()["service_tier_requested"] == "default"
+	assert result.usage.as_details()["service_tier_requested"] == "priority"
 	assert result.usage.as_details()["service_tier_actual"] == "default"
 
 
@@ -524,7 +524,28 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 
 	assert calls[0].get("include") == ["reasoning.encrypted_content"]
 	assert "temperature" not in calls[0]
-	assert calls[0]["service_tier"] == "default"
+	assert calls[0]["service_tier"] == "priority"
+
+
+@pytest.mark.parametrize(
+	"tier",
+	("rag_ingestion", "user_facing", "voice_control", "voice_response"),
+)
+def test_all_product_llm_tiers_default_to_priority(monkeypatch, tier) -> None:
+	response = _fake_response(output_text='{"type":"z"}')
+	calls = _install_fake_client(monkeypatch, response)
+	monkeypatch.delenv("CARIS_OPENAI_SERVICE_TIER", raising=False)
+
+	generate_structured_llm_response(
+		tier=tier,
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+	)
+
+	assert calls[0]["service_tier"] == "priority"
 
 
 def test_user_facing_tier_honors_service_tier_env(monkeypatch) -> None:
@@ -699,7 +720,7 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 
 	assert "include" not in calls[0]
 	assert calls[0]["temperature"] == 0.0
-	assert calls[0]["service_tier"] == "default"
+	assert calls[0]["service_tier"] == "priority"
 	assert result.usage is not None
 	assert result.usage.temperature_requested == 0.0
 	assert result.usage.temperature_actual == 0.0

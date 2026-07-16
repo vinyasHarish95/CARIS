@@ -261,9 +261,9 @@ dashboard-consumed payload includes:
 				"output_tokens": 0,
 				"total_tokens": 0,
 				"estimated_cost_usd": 0.0,
-				"service_tier_cost_multiplier": 1.0,
-				"service_tier_requested": "default",
-				"service_tier_actual": "default",
+				"service_tier_cost_multiplier": 2.0,
+				"service_tier_requested": "priority",
+				"service_tier_actual": "priority",
 				"input_token_details": {
 					"cached_tokens": 0
 				},

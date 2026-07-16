@@ -8,6 +8,7 @@ patient-friendly, while final stored transcripts still go through
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ class RealtimeTranscriptionError(Exception):
 class RealtimeTranscriptDelta:
 	text: str
 	item_id: str | None = None
+	previous_item_id: str | None = None
 	final: bool = False
 	committed: bool = False
 
@@ -62,15 +64,18 @@ class OpenAIRealtimeTranscriptionSession:
 			)
 			self._connection = await self._manager.__aenter__()
 			await self._configure_transcription_session()
-		except Exception as exc:
+		except BaseException as exc:
 			# The exit stack only unwinds a successful __aenter__, so a
-			# connection that opened before configuration failed must be
-			# closed here or it leaks.
+			# connection that opened before configuration failed or was cancelled
+			# must be closed here or it leaks. Preserve process-control exceptions
+			# such as task cancellation after cleanup instead of wrapping them.
 			if self._connection is not None:
-				with contextlib.suppress(Exception):
+				with contextlib.suppress(Exception, asyncio.CancelledError):
 					await self._manager.__aexit__(None, None, None)
 			self._manager = None
 			self._connection = None
+			if not isinstance(exc, Exception):
+				raise
 			raise RealtimeTranscriptionError(
 				"failed to open OpenAI realtime transcription session"
 			) from exc
@@ -180,6 +185,9 @@ def _parse_realtime_transcript_event(event: Any) -> RealtimeTranscriptDelta | No
 		return RealtimeTranscriptDelta(
 			text="",
 			item_id=item_id,
+			previous_item_id=_coerce_string(
+				_event_value(event, "previous_item_id")
+			),
 			committed=True,
 		)
 	text = _event_value(event, "delta")
@@ -188,9 +196,9 @@ def _parse_realtime_transcript_event(event: Any) -> RealtimeTranscriptDelta | No
 	if not isinstance(text, str):
 		transcript = _event_value(event, "transcript")
 		text = transcript if isinstance(transcript, str) else ""
-	if not text:
-		return None
 	final = event_type.endswith(".completed") or event_type.endswith(".done")
+	if not text and not final:
+		return None
 	return RealtimeTranscriptDelta(text=text, item_id=item_id, final=final)
 
 

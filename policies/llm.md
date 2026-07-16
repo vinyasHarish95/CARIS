@@ -84,14 +84,14 @@ voice-specific tiers above, are configured in
 CARIS intentionally remains pinned to the GPT-5.4 series even though OpenAI's
 latest-model guidance highlights newer GPT-5.5 models because GPT-5.5 is built on a newer pretrained base model, so its behavior may not be as predictable as the GPT-5.x up to 5.4 series. Moving to GPT-5.5 is a task and test for another day.
 
-`user_facing`, `voice_control`, and `voice_response` generative calls set
-OpenAI `service_tier` from `CARIS_OPENAI_SERVICE_TIER`. The default is
-`"default"`; allowed runtime values are `"default"`, `"priority"`, and
-`"auto"`. The knob is scoped to the patient-facing loop (browser chat and live
-phone calls) so offline RAG ingestion does not accidentally run at priority
-pricing. `rag_ingestion` always requests `"default"`. Local cost accounting
-applies a 2x multiplier when the reported or requested service tier is
-`"priority"`.
+All four production tiers set OpenAI `service_tier` from
+`CARIS_OPENAI_SERVICE_TIER`. The default is `"priority"`; allowed runtime values
+are `"default"`, `"priority"`, and `"auto"`. This applies to offline RAG
+ingestion as well as browser chat and live phone-call generation so every
+supported production Responses request receives Priority processing by default.
+The separate non-user-facing `qa/` generator remains explicitly on the cheaper
+`"default"` tier. Local cost accounting applies a 2x multiplier when the
+reported or requested service tier is `"priority"`.
 
 The shared OpenAI SDK client is configured with explicit network bounds:
 `CARIS_OPENAI_TIMEOUT_SECONDS` defaults to 120 seconds and
@@ -109,9 +109,9 @@ for patient-facing reliability while still allowing deployment-specific tuning.
 - `text.verbosity: "medium"`.
 - Explicit call-site `max_output_tokens`; recommended values stay in
   `backend/llm.py`.
-- Explicit `service_tier`. `user_facing`, `voice_control`, and
-  `voice_response` read `CARIS_OPENAI_SERVICE_TIER` and default to
-  `"default"`; `rag_ingestion` requests `"default"`.
+- Explicit `service_tier`. Every production tier reads
+  `CARIS_OPENAI_SERVICE_TIER` and defaults to `"priority"`. The isolated
+  non-user-facing `qa/` generator remains on `"default"`.
 
 For models that support `temperature`, `backend.llm` sets `temperature: 0.0`.
 Current GPT-5.4 models accept it only when `reasoning.effort` is `"none"`;

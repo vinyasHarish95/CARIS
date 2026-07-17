@@ -487,6 +487,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "output exactly one JSON object only" in SYSTEM_PROMPT
 	assert "Never combine a tool call with `response_to_user`" in SYSTEM_PROMPT
 	assert "An operational invariant" in SYSTEM_PROMPT
+	assert "cannot do any work between turns" in SYSTEM_PROMPT
+	assert "never ask the user to wait or to ask again in a moment" in SYSTEM_PROMPT
+	assert "not an acknowledgement that you are about to work" in SYSTEM_PROMPT
 	assert "response-monitoring fields shown above" in SYSTEM_PROMPT
 	assert "source_agreement.score" in SYSTEM_PROMPT
 	assert "source_agreement.applicable" in SYSTEM_PROMPT
@@ -3674,6 +3677,8 @@ def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> No
 	assert error_payload["required_tool_calls"] == []
 	assert "your next assistant JSON must be a rag_query" in error_payload["retry_instruction"]
 	assert "removing every unsupported citation" in error_payload["retry_instruction"]
+	assert "never a stall" in error_payload["retry_instruction"]
+	assert "CARIS does no work between turns" in error_payload["retry_instruction"]
 
 
 def test_simple_chat_allows_citation_after_chunk_read_without_rendered_page_view(

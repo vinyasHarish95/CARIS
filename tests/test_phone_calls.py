@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import json
 import threading
 import time
@@ -450,6 +451,69 @@ def test_incoming_call_answers_with_pcm24_media_options(monkeypatch) -> None:
 				(result["chat_id"],),
 			).fetchone()
 			assert chat_row == (None,)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_incoming_call_subject_with_raw_number_is_not_persisted(monkeypatch) -> None:
+	# Event Grid IncomingCall subjects embed raw caller/recipient numbers.
+	# Phone numbers must never be persisted in plaintext, so the session may
+	# keep only a digest of the subject, and a missing correlationId must not
+	# fall back to storing the subject in acs_correlation_id.
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+
+		class FakeCallClient:
+			def answer_call(self, incoming_call_context, callback_url, **kwargs):
+				return SimpleNamespace(
+					call_connection_id="conn-subject",
+					server_call_id="server-subject",
+				)
+
+		monkeypatch.setenv("CARIS_ACS_CALLBACK_URL", "https://example.test/acs/callback")
+		monkeypatch.setenv("CARIS_ACS_MEDIA_WS_URL", "wss://example.test/acs/media")
+		service = PhoneCallService(
+			tables=TEST_OBSERVABILITY_TABLES,
+			voice_enabled=True,
+			media_token_secret="secret",
+			call_automation_client_factory=lambda: FakeCallClient(),
+		)
+		subject = "/caller/4:+14165551234/recipient/4:+14165556789"
+		result = service.answer_incoming_call(
+			{
+				"eventType": "Microsoft.Communication.IncomingCall",
+				"id": "event-subject",
+				"subject": subject,
+				"data": {
+					"incomingCallContext": "ctx-subject",
+					"from": {"phoneNumber": {"value": "+14165551234"}},
+					# correlationId deliberately absent to exercise the fallback.
+				},
+			}
+		)
+		assert result["status"] == "answered"
+		with connect_rag() as conn, conn.transaction():
+			row = conn.execute(
+				sql.SQL(
+					"""
+					SELECT acs_correlation_id, details
+					FROM {}
+					WHERE voice_call_id = %s
+					"""
+				).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.voice_call_sessions)),
+				(result["voice_call_id"],),
+			).fetchone()
+			assert row is not None
+			acs_correlation_id, details = row
+			assert acs_correlation_id is None
+			assert details["subject_sha3_256"] == hashlib.sha3_256(
+				subject.encode("utf-8")
+			).hexdigest()
+			assert "+14165551234" not in json.dumps(details)
+			assert "+14165556789" not in json.dumps(details)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
@@ -1707,6 +1771,25 @@ def test_spoken_response_adapter_uses_voice_response_tier(monkeypatch) -> None:
 	assert adapted.spoken_text == "Call your care team if symptoms worsen."
 	assert adapted.preserved_safety_warning is True
 	assert calls[0]["tier"] == "voice_response"
+
+
+def test_phone_prompts_cover_voice_only_modality() -> None:
+	# The per-turn caveat is the only channel that tells the canonical
+	# SimpleChat turn it is speaking to a voice-only caller, so it must carry
+	# the no-visuals contract while still allowing grounding-side inspection.
+	caveat = phone_calls.PHONE_USER_MESSAGE_CAVEAT
+	assert "voice-only phone conversation" in caveat
+	assert "do not show or offer images" in caveat
+	assert "inspect rendered pages and images yourself" in caveat
+	assert "single question at the very end" in caveat
+
+	adapter_instructions = phone_calls._VOICE_RESPONSE_INSTRUCTIONS  # noqa: SLF001
+	assert "Rephrase and shorten only" in adapter_instructions
+	assert "flagged for human review" in adapter_instructions
+	assert "short sentences" in adapter_instructions
+	assert "at most one question" in adapter_instructions
+	assert "very end" in adapter_instructions
+	assert "do not invent a new question" in adapter_instructions
 
 
 def test_realtime_transcription_session_configures_phone_pcm(monkeypatch) -> None:

@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from backend.openai_client import get_openai_client
 from config import (
 	TTS_AUDIO_FORMAT,
+	TTS_INSTRUCTIONS,
 	TTS_MODEL,
 	TTS_SPEED,
 	TTS_VOICE,
@@ -40,6 +41,7 @@ def synthesize_speech(
 	*,
 	voice: str = TTS_VOICE,
 	speed: float = TTS_SPEED,
+	instructions: str = TTS_INSTRUCTIONS,
 	response_format: str = TTS_AUDIO_FORMAT,
 ) -> bytes:
 	"""Synthesize ``text`` to speech audio bytes via the OpenAI speech endpoint.
@@ -53,13 +55,15 @@ def synthesize_speech(
 
 	clean_voice = voice or TTS_VOICE
 	clean_speed = _validate_tts_speed(speed)
+	clean_instructions = _clean_tts_instructions(instructions)
 	logger.info(
-		"Synthesizing speech: chars=%s model=%s voice=%s speed=%s format=%s",
+		"Synthesizing speech: chars=%s model=%s voice=%s speed=%s format=%s instructions_chars=%s",
 		len(text),
 		TTS_MODEL,
 		clean_voice,
 		clean_speed,
 		response_format,
+		len(clean_instructions),
 	)
 
 	client = get_openai_client()
@@ -69,6 +73,7 @@ def synthesize_speech(
 		input=text,
 		speed=clean_speed,
 		response_format=response_format,
+		**_instructions_kwargs(clean_instructions),
 	)
 
 	audio = _audio_bytes(response)
@@ -84,6 +89,7 @@ def stream_speech_pcm_chunks(
 	*,
 	voice: str = TTS_VOICE,
 	speed: float = TTS_SPEED,
+	instructions: str = TTS_INSTRUCTIONS,
 	chunk_size: int = 4096,
 ) -> Iterator[bytes]:
 	"""Yield OpenAI TTS chunks as raw PCM for ACS phone-call playback.
@@ -100,13 +106,15 @@ def stream_speech_pcm_chunks(
 
 	clean_voice = voice or TTS_VOICE
 	clean_speed = _validate_tts_speed(speed)
+	clean_instructions = _clean_tts_instructions(instructions)
 	logger.info(
-		"Streaming phone speech: chars=%s model=%s voice=%s speed=%s format=%s",
+		"Streaming phone speech: chars=%s model=%s voice=%s speed=%s format=%s instructions_chars=%s",
 		len(text),
 		TTS_MODEL,
 		clean_voice,
 		clean_speed,
 		VOICE_CALL_TTS_AUDIO_FORMAT,
+		len(clean_instructions),
 	)
 	client = get_openai_client()
 	streaming = getattr(client.audio.speech, "with_streaming_response", None)
@@ -117,6 +125,7 @@ def stream_speech_pcm_chunks(
 			input=text,
 			speed=clean_speed,
 			response_format=VOICE_CALL_TTS_AUDIO_FORMAT,
+			**_instructions_kwargs(clean_instructions),
 		) as response:
 			for chunk in response.iter_bytes(chunk_size=chunk_size):
 				if chunk:
@@ -129,12 +138,23 @@ def stream_speech_pcm_chunks(
 		input=text,
 		speed=clean_speed,
 		response_format=VOICE_CALL_TTS_AUDIO_FORMAT,
+		**_instructions_kwargs(clean_instructions),
 	)
 	audio = _audio_bytes(response)
 	if not audio:
 		raise TTSError("speech synthesis returned no audio")
 	for offset in range(0, len(audio), chunk_size):
 		yield audio[offset : offset + chunk_size]
+
+
+def _clean_tts_instructions(instructions: object) -> str:
+	"""Normalize the delivery-steering instructions to a stripped string."""
+	return instructions.strip() if isinstance(instructions, str) else ""
+
+
+def _instructions_kwargs(clean_instructions: str) -> dict[str, str]:
+	"""Request kwargs for delivery steering; empty instructions omit the field."""
+	return {"instructions": clean_instructions} if clean_instructions else {}
 
 
 def _validate_tts_speed(speed: float) -> float:

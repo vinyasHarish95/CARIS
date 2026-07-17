@@ -237,6 +237,9 @@ identifier, destination number, and correlation ID, and creates a
 ACS treats `incomingCallContext` as an opaque provider value and may send values
 large enough to exceed PostgreSQL's btree index-entry limit, so CARIS stores the
 raw value unindexed and uses a SHA3-256 digest column for idempotency lookup.
+The Event Grid `subject` embeds raw caller/recipient phone numbers, so it is
+persisted only as a SHA3-256 digest and is never used as a correlation-ID
+fallback; caller identification uses the phone-number digest and mask.
 
 CARIS answers the call through `azure-communication-callautomation` with:
 
@@ -500,8 +503,19 @@ STT caveat so CARIS treats transcription errors charitably:
 [The user is speaking by phone; this text was transcribed from call audio and
 may contain transcription errors, pauses, restarts, homophones, or missing
 punctuation. If a clinically important detail seems garbled, ask the user to
-confirm.]
+confirm. This is a voice-only phone conversation: the caller cannot see
+images, formatting, or anything on a screen, so do not show or offer images,
+diagrams, or rendered pages, and do not refer to on-screen elements or
+anything clickable or readable; describe visual content briefly in words when
+it matters. You may still inspect rendered pages and images yourself to
+verify sources. The response will be heard aloud, not read: extra brevity
+helps, and any question must be a single question at the very end.]
 ```
+
+The same note also carries the voice-only modality contract: the canonical
+turn may still inspect rendered pages and images for grounding, but it must
+not embed `$image{...}` markers, offer to show visuals, or reference on-screen
+affordances, because the caller can only hear the response.
 
 SimpleChat remains responsible for RAG use, memory updates, response monitoring,
 escalations, citations, confidence/source-agreement fields, and chat summary.
@@ -543,8 +557,9 @@ Adapter rules:
   and UI-only text.
 - Prefer short sentences and explicit next-step prompts.
 - Keep routine answers brief enough to be heard over a phone without fatigue.
-- Ask one follow-up question at a time when the canonical answer needs more
-  caller input.
+- Keep at most one follow-up question, taken from the canonical response and
+  placed at the very end of the spoken text; do not invent a question the
+  canonical response did not ask.
 
 This is a generative LLM call and must go through
 `backend.llm.generate_structured_llm_response` with a strict schema. It uses a
@@ -565,8 +580,10 @@ audio and sends the chunks to ACS over the bidirectional media WebSocket. PCM 24
 kHz avoids compressed-audio decoding and matches an ACS-supported streaming
 format. The media gateway frames outbound PCM into ACS's 20 ms packet cadence
 before sending it into the call. The call TTS path uses the same configured
-model, `marin` voice, and `1.1` speech speed as browser TTS unless `config.py`
-adds explicit voice-call overrides.
+model, `marin` voice, `1.1` speech speed, and delivery-steering
+`TTS_INSTRUCTIONS` (warm, clear, empathetic delivery; see
+`design_docs/tts.md`) as browser TTS unless `config.py` adds explicit
+voice-call overrides.
 
 Playback behavior:
 

@@ -38,6 +38,17 @@ TTS_VOICE: str = "marin"
 # faster-than-default pace because marin remains clear at this speed while
 # reducing phone-call dead air and browser read-aloud duration.
 TTS_SPEED: float = 1.1
+# Free-text delivery steering for gpt-4o-mini-tts (the `instructions` request
+# field). Steers tone/affect only: warmth, empathy, and clear enunciation for
+# older adults. Deliberately contains no pacing directives ("slow", "unhurried",
+# etc.) because the model can also steer speaking speed from instructions and
+# TTS_SPEED must remain the single source of pace. Applies to browser
+# read-aloud and phone playback alike; set to "" to omit the field entirely.
+TTS_INSTRUCTIONS: str = (
+	"Speak warmly and clearly, like a friendly, caring companion talking with "
+	"an older adult. Sound natural, kind, and reassuring, with clear "
+	"enunciation. Do not sound robotic, syrupy, or theatrical."
+)
 TTS_AUDIO_FORMAT: str = "mp3"
 TTS_AUDIO_MIME: str = "audio/mpeg"
 VOICE_CALL_TTS_AUDIO_FORMAT: str = "pcm"

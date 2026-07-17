@@ -111,6 +111,12 @@ sees written.
 - Speed: configured `TTS_SPEED = 1.1`. This is modestly faster than default while
   staying within OpenAI's supported speech speed range and preserving clarity
   with the selected voice.
+- Delivery steering: configured `TTS_INSTRUCTIONS` sends the model's free-text
+  `instructions` field to steer tone toward a warm, kind, clearly enunciated
+  delivery suited to older adults. The text deliberately contains no pacing
+  directives (the model can also steer speaking speed from instructions), so
+  `TTS_SPEED` remains the single source of pace. The same instructions apply to
+  browser read-aloud and phone-call playback; an empty value omits the field.
 - **Browser non-streaming.** `/v1/audio/speech` supports HTTP chunked streaming,
   but the browser read-aloud feature requests the complete MP3 file. Held-open
   browser streaming responses are discouraged by `policies/concurrency.md` (Rule
@@ -199,8 +205,8 @@ Decision: **on-demand synthesis, no server-side audio storage.**
 Consistent with `policies` and `design_docs/observability.md`:
 
 - TTS usage is recorded as an operational event (e.g. in `rag_logs`): the
-  model, voice, speed, character count, audio byte size, synthesis latency, and
-  success/failure.
+  model, voice, speed, delivery-instructions length, character count, audio
+  byte size, synthesis latency, and success/failure.
 - The voiced text is CARIS-generated content (already stored as the turn's
   response), not user-secret input, so it does not require the user-input
   plaintext gate; the event logs counts and identifiers rather than re-storing

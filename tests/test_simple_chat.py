@@ -22,6 +22,7 @@ from backend.transcription import (
 )
 import backend.tts as tts_module
 from backend.tts import EmptyTTSTextError, synthesize_speech
+from config import TTS_INSTRUCTIONS
 from backend.llm import LLMStructuredResponse, LLMUsage
 from psycopg import sql
 from backend.entrypoint import create_app
@@ -501,6 +502,24 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "## Current Date And Time" in SYSTEM_PROMPT
 	assert "User browser-local time" in SYSTEM_PROMPT
 	assert "UTC time" in SYSTEM_PROMPT
+	assert "must not degrade as a chat grows longer" in SYSTEM_PROMPT
+	assert "Do not answer from conversational momentum" in SYSTEM_PROMPT
+	assert "Iterative retrieval is encouraged" in SYSTEM_PROMPT
+	assert "actual contact point" in SYSTEM_PROMPT
+	assert "never substitute another institution's number" in SYSTEM_PROMPT
+	assert "sanity-check it against physical and practical reality" in SYSTEM_PROMPT
+	assert "technically-true but practically-wrong" in SYSTEM_PROMPT
+	assert "Speak as yourself, in the first person" in SYSTEM_PROMPT
+	assert "sound robotic when repeated" in SYSTEM_PROMPT
+	assert "at the very end of your response" in SYSTEM_PROMPT
+	assert "Ask at most one question per response" in SYSTEM_PROMPT
+	assert "do not end with a filler question out of habit" in SYSTEM_PROMPT
+	assert "Default to the shortest response that fully serves the user" in SYSTEM_PROMPT
+	assert "Concise does not mean cold" in SYSTEM_PROMPT
+	assert "do not re-explain information you already gave" in SYSTEM_PROMPT
+	assert "offering visuals the user did not ask for" in SYSTEM_PROMPT
+	assert "Never pad responses with visuals" in SYSTEM_PROMPT
+	assert "primary authority for institution-specific details" in SYSTEM_PROMPT
 
 
 def test_system_prompt_keeps_volatile_context_in_a_final_suffix() -> None:
@@ -5039,12 +5058,15 @@ def _fake_speech_client(audio: bytes) -> SimpleNamespace:
 	captured: dict = {}
 
 	class _FakeSpeech:
-		def create(self, *, model, voice, input, speed, response_format):
+		def create(self, *, model, voice, input, speed, response_format, **extra):
 			captured["model"] = model
 			captured["voice"] = voice
 			captured["input"] = input
 			captured["speed"] = speed
 			captured["response_format"] = response_format
+			# Optional request fields (e.g. delivery-steering `instructions`)
+			# land here so tests can assert both presence and omission.
+			captured["extra"] = dict(extra)
 			return SimpleNamespace(content=audio)
 
 	client = SimpleNamespace(audio=SimpleNamespace(speech=_FakeSpeech()))
@@ -5064,6 +5086,7 @@ def test_synthesize_speech_returns_audio_and_uses_pinned_model(monkeypatch) -> N
 	assert client.captured["input"] == "Walk daily."
 	assert client.captured["speed"] == 1.1
 	assert client.captured["response_format"] == "mp3"
+	assert client.captured["extra"] == {"instructions": TTS_INSTRUCTIONS}
 
 
 def test_stream_speech_pcm_chunks_uses_phone_tts_settings(monkeypatch) -> None:
@@ -5078,6 +5101,25 @@ def test_stream_speech_pcm_chunks_uses_phone_tts_settings(monkeypatch) -> None:
 	assert client.captured["input"] == "Phone playback."
 	assert client.captured["speed"] == 1.1
 	assert client.captured["response_format"] == "pcm"
+	assert client.captured["extra"] == {"instructions": TTS_INSTRUCTIONS}
+
+
+def test_tts_instructions_avoid_pacing_directives() -> None:
+	# TTS_SPEED must remain the single source of speaking pace; the steering
+	# text controls tone only (see config.py rationale).
+	lowered = TTS_INSTRUCTIONS.lower()
+	assert TTS_INSTRUCTIONS.strip()
+	for pacing_word in ("slow", "fast", "quick", "unhurried", "pace", "speed"):
+		assert pacing_word not in lowered
+
+
+def test_synthesize_speech_omits_blank_instructions(monkeypatch) -> None:
+	client = _fake_speech_client(b"FAKE-MP3")
+	monkeypatch.setattr(tts_module, "get_openai_client", lambda: client)
+
+	synthesize_speech("Walk daily.", instructions="   ")
+
+	assert client.captured["extra"] == {}
 
 
 def test_synthesize_speech_rejects_empty_text() -> None:

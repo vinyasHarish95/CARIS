@@ -88,6 +88,7 @@ from config import (
 	PHONE_LINK_VERIFICATION_MINUTES,
 	PUBLIC_BASE_URL_ENV,
 	TRANSCRIPTION_MODEL,
+	TTS_INSTRUCTIONS,
 	TTS_MODEL,
 	TTS_SPEED,
 	TTS_VOICE,
@@ -208,7 +209,14 @@ PHONE_USER_MESSAGE_CAVEAT = (
 	"[The user is speaking by phone; this text was transcribed from call audio "
 	"and may contain transcription errors, pauses, restarts, homophones, or "
 	"missing punctuation. If a clinically important detail seems garbled, ask "
-	"the user to confirm.]"
+	"the user to confirm. This is a voice-only phone conversation: the caller "
+	"cannot see images, formatting, or anything on a screen, so do not show or "
+	"offer images, diagrams, or rendered pages, and do not refer to on-screen "
+	"elements or anything clickable or readable; describe visual content "
+	"briefly in words when it matters. You may still inspect rendered pages "
+	"and images yourself to verify sources. The response will be heard aloud, "
+	"not read: extra brevity helps, and any question must be a single question "
+	"at the very end.]"
 )
 _JWT_CLIENT_LOCK = threading.Lock()
 _JWT_CLIENT: PyJWKClient | None = None
@@ -963,7 +971,9 @@ class PhoneCallService:
 			acs_server_call_id=acs_ids.get("server_call_id") or data.get("serverCallId"),
 			acs_call_connection_id=acs_ids.get("call_connection_id")
 			or data.get("callConnectionId"),
-			acs_correlation_id=data.get("correlationId") or _event_subject(event),
+			# No Event Grid subject fallback here: the subject embeds raw phone
+			# numbers, and it could never match a callback's correlationId anyway.
+			acs_correlation_id=data.get("correlationId"),
 			details={
 				"callback_url": callback_url,
 				"media_url_configured": bool(media_url),
@@ -1241,10 +1251,19 @@ class PhoneCallService:
 		phone_id = linked.phone_id if linked is not None else None
 		link_status = "linked" if linked is not None else "unlinked"
 		consent_status = "account" if linked is not None else "pending"
+		subject = _event_subject(event)
 		details = {
 			"event_id": _event_id(event),
 			"event_type": _event_type(event),
-			"subject": _event_subject(event),
+			# Event Grid IncomingCall subjects embed raw caller/recipient phone
+			# numbers ("/caller/4:+1.../recipient/4:+1..."), and phone numbers are
+			# never persisted in plaintext, so only a digest is stored. Caller
+			# identification already uses caller_phone_digest/caller_phone_mask.
+			"subject_sha3_256": (
+				hashlib.sha3_256(subject.encode("utf-8")).hexdigest()
+				if subject
+				else None
+			),
 			**dict(details or {}),
 		}
 		data = _event_data(event)
@@ -3137,6 +3156,7 @@ class VoiceMediaSession:
 					"tts_model": TTS_MODEL,
 					"tts_speed": TTS_SPEED,
 					"tts_voice": TTS_VOICE,
+					"tts_instructions_chars": len(TTS_INSTRUCTIONS),
 					"tts_format": VOICE_CALL_TTS_AUDIO_FORMAT,
 				},
 			)
@@ -3191,6 +3211,7 @@ class VoiceMediaSession:
 				"tts_model": TTS_MODEL,
 				"tts_speed": TTS_SPEED,
 				"tts_voice": TTS_VOICE,
+				"tts_instructions_chars": len(TTS_INSTRUCTIONS),
 				"tts_format": VOICE_CALL_TTS_AUDIO_FORMAT,
 			},
 		)
@@ -3891,6 +3912,7 @@ class VoiceMediaSession:
 				"tts_model": TTS_MODEL,
 				"tts_speed": TTS_SPEED,
 				"tts_voice": TTS_VOICE,
+				"tts_instructions_chars": len(TTS_INSTRUCTIONS),
 				"tts_format": VOICE_CALL_TTS_AUDIO_FORMAT,
 			},
 		)
@@ -4785,9 +4807,15 @@ _VOICE_CONSENT_SCHEMA = {
 
 _VOICE_RESPONSE_INSTRUCTIONS = (
 	"Adapt CARIS' canonical Markdown response for phone delivery. Rephrase and "
-	"shorten only; do not add medical facts, phone numbers, timelines, or "
-	"instructions that are not in the canonical response. Preserve urgent safety "
-	"guidance. Remove Markdown, citations, image markers, and UI-only text. "
+	"shorten only; do not add medical facts, source claims, phone numbers, "
+	"timelines, or instructions that are not in the canonical response. "
+	"Preserve urgent safety guidance and any statement that a concern was "
+	"flagged for human review. Remove Markdown, citations, image markers, "
+	"reference lists, and UI-only text, and reword anything that depends on "
+	"seeing something into plain spoken language. Prefer short sentences that "
+	"are easy to follow by ear, and keep routine answers brief enough to hear "
+	"without fatigue. Keep at most one question from the canonical response, "
+	"placed at the very end of the spoken text; do not invent a new question. "
 	"Return strict JSON only."
 )
 

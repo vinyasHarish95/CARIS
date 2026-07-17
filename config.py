@@ -33,9 +33,9 @@ REALTIME_TRANSCRIPTION_MODEL: str = "gpt-realtime-whisper"
 # churn, and TTS rendering (unlike the pinned generative tiers) is not
 # correctness-load-bearing.
 TTS_MODEL: str = "gpt-4o-mini-tts"
-TTS_VOICE: str = "cedar"
+TTS_VOICE: str = "marin"
 # OpenAI speech supports speed values from 0.25 to 4.0. CARIS uses a modest
-# faster-than-default pace because cedar remains clear at this speed while
+# faster-than-default pace because marin remains clear at this speed while
 # reducing phone-call dead air and browser read-aloud duration.
 TTS_SPEED: float = 1.1
 TTS_AUDIO_FORMAT: str = "mp3"

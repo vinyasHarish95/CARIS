@@ -565,7 +565,7 @@ audio and sends the chunks to ACS over the bidirectional media WebSocket. PCM 24
 kHz avoids compressed-audio decoding and matches an ACS-supported streaming
 format. The media gateway frames outbound PCM into ACS's 20 ms packet cadence
 before sending it into the call. The call TTS path uses the same configured
-model, `cedar` voice, and `1.1` speech speed as browser TTS unless `config.py`
+model, `marin` voice, and `1.1` speech speed as browser TTS unless `config.py`
 adds explicit voice-call overrides.
 
 Playback behavior:

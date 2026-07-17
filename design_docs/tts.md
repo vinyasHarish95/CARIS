@@ -107,7 +107,7 @@ sees written.
   model constants.
 - Browser output format: `mp3` (`audio/mpeg`), for broad `<audio>` playback
   support.
-- Voice: configured `TTS_VOICE = "cedar"` for clear browser and phone playback.
+- Voice: configured `TTS_VOICE = "marin"` for clear browser and phone playback.
 - Speed: configured `TTS_SPEED = 1.1`. This is modestly faster than default while
   staying within OpenAI's supported speech speed range and preserving clarity
   with the selected voice.

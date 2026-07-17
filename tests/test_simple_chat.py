@@ -5060,7 +5060,7 @@ def test_synthesize_speech_returns_audio_and_uses_pinned_model(monkeypatch) -> N
 
 	assert audio == b"FAKE-MP3"
 	assert client.captured["model"] == "gpt-4o-mini-tts"
-	assert client.captured["voice"] == "cedar"
+	assert client.captured["voice"] == "marin"
 	assert client.captured["input"] == "Walk daily."
 	assert client.captured["speed"] == 1.1
 	assert client.captured["response_format"] == "mp3"
@@ -5074,7 +5074,7 @@ def test_stream_speech_pcm_chunks_uses_phone_tts_settings(monkeypatch) -> None:
 
 	assert chunks == [b"FAKE-PCM"]
 	assert client.captured["model"] == "gpt-4o-mini-tts"
-	assert client.captured["voice"] == "cedar"
+	assert client.captured["voice"] == "marin"
 	assert client.captured["input"] == "Phone playback."
 	assert client.captured["speed"] == 1.1
 	assert client.captured["response_format"] == "pcm"
@@ -5130,12 +5130,12 @@ def test_service_synthesize_logs_metadata_not_audio(monkeypatch) -> None:
 	assert audio == b"AUDIO-BYTES"
 	assert captured_synthesis == {
 		"text": "Recovery takes time.",
-		"voice": "cedar",
+		"voice": "marin",
 		"speed": 1.1,
 	}
 	details = next(d for event, d in logged if event == "simple_chat.tts.synthesized")
 	assert details["model"] == "gpt-4o-mini-tts"
-	assert details["voice"] == "cedar"
+	assert details["voice"] == "marin"
 	assert details["speed"] == 1.1
 	assert details["audio_bytes"] == len(b"AUDIO-BYTES")
 	assert details["text_sha3_256"] == simple_chat_module.hash_text("Recovery takes time.")

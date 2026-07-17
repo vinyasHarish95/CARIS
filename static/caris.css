@@ -1174,6 +1174,40 @@ md-checkbox {
 	font-size: 0.92rem;
 }
 
+.scroll-top-button {
+	align-items: center;
+	background: var(--caris-surface);
+	border: 1px solid var(--caris-border);
+	border-radius: var(--md-sys-shape-corner-full);
+	box-shadow: var(--caris-elevation-2);
+	color: var(--caris-primary);
+	cursor: pointer;
+	display: inline-flex;
+	height: 48px;
+	justify-content: center;
+	position: fixed;
+	right: 24px;
+	top: 88px;
+	width: 48px;
+	z-index: 20;
+}
+
+.scroll-top-button:hover,
+.scroll-top-button:focus-visible {
+	background: var(--caris-primary-container);
+	border-color: #a8c7fa;
+}
+
+.scroll-top-button md-icon {
+	font-size: 24px;
+	height: 24px;
+	width: 24px;
+}
+
+.scroll-top-button[hidden] {
+	display: none;
+}
+
 .stt-dialog {
 	background: var(--caris-surface);
 	border: 0;
@@ -1376,6 +1410,7 @@ md-checkbox {
 	.message-actions,
 	.chat-nudge,
 	.stt-dialog,
+	.scroll-top-button,
 	.caris-footer {
 		display: none !important;
 	}

@@ -182,6 +182,9 @@
 			</div>
 		</form>
 	</main>
+	<button type="button" id="scroll-top-button" class="scroll-top-button" aria-label="Scroll to top" hidden>
+		<md-icon aria-hidden="true">arrow_upward</md-icon>
+	</button>
 	<dialog id="stt-dialog" class="stt-dialog" aria-labelledby="stt-dialog-title">
 		<div class="stt-dialog-content">
 			<h2 id="stt-dialog-title" class="stt-dialog-title">Speak your message</h2>
@@ -1480,6 +1483,35 @@
 				}
 			});
 			dialog.addEventListener("close", cleanupRecorder);
+		})();
+
+		// ---- Scroll-to-top button ----
+		(() => {
+			const button = document.getElementById("scroll-top-button");
+			if (!button) {
+				return;
+			}
+			const SHOW_AFTER_PX = 480;
+			let ticking = false;
+
+			function syncVisibility() {
+				ticking = false;
+				button.hidden = window.scrollY <= SHOW_AFTER_PX;
+			}
+
+			window.addEventListener("scroll", () => {
+				if (ticking) {
+					return;
+				}
+				ticking = true;
+				window.requestAnimationFrame(syncVisibility);
+			}, { passive: true });
+			syncVisibility();
+
+			button.addEventListener("click", () => {
+				const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+				window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+			});
 		})();
 
 		// ---- Text-to-speech playback ----

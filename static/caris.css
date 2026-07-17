@@ -1619,7 +1619,7 @@ md-checkbox {
 }
 
 .theme-taxonomy-description {
-	color: var(--caris-text-muted);
+	color: var(--caris-muted);
 	margin-top: 2px;
 }
 

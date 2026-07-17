@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import timedelta
 import logging
 import os
+import time
 from pathlib import Path
 import secrets
 import sys
@@ -277,14 +278,37 @@ def load_or_create_secret_key(secret_key_path: str | Path) -> str:
 	try:
 		secret_key = path.read_text(encoding="utf-8").strip()
 	except FileNotFoundError:
-		secret_key = ""
+		secret_key = None
 	if secret_key:
 		return secret_key
+	if secret_key is not None:
+		# Never silently regenerate over an existing-but-empty file: another
+		# process may already hold a key it read from it, and an operator can
+		# delete the file when regeneration is genuinely intended.
+		raise EntrypointConfigError(
+			f"Secret key file {path} exists but is empty; delete it to regenerate."
+		)
 
 	path.parent.mkdir(parents=True, exist_ok=True)
-	secret_key = secrets.token_hex(32)
-	path.write_text(f"{secret_key}\n", encoding="utf-8")
-	return secret_key
+	new_secret_key = secrets.token_hex(32)
+	# The supervisor starts the Flask app and the ACS media gateway together, so
+	# both processes can reach first-boot creation concurrently. Exclusive
+	# creation guarantees exactly one writer; the loser re-reads the winner's
+	# key so the deployment never runs with two different signing keys.
+	try:
+		with path.open("x", encoding="utf-8") as secret_key_file:
+			secret_key_file.write(f"{new_secret_key}\n")
+	except FileExistsError:
+		for _ in range(40):
+			concurrent_key = path.read_text(encoding="utf-8").strip()
+			if concurrent_key:
+				return concurrent_key
+			# The winner has created the file but not finished writing it yet.
+			time.sleep(0.025)
+		raise EntrypointConfigError(
+			f"Secret key file {path} was created concurrently but stayed empty."
+		)
+	return new_secret_key
 
 
 def create_app(

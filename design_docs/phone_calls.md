@@ -407,7 +407,11 @@ Default behavior:
   than treating ACS' provider-side `silent` flag as caller speech, because
   steady PSTN line or room noise may remain provider-marked non-silent. One
   noise burst may discard the latency optimization once, but cannot repeatedly
-  stale authoritative turn work and leave the caller in silence.
+  stale authoritative turn work and leave the caller in silence. Possible
+  speech may also postpone an authoritative decision only up to the same
+  long-pause bound that force-finalizes an "incomplete" gate verdict; beyond
+  it, noise that keeps re-crossing the lower threshold in separate bursts
+  cannot defer the decision indefinitely either.
 - Local voice activity detection uses normalized PCM energy as a coarse gate:
   speech must remain above a conservative threshold for several consecutive
   frames before an utterance begins. Once an utterance has started, CARIS buffers
@@ -436,10 +440,19 @@ Default behavior:
   transcription, semantic gate, or final high-accuracy transcription call is in
   flight, CARIS treats the pending result or error as stale. It keeps the current
   utterance buffer, drains the queued audio into that buffer, and decides again
-  from the combined utterance instead of answering a fragment.
-- A maximum utterance duration prevents unbounded buffering. At the cap, CARIS
-  finalizes and answers the buffered utterance instead of waiting indefinitely;
-  if the resulting transcript is empty or fails, CARIS asks the caller to repeat.
+  from the combined utterance instead of answering a fragment. This staleness
+  rule applies only to semantic-gate turns: it exists to avoid answering a
+  fragment mid-thought, not to postpone a turn whose boundary is already fixed.
+- A maximum utterance duration prevents unbounded buffering. At the cap (and
+  likewise when `#` forces completion), CARIS finalizes the exact buffered
+  utterance it snapshotted even if the caller is still speaking: continuous
+  speech must not keep deferring the decision, because each deferral would
+  re-run full-buffer transcription while the buffer keeps growing. Audio
+  received during the capped decision simply starts the next utterance, and the
+  normal stale-response suppression still decides whether the capped answer is
+  spoken now or folded into the next turn as an interruption note. If the
+  resulting transcript is empty or transcription fails, CARIS resets the buffer
+  and asks the caller to repeat, so the buffer stays bounded per capped window.
 
 The completion gate is a generative LLM call and must go through
 `backend.llm.generate_structured_llm_response` with a strict JSON schema. It uses
@@ -829,7 +842,13 @@ Focused coverage should include:
   same-utterance transcript events across repeated semantic gate checks and
   continuous provider-marked non-silent line noise that must not starve an
   authoritative turn decision;
+- duration-capped and pound-forced finalization under continuous caller speech,
+  which must run exactly one authoritative transcription of the snapshotted
+  buffer instead of deferring, and the long-pause bound after which recurring
+  possible-speech bursts stop deferring a decision;
 - final transcript selection and empty-transcript failure handling;
+- a voice-turn record persisted even when both TTS attempts fail and the
+  session is closing;
 - spoken-response adapter schema validation and safety-warning preservation;
 - TTS PCM chunk framing into ACS outbound audio messages;
 - barge-in stop-audio behavior, delivered-prefix tracking, and replay context

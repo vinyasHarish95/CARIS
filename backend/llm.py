@@ -801,10 +801,18 @@ def _service_tier_cost_multiplier(service_tier: str | None) -> float:
 def _pricing_for_model(model: str) -> dict[str, float] | None:
 	if model in OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS:
 		return OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS[model]
-	for prefix, pricing in OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS.items():
-		if model.startswith(prefix + "-"):
-			return pricing
-	return None
+	# The pricing table contains nested prefixes ("gpt-5.4" and "gpt-5.4-mini"),
+	# so a fallback must use the longest matching prefix: an unpinned mini
+	# snapshot must never be costed at the non-mini rate.
+	best_prefix: str | None = None
+	for prefix in OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS:
+		if model.startswith(prefix + "-") and (
+			best_prefix is None or len(prefix) > len(best_prefix)
+		):
+			best_prefix = prefix
+	if best_prefix is None:
+		return None
+	return OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS[best_prefix]
 
 
 def reasoning_effort_for_model(model: str) -> str | None:

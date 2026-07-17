@@ -203,7 +203,10 @@ casing and ACS endpoint URL casing/trailing slash before comparison.
 
 If `CARIS_ACS_MEDIA_TOKEN_SECRET` is unset, both processes fall back to the
 shared Flask `.secret_key` file so media tokens still verify across processes;
-production should set an explicit secret. Voice SimpleChat turns run under
+first-boot creation of that file is exclusive-create with a losing-process
+re-read, so the supervisor starting both children at once cannot mint two
+different keys. Production should set an explicit secret. Voice SimpleChat
+turns run under
 `CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS` (default 600), a deliberately shorter
 deadline than the browser job timeout because callers wait live on hold audio.
 

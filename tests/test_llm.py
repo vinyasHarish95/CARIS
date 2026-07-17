@@ -310,6 +310,29 @@ def test_generate_structured_llm_response_preserves_zero_usage_fields(
 	assert result.usage.estimated_cost_usd == 0.0
 
 
+def test_pricing_for_model_prefers_exact_then_longest_prefix() -> None:
+	from values import OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS
+
+	# Pinned models hit their exact table entries.
+	assert (
+		llm_module._pricing_for_model("gpt-5.4-2026-03-05")
+		is OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.4-2026-03-05"]
+	)
+	# An unpinned mini snapshot also matches the shorter "gpt-5.4" prefix, so the
+	# fallback must select the more specific mini pricing, not insertion order.
+	assert (
+		llm_module._pricing_for_model("gpt-5.4-mini-2026-06-01")
+		is OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.4-mini"]
+	)
+	assert (
+		llm_module._pricing_for_model("gpt-5.4-2026-06-01")
+		is OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.4"]
+	)
+	# Prefix matches require a "-" boundary; unrelated models stay unpriced.
+	assert llm_module._pricing_for_model("gpt-5.40-preview") is None
+	assert llm_module._pricing_for_model("unknown-model") is None
+
+
 def test_generate_structured_llm_response_raises_when_no_output(monkeypatch) -> None:
 	response = _fake_response(output_text=None, output=[])
 	_install_fake_client(monkeypatch, response)

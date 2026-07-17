@@ -46,6 +46,7 @@ from backend.llm import (
 from backend.auth import current_user, current_user_id, login_required
 from backend.calibration import render_prompt_calibration_section
 from backend.memory import (
+	GLOBAL_MEMORY_TIME_ZONE,
 	GlobalMemoryError,
 	GlobalMemoryItem,
 	GlobalMemoryStore,
@@ -1397,7 +1398,10 @@ def group_chat_list_by_created_date(
 
 
 def _chat_created_date_label(created_at: float) -> str:
-	created = datetime.fromtimestamp(created_at).astimezone()
+	# Date headers group by the deployment's patient-facing local day (the same
+	# fixed Toronto zone memory timestamps use), not the server's own timezone:
+	# on a UTC host, an evening chat must not appear under the next day's header.
+	created = datetime.fromtimestamp(created_at, tz=GLOBAL_MEMORY_TIME_ZONE)
 	return f"{created.strftime('%A, %B')} {created.day}, {created.year}"
 
 
@@ -5811,21 +5815,26 @@ def register_simple_chat_routes(app: Flask, service: SimpleChatService) -> None:
 		active_job_running = (
 			active_job_matches and active_job.status not in {"finished", "failed"}
 		)
-		if active_job_running:
-			# A voice job has no display messages until it transcribes; fall back
-			# to the persisted transcript so a reload mid-transcription does not
-			# flash an empty conversation.
-			messages = _job_display_messages(active_job) or service.snapshot_visible_messages(
-				chat_id, user_id=user_id
-			)
-		else:
-			messages = service.snapshot_visible_messages(chat_id, user_id=user_id)
-		chat_list_item = service.get_chat_list_item(chat_id, user_id=user_id)
+		try:
+			if active_job_running:
+				# A voice job has no display messages until it transcribes; fall
+				# back to the persisted transcript so a reload mid-transcription
+				# does not flash an empty conversation.
+				messages = _job_display_messages(active_job) or service.snapshot_visible_messages(
+					chat_id, user_id=user_id
+				)
+			else:
+				messages = service.snapshot_visible_messages(chat_id, user_id=user_id)
+			chat_list_item = service.get_chat_list_item(chat_id, user_id=user_id)
 
-		reference_aliases = _job_reference_aliases(
-			active_job if active_job_running else None,
-			service._reference_aliases_for_chat(chat_id, user_id),
-		)
+			reference_aliases = _job_reference_aliases(
+				active_job if active_job_running else None,
+				service._reference_aliases_for_chat(chat_id, user_id),
+			)
+		except SimpleChatError:
+			# A chat_id owned by a different user must render as absent, exactly
+			# like an unknown ID, not as a server error.
+			abort(404)
 		rendered_messages = _render_display_messages(
 			service,
 			messages,

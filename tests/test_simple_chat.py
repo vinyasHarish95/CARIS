@@ -4,6 +4,7 @@ from io import BytesIO
 import hashlib
 import json
 import logging
+import re
 import shutil
 import threading
 import time
@@ -24,7 +25,7 @@ from backend.tts import EmptyTTSTextError, synthesize_speech
 from backend.llm import LLMStructuredResponse, LLMUsage
 from psycopg import sql
 from backend.entrypoint import create_app
-from backend.auth import create_user
+from backend.auth import create_user, record_user_data_consent
 from backend.memory import (
 	GlobalMemoryStore,
 	GlobalMemoryUpdate,
@@ -1188,6 +1189,22 @@ def test_group_chat_list_by_created_date_preserves_creation_date_sections() -> N
 	assert len(sections) == 2
 	assert [chat.chat_id for chat in sections[0].chats] == ["today-a", "today-b"]
 	assert [chat.chat_id for chat in sections[1].chats] == ["older"]
+
+
+def test_chat_created_date_label_uses_patient_local_timezone() -> None:
+	from datetime import datetime
+	from zoneinfo import ZoneInfo
+
+	# 23:30 in Toronto is already the next calendar day in UTC. The date header
+	# must follow the patient-facing Toronto day (the same fixed zone memory
+	# timestamps use), not the server's own timezone.
+	toronto_evening = datetime(
+		2026, 7, 16, 23, 30, tzinfo=ZoneInfo("America/Toronto")
+	)
+
+	label = simple_chat_module._chat_created_date_label(toronto_evening.timestamp())
+
+	assert label == "Thursday, July 16, 2026"
 
 
 def test_simple_chat_job_queue_parallelizes_across_chats_and_serializes_per_chat() -> None:
@@ -5278,3 +5295,66 @@ def test_patient_facing_escalation_count_excludes_security() -> None:
 	assert count == 2
 	assert simple_chat_module._patient_facing_escalation_count([]) == 0
 	assert simple_chat_module._patient_facing_escalation_count(None) == 0
+
+
+def _extract_csrf_token(html: bytes) -> str:
+	match = re.search(rb'name="csrf_token" value="([^"]+)"', html)
+	assert match is not None
+	return match.group(1).decode("utf-8")
+
+
+def test_simple_chat_get_returns_404_for_another_users_chat() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		owner = create_user(
+			"chatowner",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		intruder = create_user(
+			"otherpatient",
+			"correct horse battery staple",
+			"user",
+			TEST_OBSERVABILITY_TABLES,
+		)
+		record_user_data_consent(owner.user_id, TEST_OBSERVABILITY_TABLES)
+		record_user_data_consent(intruder.user_id, TEST_OBSERVABILITY_TABLES)
+		store = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES)
+		chat_id = "e" * 64
+		chat = store.get_or_create(chat_id, user_id=owner.user_id)
+		with chat.lock:
+			chat.visible_messages = [{"role": "user", "content": "Private question."}]
+		store.save(chat)
+		service = SimpleChatService(store=store)
+		app = create_app(
+			simple_chat_service=service,
+			auth_enabled=True,
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+
+		with app.test_client() as client:
+			login_csrf = _extract_csrf_token(client.get("/login").data)
+			login_response = client.post(
+				"/login",
+				data={
+					"username": "otherpatient",
+					"password": "correct horse battery staple",
+					"csrf_token": login_csrf,
+				},
+			)
+			foreign_response = client.get(f"/simple_chat/{chat_id}")
+			unknown_response = client.get(f"/simple_chat/{'f' * 64}")
+
+		assert login_response.status_code == 303
+		# Another user's chat renders as absent, exactly like an unknown ID,
+		# not as a server error.
+		assert foreign_response.status_code == 404
+		# A never-created ID stays a fresh, empty conversation page.
+		assert unknown_response.status_code == 200
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)

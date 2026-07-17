@@ -2239,6 +2239,7 @@ class VoiceMediaSession:
 			if self._defer_turn_decision_if_possible_speech(
 				decision_possible_speech_sequence,
 				stage="realtime_commit",
+				pause_duration=pause_duration,
 			):
 				return
 		transcript_for_gate = self.latest_transcript.strip()
@@ -2297,6 +2298,7 @@ class VoiceMediaSession:
 					if self._defer_turn_decision_if_possible_speech(
 						fallback_possible_speech_sequence,
 						stage="fallback_transcription_error",
+						pause_duration=pause_duration,
 					):
 						return
 					await self._handle_transcription_failure(
@@ -2317,6 +2319,7 @@ class VoiceMediaSession:
 				if self._defer_turn_decision_if_possible_speech(
 					fallback_possible_speech_sequence,
 					stage="fallback_transcription",
+					pause_duration=pause_duration,
 				):
 					return
 				self.fallback_transcript_taken_at = time.monotonic()
@@ -2362,6 +2365,7 @@ class VoiceMediaSession:
 					if self._defer_turn_decision_if_possible_speech(
 						gate_possible_speech_sequence,
 						stage="semantic_gate_error",
+						pause_duration=pause_duration,
 					):
 						return
 					_log_phone_event(
@@ -2402,6 +2406,7 @@ class VoiceMediaSession:
 				if self._defer_turn_decision_if_possible_speech(
 					gate_possible_speech_sequence,
 					stage="semantic_gate",
+					pause_duration=pause_duration,
 				):
 					return
 			self._log_turn_gate_decision(
@@ -2476,7 +2481,7 @@ class VoiceMediaSession:
 		# TranscriptionError; every transcription failure takes the
 		# ask-to-repeat path instead of tearing down the live call.
 		except Exception as exc:
-			if self._defer_turn_decision_if_new_speech(
+			if uses_semantic_gate and self._defer_turn_decision_if_new_speech(
 				final_speech_sequence,
 				stage="final_transcription_error",
 				transcript_for_gate="",
@@ -2485,9 +2490,10 @@ class VoiceMediaSession:
 			):
 				await self._cancel_waiting_sound(waiting_task)
 				return
-			if self._defer_turn_decision_if_possible_speech(
+			if uses_semantic_gate and self._defer_turn_decision_if_possible_speech(
 				final_possible_speech_sequence,
 				stage="final_transcription_error",
+				pause_duration=pause_duration,
 			):
 				await self._cancel_waiting_sound(waiting_task)
 				return
@@ -2499,7 +2505,14 @@ class VoiceMediaSession:
 			return
 		if reusable_final_transcript is None:
 			self.final_transcription_ms = (time.perf_counter() - final_started) * 1000.0
-		if self._defer_turn_decision_if_new_speech(
+		# Duration-capped and pound-forced turns must finalize the buffered
+		# utterance they snapshotted instead of waiting for the caller to stop.
+		# With continuous speech every deferral retries a full-buffer STT while
+		# the buffer keeps growing, so the cap would otherwise never terminate.
+		# New speech received during this decision stays queued for the next
+		# utterance, and the existing stale-response suppression still governs
+		# whether this turn's answer is spoken over it.
+		if uses_semantic_gate and self._defer_turn_decision_if_new_speech(
 			final_speech_sequence,
 			stage="final_transcription",
 			transcript_for_gate=transcript,
@@ -2508,9 +2521,10 @@ class VoiceMediaSession:
 		):
 			await self._cancel_waiting_sound(waiting_task)
 			return
-		if self._defer_turn_decision_if_possible_speech(
+		if uses_semantic_gate and self._defer_turn_decision_if_possible_speech(
 			final_possible_speech_sequence,
 			stage="final_transcription",
+			pause_duration=pause_duration,
 		):
 			await self._cancel_waiting_sound(waiting_task)
 			return
@@ -2850,8 +2864,16 @@ class VoiceMediaSession:
 		possible_speech_sequence: int,
 		*,
 		stage: str,
+		pause_duration: float,
 	) -> bool:
 		if self.received_possible_speech_sequence == possible_speech_sequence:
+			return False
+		if pause_duration >= SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS:
+			# Sub-threshold possible speech is a conservative hint, not confirmed
+			# caller speech, so it may postpone a turn decision only up to the
+			# same bound that force-finalizes an "incomplete" gate verdict.
+			# Beyond it, oscillating line noise that keeps re-crossing the lower
+			# energy threshold must not leave the caller waiting indefinitely.
 			return False
 		_log_phone_event(
 			"INFO",
@@ -3092,6 +3114,32 @@ class VoiceMediaSession:
 			),
 		)
 		if spoken_playback is None:
+			# Both TTS attempts failed and the session is already closing. The
+			# canonical chat turn exists, so keep its voice record (never-raising)
+			# instead of leaving a turn with no voice_call_turns row.
+			await self._record_voice_call_turn(
+				turn_id=result.turn_id,
+				transcript=clean_transcript,
+				spoken_response=spoken_text,
+				playback=None,
+				started_at=turn_started_at,
+				details={
+					"canonical_response_chars": len(result.response),
+					"tool_iterations": result.tool_iterations,
+					"spoken_adapter_failed": adapter_failed,
+					"spoken_adapter_usage": adapter_usage,
+					"spoken_playback_failed": True,
+					"simple_chat_ms": round(simple_chat_ms, 1),
+					"spoken_adapter_ms": round(adapter_ms, 1),
+					**dict(utterance_metrics),
+					"realtime_transcription_model": REALTIME_TRANSCRIPTION_MODEL,
+					"transcription_model": TRANSCRIPTION_MODEL,
+					"tts_model": TTS_MODEL,
+					"tts_speed": TTS_SPEED,
+					"tts_voice": TTS_VOICE,
+					"tts_format": VOICE_CALL_TTS_AUDIO_FORMAT,
+				},
+			)
 			return
 		spoken_text, playback = spoken_playback
 		if (

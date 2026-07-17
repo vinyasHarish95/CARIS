@@ -296,7 +296,6 @@ Consistent with `policies` and `design_docs/observability.md`:
 
 # Future Work
 
-- Text-to-speech for reading CARIS responses aloud.
 - Optional in-modal playback of the recording before sending, if user feedback
   asks for it.
 - Per-language hinting or a `prompt` priming string to improve transcription of

@@ -312,6 +312,31 @@ def test_load_or_create_secret_key_uses_existing_value() -> None:
 	assert load_or_create_secret_key(secret_key_path) == "existing-secret"
 
 
+def test_load_or_create_secret_key_first_boot_race_returns_single_winner(
+	monkeypatch,
+) -> None:
+	secret_key_path = _secret_key_test_path("race_winner")
+
+	def racing_token_hex(nbytes):
+		# Model the sibling supervised process winning creation between this
+		# process's initial missing-file read and its exclusive create.
+		secret_key_path.write_text("f" * 64 + "\n", encoding="utf-8")
+		return "0" * 64
+
+	monkeypatch.setattr(entrypoint.secrets, "token_hex", racing_token_hex)
+
+	assert load_or_create_secret_key(secret_key_path) == "f" * 64
+	assert secret_key_path.read_text(encoding="utf-8").strip() == "f" * 64
+
+
+def test_load_or_create_secret_key_rejects_existing_empty_file() -> None:
+	secret_key_path = _secret_key_test_path("empty_existing")
+	secret_key_path.write_text("", encoding="utf-8")
+
+	with pytest.raises(EntrypointConfigError, match="delete it to regenerate"):
+		load_or_create_secret_key(secret_key_path)
+
+
 def test_create_app_reads_fast_track_enabled_env(monkeypatch) -> None:
 	monkeypatch.setenv("CARIS_FAST_TRACK_ENABLED", "false")
 

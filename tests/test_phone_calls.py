@@ -3241,6 +3241,159 @@ def test_continuous_possible_speech_does_not_starve_authoritative_turn(
 	)
 
 
+@pytest.mark.parametrize(
+	("pressed_completion_key", "utterance_age_seconds"),
+	[
+		(False, phone_calls.MAX_UTTERANCE_SECONDS + 1.0),
+		(True, 2.0),
+	],
+	ids=["duration_capped", "pound_forced"],
+)
+def test_forced_finalization_ignores_new_speech_during_transcription(
+	monkeypatch,
+	pressed_completion_key: bool,
+	utterance_age_seconds: float,
+) -> None:
+	# Once the turn boundary is fixed (90-second cap or `#`), continuous caller
+	# speech must not defer finalization: every deferral re-runs a full-buffer
+	# transcription while the buffer keeps growing, so a nonstop talker or loud
+	# background would otherwise never get an answer and burn unbounded STT cost.
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	events = []
+	handled = {}
+	transcription_calls = []
+
+	def fake_gate(**kwargs):
+		raise AssertionError("forced finalization must not consult the semantic gate")
+
+	def fake_transcribe(pcm_audio):
+		transcription_calls.append(len(pcm_audio))
+		return "I have been talking this whole time."
+
+	async def fake_to_thread(func, *args, **kwargs):
+		# Model loud caller speech arriving while the authoritative provider
+		# call is in flight: both sequence counters advance mid-decision.
+		media_session.received_speech_sequence += 1
+		media_session.received_possible_speech_sequence += 1
+		return func(*args, **kwargs)
+
+	async def fake_handle_final_transcript(transcript, **kwargs):
+		handled["transcript"] = transcript
+		await media_session._cancel_waiting_sound(kwargs.get("waiting_task"))
+
+	async def fake_play_waiting_sound():
+		await asyncio.Event().wait()
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		SimpleNamespace(),
+		_voice_session(consent_status="account"),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - utterance_age_seconds
+	media_session.last_audio_received_at = now - 0.1
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "I have been talking this whole time."
+	media_session.fallback_transcript_taken_at = time.monotonic()
+	media_session._handle_final_transcript = fake_handle_final_transcript
+	media_session._play_waiting_sound = fake_play_waiting_sound
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls, "_transcribe_phone_pcm", fake_transcribe)
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(
+		phone_calls,
+		"_log_phone_event",
+		lambda level, event, details: events.append((event, details)),
+	)
+
+	asyncio.run(
+		media_session._maybe_finalize_utterance(
+			pressed_completion_key=pressed_completion_key
+		)
+	)
+
+	assert handled["transcript"] == "I have been talking this whole time."
+	assert transcription_calls == [len(audio)]
+	assert media_session.received_speech_sequence >= 1
+	assert all(
+		event
+		not in {
+			"voice_call.turn_decision_deferred_for_new_speech",
+			"voice_call.turn_decision_deferred_for_possible_speech",
+		}
+		for event, _ in events
+	)
+
+
+def test_recurring_possible_speech_bursts_stop_deferring_after_long_pause(
+	monkeypatch,
+) -> None:
+	# Distinct possible-speech bursts recurring faster than each authoritative
+	# provider call could otherwise defer a gate-path decision forever. After the
+	# same long-pause bound that force-finalizes an "incomplete" gate verdict,
+	# they stop deferring.
+	audio = b"\x01\x00" * int(24000 * 0.5)
+	events = []
+	handled = {}
+
+	def fake_gate(**kwargs):
+		return phone_calls.VoiceTurnCompletionDecision(
+			state="complete",
+			clarifying_prompt="",
+		)
+
+	def fake_transcribe(pcm_audio):
+		return "My knee is sore."
+
+	async def fake_to_thread(func, *args, **kwargs):
+		media_session.received_possible_speech_sequence += 1
+		return func(*args, **kwargs)
+
+	async def fake_handle_final_transcript(transcript, **kwargs):
+		handled["transcript"] = transcript
+		await media_session._cancel_waiting_sound(kwargs.get("waiting_task"))
+
+	async def fake_play_waiting_sound():
+		await asyncio.Event().wait()
+
+	media_session = phone_calls.VoiceMediaSession(
+		SimpleNamespace(),
+		SimpleNamespace(),
+		_voice_session(consent_status="account"),
+	)
+	now = time.monotonic()
+	media_session.utterance_audio.extend(audio)
+	media_session.utterance_started_at = now - (
+		phone_calls.SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS + 6.0
+	)
+	media_session.last_audio_received_at = now - (
+		phone_calls.SEMANTIC_GATE_FORCE_FINALIZE_PAUSE_SECONDS + 1.0
+	)
+	media_session.next_gate_check_at = 0.0
+	media_session.latest_transcript = "My knee is sore."
+	media_session.fallback_transcript_taken_at = time.monotonic()
+	media_session._handle_final_transcript = fake_handle_final_transcript
+	media_session._play_waiting_sound = fake_play_waiting_sound
+	monkeypatch.setattr(phone_calls, "judge_voice_turn_completion", fake_gate)
+	monkeypatch.setattr(phone_calls, "_transcribe_phone_pcm", fake_transcribe)
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(
+		phone_calls,
+		"_log_phone_event",
+		lambda level, event, details: events.append((event, details)),
+	)
+
+	asyncio.run(media_session._maybe_finalize_utterance(pressed_completion_key=False))
+
+	assert handled["transcript"] == "My knee is sore."
+	assert media_session.received_possible_speech_sequence >= 2
+	assert all(
+		event != "voice_call.turn_decision_deferred_for_possible_speech"
+		for event, _ in events
+	)
+
+
 def test_turn_gate_failure_defers_prompt_when_new_speech_arrives(monkeypatch) -> None:
 	audio = b"\x01\x00" * int(24000 * 0.5)
 	events = []
@@ -4116,6 +4269,70 @@ def test_response_playback_skips_when_caller_speaks_during_generation(monkeypatc
 	assert media_session.turn_idx == 1
 	assert "before that answer was played" in media_session.last_interruption_context
 	assert events[0][1] == "voice_call.spoken_response_skipped_for_new_speech"
+
+
+def test_total_tts_failure_still_records_the_voice_turn(monkeypatch) -> None:
+	# When both TTS attempts fail, _speak_with_tts_retry closes the session and
+	# returns None. The canonical chat turn already exists, so the voice-turn
+	# record must still be written with an explicit playback-failed marker.
+	inserted_turns = []
+
+	class FakeSimpleChatService:
+		def handle_user_message(self, *args, **kwargs):
+			return SimpleNamespace(
+				response="Use the special soap as instructed in your package.",
+				turn_id="c" * 64,
+				escalation_count=0,
+				citation_count=0,
+				tool_iterations=2,
+			)
+
+	async def fake_play_waiting_sound():
+		return None
+
+	async def fake_speak_with_tts_retry(text, **kwargs):
+		return None
+
+	async def fake_to_thread(func, *args, **kwargs):
+		return func(*args, **kwargs)
+
+	def fake_insert_voice_call_turn(**kwargs):
+		inserted_turns.append(kwargs)
+
+	service = SimpleNamespace(
+		tables=TEST_OBSERVABILITY_TABLES,
+		simple_chat_service=FakeSimpleChatService(),
+		insert_voice_call_turn=fake_insert_voice_call_turn,
+		update_voice_call_session=lambda *args, **kwargs: None,
+	)
+	media_session = phone_calls.VoiceMediaSession(
+		service,
+		SimpleNamespace(),
+		_voice_session(consent_status="account"),
+	)
+	media_session._play_waiting_sound = fake_play_waiting_sound
+	media_session._speak_with_tts_retry = fake_speak_with_tts_retry
+	monkeypatch.setattr(phone_calls.asyncio, "to_thread", fake_to_thread)
+	monkeypatch.setattr(
+		phone_calls,
+		"adapt_spoken_response",
+		lambda **kwargs: SimpleNamespace(
+			spoken_text="Use the special soap from your package.",
+			usage={"total_tokens": 5},
+		),
+	)
+	monkeypatch.setattr(phone_calls, "_log_phone_event", lambda *args: None)
+
+	asyncio.run(media_session._handle_final_transcript("What soap should I use?"))
+
+	assert len(inserted_turns) == 1
+	assert inserted_turns[0]["turn_id"] == "c" * 64
+	assert inserted_turns[0]["spoken_response"] == (
+		"Use the special soap from your package."
+	)
+	assert inserted_turns[0]["playback"] is None
+	assert inserted_turns[0]["details"]["spoken_playback_failed"] is True
+	assert media_session.turn_idx == 1
 
 
 def test_insert_voice_call_turn_allows_skipped_playback_without_spoken_response(

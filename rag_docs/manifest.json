@@ -154,6 +154,45 @@
 	{
 		"name": "Services for Older Adults in Ontario - CAMH",
 		"filename": "camh-olderAdultCommunityResources-2024.pdf"
+	},
+	{
+		"name": "Hip and Knee Replacement Material - AAHKS",
+		"filename": "AAHKS-kneeHipMaterialInfo-2018.pdf"
+	},
+	{
+		"name": "About Spinal Anesthetics - North York General",
+		"filename": "northYorkGeneral-spinalAnesthetic-nd.pdf"
+	},
+	{
+		"name": "Women's College Hospital Patient Handbook",
+		"filename": "wch-patientHandbook-2026.pdf"
+	},
+	{
+		"name": "Women's College Hospital Services",
+		"filename": "wch-hospitalServices-2026.pdf"
+	},
+	{
+		"name": "Women's College Hospital Total Joint Replacement Program Surgeons",
+		"filename": "wch-surgeonTeam-nd.pdf"
+	},
+	{
+		"name": "Dr. Backstein Surgeon Information",
+		"filename": "medialPivotSymposium-aboutDr.Backstein-nd.pdf"
+	},
+	{
+		"name": "Dr. Kuzyk Surgeon Information",
+		"filename": "sinaiHealth-aboutDr.Kuzyk-nd.pdf"
+	},
+	{
+		"name": "Dr. Safir Surgeon Information",
+		"filename": "sinaiHealth-aboutDr.Safir-nd.pdf"
+	},
+	{
+		"name": "Dr. Wolfstadt Surgeon Information",
+		"filename": "sinaiHealth-aboutDr.Wolfstadt-nd.pdf"
+	},
+	{
+		"name": "Dr. Zywiel Surgeon Information",
+		"filename": "uofT-aboutDr.Zywiel-nd.pdf"
 	}
-	
 ]

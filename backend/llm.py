@@ -12,16 +12,16 @@ carved out explicitly in `policies/llm.md`.
 Tiers
 =====
 
-`"rag_ingestion"`: offline RAG augmentation. Pinned to a mini model
-with reasoning effort `none`. The work is structured generation from a
-fixed chunk, so there is no benefit to chain-of-thought.
+`"rag_ingestion"`: offline RAG augmentation. Uses the GPT-5.6 Luna tier with
+reasoning effort `none`. The work is structured generation from a fixed chunk,
+so there is no benefit to chain-of-thought.
 
 `"user_facing"`: SimpleChat and any future user-facing or agentic flow.
-Uses GPT-5.4 with reasoning effort `low` to reduce turn latency while retaining
-reasoning support for multi-step tool use.
+Uses GPT-5.6 Terra with reasoning effort `low` to reduce turn latency while
+retaining reasoning support for multi-step tool use.
 
 `"voice_control"` and `"voice_response"`: phone-call control/adaptation passes.
-Both use mini with no reasoning because they are frequent, strict-schema,
+Both use GPT-5.6 Luna with no reasoning because they are frequent, strict-schema,
 bounded transformations around a canonical SimpleChat turn.
 
 Callers supply the parts that vary: tier, instructions, input messages or
@@ -61,7 +61,6 @@ from values import (
 VERBOSITY: str = "medium"
 TEMPERATURE: float = 0.0
 STORE_OUTPUTS_SERVER_SIDE: bool = False
-GPT_5_4_MODEL_PREFIX: str = "gpt-5.4"
 
 # Recommended `max_output_tokens` per call site. Callers must pass an
 # explicit value; these are documented here as the single source of truth.
@@ -81,6 +80,7 @@ class _LLMTierConfig:
 	model: str
 	reasoning_effort: str
 	include_encrypted_reasoning: bool
+	reasoning_context: str | None = None
 	service_tier_env: str | None = None
 
 
@@ -99,6 +99,13 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 		model=USER_FACING_LLM_MODEL,
 		reasoning_effort="low",
 		include_encrypted_reasoning=True,
+		# A SimpleChat product turn is a multi-call tool loop that replays this
+		# turn's reasoning items. `all_turns` lets later loop iterations reuse
+		# that plan instead of deriving it again; live GPT-5.6 testing on
+		# 2026-07-17 reduced reused-step reasoning to approximately zero tokens.
+		# SimpleChat prunes reasoning items before each new user turn, so this
+		# reuse remains bounded to one product turn by construction.
+		reasoning_context="all_turns",
 		service_tier_env=OPENAI_SERVICE_TIER_ENV,
 	),
 	"voice_control": _LLMTierConfig(
@@ -362,6 +369,8 @@ def generate_structured_llm_response(
 		"service_tier": service_tier,
 		"store": STORE_OUTPUTS_SERVER_SIDE,
 	}
+	if tier_config.reasoning_context is not None:
+		create_kwargs["reasoning"]["context"] = tier_config.reasoning_context
 	if _supports_temperature(tier_config):
 		create_kwargs["temperature"] = TEMPERATURE
 	if tier_config.include_encrypted_reasoning:
@@ -543,16 +552,12 @@ def _sensitive_text_details(text: str) -> dict[str, Any]:
 def _supports_temperature(tier_config: _LLMTierConfig) -> bool:
 	"""Return whether the Responses request may include `temperature`.
 
-	The Responses API has a temperature parameter, but live GPT-5.4 calls reject
-	`temperature` when reasoning effort is enabled (`low` or higher). GPT-5.4
-	with effort `none` accepts it, which keeps RAG ingestion deterministic.
+	Live calls against GPT-5.4's 2026-03 snapshots and GPT-5.6 Terra/Luna on
+	2026-07-17 accepted `temperature` only with reasoning effort `none` and
+	returned HTTP 400 for enabled reasoning. The contract is therefore keyed to
+	effort rather than a model-family name.
 	"""
-	if (
-		tier_config.model.startswith(GPT_5_4_MODEL_PREFIX)
-		and tier_config.reasoning_effort != "none"
-	):
-		return False
-	return True
+	return tier_config.reasoning_effort == "none"
 
 
 def _service_tier_for_config(tier_config: _LLMTierConfig) -> str:
@@ -801,9 +806,8 @@ def _service_tier_cost_multiplier(service_tier: str | None) -> float:
 def _pricing_for_model(model: str) -> dict[str, float] | None:
 	if model in OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS:
 		return OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS[model]
-	# The pricing table contains nested prefixes ("gpt-5.4" and "gpt-5.4-mini"),
-	# so a fallback must use the longest matching prefix: an unpinned mini
-	# snapshot must never be costed at the non-mini rate.
+	# Historical pricing rows can contain nested model-family prefixes, so a
+	# fallback must use the longest match rather than insertion order.
 	best_prefix: str | None = None
 	for prefix in OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS:
 		if model.startswith(prefix + "-") and (
@@ -816,7 +820,7 @@ def _pricing_for_model(model: str) -> dict[str, float] | None:
 
 
 def reasoning_effort_for_model(model: str) -> str | None:
-	"""Return the configured reasoning effort for a pinned CARIS model."""
+	"""Return the configured reasoning effort for a CARIS model tier."""
 	for tier_config in _TIER_CONFIGS.values():
 		if model == tier_config.model:
 			return tier_config.reasoning_effort

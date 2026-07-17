@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from qa import generation
+from qa.config import GENERATOR_MODEL
 from qa.corpus import sample_case
 from qa.generation import (
 	build_generation_prompt,
@@ -67,7 +68,7 @@ class _Responses:
 			output_text=json.dumps(payload),
 			incomplete_details=None,
 			usage=_Usage(),
-			model="gpt-5.4-2026-03-05",
+			model=GENERATOR_MODEL,
 			service_tier="default",
 			id=f"resp_fixture_{len(self.calls)}",
 			reasoning={"effort": "high"},
@@ -104,8 +105,8 @@ def test_generation_schema_and_api_request_are_strict_and_auditable() -> None:
 	assert payload.turns[0].user_message == "Will OHIP cover this?"
 	assert metadata["usage"]["total_tokens"] == 30
 	assert metadata["attempt_count"] == 1
-	assert metadata["requested_model"] == "gpt-5.4-2026-03-05"
-	assert metadata["actual_model"] == "gpt-5.4-2026-03-05"
+	assert metadata["requested_model"] == GENERATOR_MODEL
+	assert metadata["actual_model"] == GENERATOR_MODEL
 	assert len(metadata["prompt"]["instructions_sha3_256"]) == 64
 	assert len(metadata["prompt"]["input_sha3_256"]) == 64
 
@@ -123,9 +124,8 @@ def test_generation_schema_and_api_request_are_strict_and_auditable() -> None:
 
 
 def test_temperature_is_sent_only_when_reasoning_effort_is_none(monkeypatch) -> None:
-	# GPT-5.4 rejects an explicit `temperature` once reasoning effort is
-	# enabled, so this must stay conditional even though production config is
-	# currently pinned to "high".
+	# The Responses API rejects an explicit `temperature` once reasoning effort
+	# is enabled, so this stays conditional even though QA uses "high".
 	responses = _Responses(deepcopy(GOOD_PAYLOAD))
 	monkeypatch.setattr(generation, "GENERATOR_REASONING_EFFORT", "none")
 

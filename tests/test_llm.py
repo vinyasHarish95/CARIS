@@ -16,6 +16,7 @@ from backend.llm import (
 	parse_strict_json_output,
 	strip_json_fences,
 )
+from config import RAG_INGESTION_LLM_MODEL, USER_FACING_LLM_MODEL
 
 
 def _fake_response(
@@ -208,7 +209,7 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 			"verbosity": "medium",
 		},
 		reasoning={
-			"context": "current_turn",
+			"context": "all_turns",
 			"effort": "low",
 		},
 		service_tier="default",
@@ -235,14 +236,14 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 
 	assert result.usage is not None
 	assert result.usage.tier == "user_facing"
-	assert result.usage.model == "gpt-5.4-2026-03-05"
+	assert result.usage.model == USER_FACING_LLM_MODEL
 	assert result.usage.schema_name == "t"
 	assert result.usage.response_id == "resp_123"
 	assert result.usage.response_status == "completed"
 	assert result.usage.incomplete_details is None
 	assert result.usage.reasoning_effort == "low"
 	assert result.usage.reasoning_effort_actual == "low"
-	assert result.usage.reasoning_context_actual == "current_turn"
+	assert result.usage.reasoning_context_actual == "all_turns"
 	assert result.usage.max_output_tokens_requested == 64
 	assert result.usage.max_output_tokens_actual == 64
 	assert result.usage.temperature_requested is None
@@ -310,26 +311,33 @@ def test_generate_structured_llm_response_preserves_zero_usage_fields(
 	assert result.usage.estimated_cost_usd == 0.0
 
 
-def test_pricing_for_model_prefers_exact_then_longest_prefix() -> None:
+def test_pricing_for_model_prefers_exact_then_longest_prefix(monkeypatch) -> None:
 	from values import OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS
 
-	# Pinned models hit their exact table entries.
-	assert (
-		llm_module._pricing_for_model("gpt-5.4-2026-03-05")
-		is OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.4-2026-03-05"]
+	assert llm_module._pricing_for_model("gpt-5.6-terra") is (
+		OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.6-terra"]
 	)
-	# An unpinned mini snapshot also matches the shorter "gpt-5.4" prefix, so the
-	# fallback must select the more specific mini pricing, not insertion order.
-	assert (
-		llm_module._pricing_for_model("gpt-5.4-mini-2026-06-01")
-		is OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.4-mini"]
+	assert llm_module._pricing_for_model("gpt-5.6-luna") is (
+		OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.6-luna"]
 	)
-	assert (
-		llm_module._pricing_for_model("gpt-5.4-2026-06-01")
-		is OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.4"]
+
+	base_pricing = {"input": 2.0, "cached_input": 0.2, "output": 12.0}
+	small_pricing = {"input": 1.0, "cached_input": 0.1, "output": 6.0}
+	monkeypatch.setattr(
+		llm_module,
+		"OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS",
+		{
+			"example-model": base_pricing,
+			"example-model-small": small_pricing,
+		},
 	)
+	# Nested historical families must use the longest prefix, not insertion order.
+	assert llm_module._pricing_for_model("example-model-small-2026-07-17") is (
+		small_pricing
+	)
+	assert llm_module._pricing_for_model("example-model-2026-07-17") is base_pricing
 	# Prefix matches require a "-" boundary; unrelated models stay unpriced.
-	assert llm_module._pricing_for_model("gpt-5.40-preview") is None
+	assert llm_module._pricing_for_model("example-modelish-preview") is None
 	assert llm_module._pricing_for_model("unknown-model") is None
 
 
@@ -420,7 +428,7 @@ def test_items_for_next_input_round_trips_reasoning_with_required_shape() -> Non
 	# Per OpenAI docs: reasoning items must be passed back with `type`, `id`,
 	# `summary`, `encrypted_content` intact; `id` is REQUIRED.
 	# Assistant messages must round-trip with `phase` preserved (dropping
-	# `phase` degrades GPT-5.4+ performance per the prompt-guidance docs).
+	# `phase` degrades reasoning-model performance per the prompt-guidance docs).
 	# Both commentary and final_answer messages are sent back; only `id` and
 	# `status` are stripped.
 	response = LLMStructuredResponse(
@@ -546,6 +554,7 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 	)
 
 	assert calls[0].get("include") == ["reasoning.encrypted_content"]
+	assert calls[0]["reasoning"] == {"effort": "low", "context": "all_turns"}
 	assert "temperature" not in calls[0]
 	assert calls[0]["service_tier"] == "priority"
 
@@ -569,6 +578,13 @@ def test_all_product_llm_tiers_default_to_priority(monkeypatch, tier) -> None:
 	)
 
 	assert calls[0]["service_tier"] == "priority"
+	if tier == "user_facing":
+		assert calls[0]["reasoning"] == {
+			"effort": "low",
+			"context": "all_turns",
+		}
+	else:
+		assert calls[0]["reasoning"] == {"effort": "none"}
 
 
 def test_user_facing_tier_honors_service_tier_env(monkeypatch) -> None:
@@ -619,7 +635,7 @@ def test_invalid_service_tier_env_is_rejected(monkeypatch) -> None:
 	assert calls == []
 
 
-def test_temperature_is_sent_for_non_5_4_models_that_support_it(monkeypatch) -> None:
+def test_temperature_is_omitted_when_reasoning_is_enabled(monkeypatch) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
 	calls = _install_fake_client(monkeypatch, response)
 	monkeypatch.setitem(
@@ -641,17 +657,17 @@ def test_temperature_is_sent_for_non_5_4_models_that_support_it(monkeypatch) -> 
 		max_output_tokens=64,
 	)
 
-	assert calls[0]["temperature"] == 0.0
+	assert "temperature" not in calls[0]
 
 
-def test_temperature_is_sent_for_gpt_5_4_when_reasoning_is_none(monkeypatch) -> None:
+def test_temperature_is_sent_when_reasoning_is_none(monkeypatch) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
 	calls = _install_fake_client(monkeypatch, response)
 	monkeypatch.setitem(
 		llm_module._TIER_CONFIGS,
 		"user_facing",
 		llm_module._LLMTierConfig(
-			model="gpt-5.4-2026-03-05",
+			model="example-reasoning-model",
 			reasoning_effort="none",
 			include_encrypted_reasoning=False,
 		),
@@ -753,7 +769,7 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 	assert result.usage.reasoning_effort_actual == "none"
 
 
-def test_generate_structured_llm_response_rag_ingestion_uses_mini_and_effort_none(
+def test_generate_structured_llm_response_rag_ingestion_uses_luna_and_effort_none(
 	monkeypatch,
 ) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
@@ -768,7 +784,7 @@ def test_generate_structured_llm_response_rag_ingestion_uses_mini_and_effort_non
 		max_output_tokens=64,
 	)
 
-	assert calls[0]["model"] == "gpt-5.4-mini-2026-03-17"
+	assert calls[0]["model"] == RAG_INGESTION_LLM_MODEL
 	assert calls[0]["reasoning"] == {"effort": "none"}
 
 

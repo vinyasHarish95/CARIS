@@ -13,6 +13,7 @@ from backend.admin_dashboard import (
 	resolve_dashboard_persona,
 	resolve_escalation_type_filter,
 )
+from config import RAG_INGESTION_LLM_MODEL, USER_FACING_LLM_MODEL
 
 
 def test_resolve_admin_time_window_defaults_for_missing_or_unknown_keys() -> None:
@@ -145,14 +146,14 @@ def test_compute_effective_filters_ignores_type_outside_view_lens() -> None:
 
 def test_model_usage_rows_aggregate_equivalent_model_effort_labels() -> None:
 	rows = [
-		("gpt-5.4-2026-03-05", None, 1, 10, 2, 3, 13, Decimal("0.010")),
-		("gpt-5.4-2026-03-05", "low", 2, 20, 4, 6, 26, Decimal("0.025")),
+		(USER_FACING_LLM_MODEL, None, 1, 10, 2, 3, 13, Decimal("0.010")),
+		(USER_FACING_LLM_MODEL, "low", 2, 20, 4, 6, 26, Decimal("0.025")),
 		("unknown-model", None, 5, 1, 0, 1, 2, None),
 	]
 
 	usage_rows = _model_usage_rows_from_raw(rows)
 
-	assert usage_rows[0].model == "gpt-5.4-2026-03-05 (low)"
+	assert usage_rows[0].model == f"{USER_FACING_LLM_MODEL} (low)"
 	assert usage_rows[0].call_count == 3
 	assert usage_rows[0].input_tokens == 30
 	assert usage_rows[0].cached_input_tokens == 6
@@ -163,9 +164,9 @@ def test_model_usage_rows_aggregate_equivalent_model_effort_labels() -> None:
 	assert usage_rows[1].estimated_cost_usd is None
 
 
-def test_model_label_infers_reasoning_effort_for_pinned_models() -> None:
-	assert _model_label("gpt-5.4-mini-2026-03-17", None) == (
-		"gpt-5.4-mini-2026-03-17 (none)"
+def test_model_label_infers_reasoning_effort_for_configured_models() -> None:
+	assert _model_label(RAG_INGESTION_LLM_MODEL, None) == (
+		f"{RAG_INGESTION_LLM_MODEL} (none)"
 	)
 	assert _model_label("custom-model", "  high ") == "custom-model (high)"
 	assert _model_label("", None) == "unknown"

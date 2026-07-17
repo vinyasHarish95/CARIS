@@ -2,11 +2,23 @@
 Static CARIS costing values.
 
 Pricing values are current standard OpenAI API rates per 1M tokens for the
-pinned models. Keep these synced with OpenAI pricing when models or rates
-change.
+configured models. Historical entries remain available so old observability
+rows and rollback releases can still be costed. Keep these synced with OpenAI
+pricing when models or rates change.
 """
 
 OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS: dict[str, dict[str, float]] = {
+	"gpt-5.6-terra": {
+		"input": 2.50,
+		"cached_input": 0.25,
+		"output": 15.00,
+	},
+	"gpt-5.6-luna": {
+		"input": 1.00,
+		"cached_input": 0.10,
+		"output": 6.00,
+	},
+	# Retained for historical observability rows and rollback releases.
 	"gpt-5.4": {
 		"input": 2.50,
 		"cached_input": 0.25,

@@ -648,7 +648,8 @@ def test_linked_initial_greeting_uses_first_name(monkeypatch) -> None:
 
 	assert greeting == (
 		"Hello, Evan. Welcome back to CARIS. This is not an emergency line, so "
-		"please call 911 instead if this is an emergency. How can CARIS help you?"
+		"please call 911 instead if this is an emergency. Feel free to speak in "
+		"any language. How can CARIS help you?"
 	)
 
 
@@ -671,6 +672,7 @@ def test_unlinked_initial_greeting_discloses_consent_before_chat() -> None:
 	assert "may store the transcript" in greeting
 	assert "enter your verification code followed by pound" in greeting
 	assert "Otherwise, to continue to chat with CARIS" in greeting
+	assert "Feel free to speak in any language." not in greeting
 	assert greeting.index("enter your verification code") < greeting.index("Otherwise")
 	assert "1 then pound" not in greeting
 
@@ -1300,7 +1302,10 @@ def test_repeated_acceptance_still_gets_audible_consent_confirmation(
 		)
 	]
 	assert spoken == [
-		("Thank you. How can CARIS help you?", {"waiting_task": None})
+		(
+			"Thank you. Feel free to speak in any language. How can CARIS help you?",
+			{"waiting_task": None},
+		)
 	]
 	assert events == [
 		(
@@ -1790,6 +1795,14 @@ def test_phone_prompts_cover_voice_only_modality() -> None:
 	assert "at most one question" in adapter_instructions
 	assert "very end" in adapter_instructions
 	assert "do not invent a new question" in adapter_instructions
+	assert (
+		"Write spoken_text in the same language as the canonical response"
+		in adapter_instructions
+	)
+
+	gate_instructions = phone_calls._VOICE_GATE_INSTRUCTIONS  # noqa: SLF001
+	assert "The transcript may be in any language" in gate_instructions
+	assert "judge utterance completeness by meaning" in gate_instructions
 
 
 def test_realtime_transcription_session_configures_phone_pcm(monkeypatch) -> None:

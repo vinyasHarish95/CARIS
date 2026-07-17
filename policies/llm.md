@@ -58,18 +58,18 @@ browser TTS remains non-streaming and continues to use
 
 | Tier | Model | Reasoning effort | Used for |
 | --- | --- | --- | --- |
-| `rag_ingestion` | `gpt-5.4-mini-2026-03-17` | `"none"` | Offline chunk QA/completion generation. |
-| `user_facing` | `gpt-5.4-2026-03-05` | `"low"` | SimpleChat and future user-facing or agentic flows. |
-| `voice_control` | `gpt-5.4-mini-2026-03-17` | `"none"` | Phone-call turn-boundary and consent gating. |
-| `voice_response` | `gpt-5.4-mini-2026-03-17` | `"none"` | Phone-ready response adaptation after canonical SimpleChat turns. |
+| `rag_ingestion` | `gpt-5.6-luna` | `"none"` | Offline chunk QA/completion generation. |
+| `user_facing` | `gpt-5.6-terra` | `"low"` | SimpleChat and future user-facing or agentic flows. |
+| `voice_control` | `gpt-5.6-luna` | `"none"` | Phone-call turn-boundary and consent gating. |
+| `voice_response` | `gpt-5.6-luna` | `"none"` | Phone-ready response adaptation after canonical SimpleChat turns. |
 
-RAG ingestion is fixed-input structured generation, so it uses the cheaper mini
-model with no reasoning. User-facing chat uses GPT-5.4 with low reasoning to
+RAG ingestion is fixed-input structured generation, so it uses the cheaper Luna
+tier with no reasoning. User-facing chat uses GPT-5.6 Terra with low reasoning to
 reduce patient-visible turn latency while retaining reasoning support for
 multi-step tool use.
 Phone-call gating, consent classification, and response adaptation are
 strict-schema, bounded transformations around the canonical SimpleChat turn, so
-they use the cheaper mini model with no reasoning.
+they use the cheaper Luna tier with no reasoning.
 
 Model names live in `config.py`; tier behavior lives in `backend/llm.py`.
 Changing either is a policy change and this file must be updated in the same
@@ -81,8 +81,13 @@ voice-specific tiers above, are configured in
 `config.py` / `backend/llm.py`, and must be routed through
 `generate_structured_llm_response` with strict schemas.
 
-CARIS intentionally remains pinned to the GPT-5.4 series even though OpenAI's
-latest-model guidance highlights newer GPT-5.5 models because GPT-5.5 is built on a newer pretrained base model, so its behavior may not be as predictable as the GPT-5.x up to 5.4 series. Moving to GPT-5.5 is a task and test for another day.
+CARIS uses the published GPT-5.6 capability-tier aliases: `gpt-5.6-terra` for
+user-facing work and `gpt-5.6-luna` for the no-reasoning tiers. GPT-5.6 names
+Sol, Terra, and Luna as durable capability tiers that advance on their own
+cadence, and the model pages publish the tier aliases without separate dated
+identifiers. GPT-5.6 is the second generation built on the GPT-5.5 pretraining
+line, addressing the base-model predictability concern that applied to the
+first GPT-5.5 generation.
 
 All four production tiers set OpenAI `service_tier` from
 `CARIS_OPENAI_SERVICE_TIER`. The default is `"priority"`; allowed runtime values
@@ -113,10 +118,10 @@ for patient-facing reliability while still allowing deployment-specific tuning.
   `CARIS_OPENAI_SERVICE_TIER` and defaults to `"priority"`. The isolated
   non-user-facing `qa/` generator remains on `"default"`.
 
-For models that support `temperature`, `backend.llm` sets `temperature: 0.0`.
-Current GPT-5.4 models accept it only when `reasoning.effort` is `"none"`;
-with reasoning enabled (`"low"` or higher), the API rejects `temperature`, so
-CARIS omits it for those requests.
+`backend.llm` sets `temperature: 0.0` only when `reasoning.effort` is `"none"`.
+Live GPT-5.6 Terra and Luna requests verified on July 17, 2026 accept it at
+effort `"none"` and reject it when reasoning is enabled, so CARIS keys this
+behavior to reasoning effort rather than model family.
 
 Free-form text outputs are not allowed. If a caller needs prose, wrap it in a
 strict schema field and unwrap after validation.
@@ -131,6 +136,15 @@ For `user_facing` calls, `backend.llm` requests
 `items_for_next_input` preserves replayable reasoning items with `type`, `id`,
 `summary`, and `encrypted_content`. A reasoning item missing `id` or
 `encrypted_content` is dropped rather than sent in a malformed follow-up.
+
+`user_facing` calls explicitly set `reasoning.context: "all_turns"`. A
+SimpleChat product turn is a tool loop whose later API calls replay reasoning
+items produced earlier in that same turn; `all_turns` allows the model to reuse
+that work instead of reconstructing it on each tool iteration. SimpleChat still
+removes reasoning items at the start of every new user turn, so the reuse is
+bounded to the current product turn. Cross-turn reasoning persistence is not
+part of the design. Single-shot ingestion and voice tiers omit the context
+field.
 
 Assistant messages are replayed as assistant messages with `phase` preserved
 when present. Preserve `phase: "commentary"` and `phase: "final_answer"` exactly;
@@ -195,16 +209,16 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/guides/structured-outputs>
 - Latest model guide:
   <https://developers.openai.com/api/docs/guides/latest-model>
-- GPT-5.5 model reference:
-  <https://developers.openai.com/api/docs/models/gpt-5.5>
+- GPT-5.6 launch and durable capability-tier design:
+  <https://openai.com/index/gpt-5-6/>
 - Prompt guidance and `phase`:
   <https://developers.openai.com/api/docs/guides/prompt-guidance>
 - Priority processing:
   <https://developers.openai.com/api/docs/guides/priority-processing>
-- GPT-5.4 model reference:
-  <https://developers.openai.com/api/docs/models/gpt-5.4>
-- GPT-5.4 mini model reference:
-  <https://developers.openai.com/api/docs/models/gpt-5.4-mini>
+- GPT-5.6 Terra model reference:
+  <https://developers.openai.com/api/docs/models/gpt-5.6-terra>
+- GPT-5.6 Luna model reference:
+  <https://developers.openai.com/api/docs/models/gpt-5.6-luna>
 - gpt-4o-transcribe model reference:
   <https://developers.openai.com/api/docs/models/gpt-4o-transcribe>
 - Speech-to-text guide (transcription endpoint, formats, size cap):

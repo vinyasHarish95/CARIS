@@ -51,7 +51,7 @@ the original design document, not an input any code reads. See
 when a newer PDF checkpoint arrives.
 
 Generation deliberately sends the complete persona, seed, and modifier
-catalogs to GPT-5.4, then repeats the selected entries and both rung fields. This
+catalogs to GPT-5.6, then repeats the selected entries and both rung fields. This
 preserves the corpus methodology at the cost of a large prompt; use `--dry-run`
 to inspect the estimate before sending it.
 
@@ -207,14 +207,14 @@ uv run python -m pytest qa/tests -q
 
 These integration tests do not intentionally call the live chat model. Bootstrap
 can still incur embedding/generation cost if the shared product corpus is absent
-and must be ingested. Live generator and real GPT-5.4 SimpleChat smoke runs
+and must be ingested. Live generator and real GPT-5.6 SimpleChat smoke runs
 should remain deliberate, small manual checks.
 
 ## Package layout
 
 ```text
 qa/
-  config.py       pinned QA model and runtime constants
+  config.py       QA model and runtime constants
   corpus.py       validated corpus loading, rendering, and sampling
   db.py           schema isolation, corpus projection, bootstrap, reset
   models.py       strict generated-case contracts

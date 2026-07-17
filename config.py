@@ -3,23 +3,23 @@
 Four generative LLM model tiers are used; see `policies/llm.md`:
 
 - `RAG_INGESTION_LLM_MODEL` powers offline RAG augmentation (chunk QA and
-  completion generation). Pinned to mini with reasoning effort `none`.
+  completion generation). Uses the Luna tier with reasoning effort `none`.
 - `USER_FACING_LLM_MODEL` powers SimpleChat and any future user-facing /
   agentic flow. Reasoning effort `low`.
 - `VOICE_CONTROL_LLM_MODEL` powers phone-call turn-boundary decisions.
 - `VOICE_RESPONSE_LLM_MODEL` powers phone-ready response adaptation.
 
-The GPT-5.4 pin is deliberate; see `policies/llm.md` before changing model
-series.
+CARIS uses GPT-5.6 capability-tier aliases; see `policies/llm.md` for the
+alias-over-snapshot rationale.
 """
 
 EMBEDDING_MODEL: str = "text-embedding-3-large"
 EMBEDDING_MODEL_SLUG: str = f"openai/{EMBEDDING_MODEL}"
 
-RAG_INGESTION_LLM_MODEL: str = "gpt-5.4-mini-2026-03-17"
-USER_FACING_LLM_MODEL: str = "gpt-5.4-2026-03-05"
-VOICE_CONTROL_LLM_MODEL: str = "gpt-5.4-mini-2026-03-17"
-VOICE_RESPONSE_LLM_MODEL: str = "gpt-5.4-mini-2026-03-17"
+RAG_INGESTION_LLM_MODEL: str = "gpt-5.6-luna"
+USER_FACING_LLM_MODEL: str = "gpt-5.6-terra"
+VOICE_CONTROL_LLM_MODEL: str = "gpt-5.6-luna"
+VOICE_RESPONSE_LLM_MODEL: str = "gpt-5.6-luna"
 
 # Speech-to-text transcription model for chat voice input. Transcription is not
 # a generative completion call; see policies/llm.md and design_docs/stt.md.
@@ -28,10 +28,8 @@ REALTIME_TRANSCRIPTION_MODEL: str = "gpt-realtime-whisper"
 
 # Text-to-speech model/voice for reading CARIS responses aloud. TTS is not a
 # generative completion call; see policies/llm.md and design_docs/tts.md.
-# Deliberately the unpinned alias rather than a dated snapshot: a published
-# snapshot has already been deprecated once, so pinning invites deprecation
-# churn, and TTS rendering (unlike the pinned generative tiers) is not
-# correctness-load-bearing.
+# The published alias avoids deprecation churn from short-lived dated
+# identifiers; TTS rendering is also not correctness-load-bearing.
 TTS_MODEL: str = "gpt-4o-mini-tts"
 TTS_VOICE: str = "marin"
 # OpenAI speech supports speed values from 0.25 to 4.0. CARIS uses a modest

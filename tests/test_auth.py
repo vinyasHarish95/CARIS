@@ -43,7 +43,11 @@ from backend.rag import (
 	initialize_observability_schema,
 )
 from backend.simple_chat import SimpleChatService
-from config import USER_DATA_CONSENT_TEXT, USER_DATA_CONSENT_VERSION
+from config import (
+	USER_DATA_CONSENT_TEXT,
+	USER_DATA_CONSENT_VERSION,
+	USER_FACING_LLM_MODEL,
+)
 from version import CARIS_VERSION
 
 
@@ -632,7 +636,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 					}
 				),
 				usage=LLMUsage(
-					model="gpt-5.4-2026-03-05",
+					model=USER_FACING_LLM_MODEL,
 					input_tokens=154737,
 					output_tokens=6069,
 					total_tokens=160806,
@@ -772,7 +776,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"Avg Agreement (0-100)" in admin_response.data
 		assert b"Avg Latency (s)" in admin_response.data
 		assert b"Images in Responses" in admin_response.data
-		assert b"gpt-5.4-2026-03-05 (low)" in admin_response.data
+		assert f"{USER_FACING_LLM_MODEL} (low)".encode() in admin_response.data
 		assert b'const scoreLabels = ["0-19", "20-39"' in admin_response.data
 		assert b'"N/A", "<.50", ".50-.69", ".70-.84", ".85-1.00"' in admin_response.data
 		assert b"bucketPercents" in admin_response.data

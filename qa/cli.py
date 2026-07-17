@@ -130,7 +130,7 @@ def generate_command(
 		return
 	_bootstrap(run_id)
 	console.print(
-		"[yellow]Generating one case with live GPT-5.4; this sends the full QA "
+		"[yellow]Generating one case with live GPT-5.6; this sends the full QA "
 		"catalog prompt and incurs API cost.[/yellow]"
 	)
 	try:
@@ -214,8 +214,8 @@ def run_command(
 			return
 		_bootstrap(run_id)
 		console.print(
-			"[yellow]Generating a live GPT-5.4 case, then running its turns through "
-			"real GPT-5.4 + embeddings. API cost will be incurred.[/yellow]"
+			"[yellow]Generating a live GPT-5.6 case, then running its turns through "
+			"real GPT-5.6 + embeddings. API cost will be incurred.[/yellow]"
 		)
 		try:
 			with console.status("Generating case..."):
@@ -239,7 +239,7 @@ def run_command(
 				{
 					"case_id": case_id,
 					"turn_count": len(case["turns"]),
-					"execution": "would use real SimpleChat, RAG embeddings, and GPT-5.4",
+					"execution": "would use real SimpleChat, RAG embeddings, and GPT-5.6",
 					"sent": False,
 				},
 				title="Execution dry run",

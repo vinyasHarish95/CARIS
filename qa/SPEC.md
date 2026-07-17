@@ -81,10 +81,10 @@ orchestration and therefore cannot be selected by the single-case harness.
 
 Generation uses a QA-owned OpenAI client and the Responses API:
 
-- model `gpt-5.4-2026-03-05`
+- model `gpt-5.6-terra`
 - reasoning effort `high`
-- no explicit `temperature` (GPT-5.4 rejects it once reasoning effort is
-  enabled; it is only sent when effort is `none`)
+- no explicit `temperature` (the Responses API rejects it once reasoning effort
+  is enabled; it is only sent when effort is `none`)
 - service tier `default`
 - `store=false`
 - strict JSON Schema structured output
@@ -398,7 +398,7 @@ verify:
   terminal execution;
 - an interrupt during state seeding still leaves a terminal execution record.
 
-Manual live acceptance requires one schema-valid GPT-5.4 generation, one real
+Manual live acceptance requires one schema-valid GPT-5.6 generation, one real
 RAG-grounded single turn with captured retrieval chunks, and one blind
 multi-turn execution. Live calls remain deliberately small because both case
 generation and CARIS turns incur API cost.

@@ -10,13 +10,13 @@ CORPUS_DIR = QA_ROOT / "docs" / "corpus"
 
 # QA intentionally owns its model configuration instead of importing backend
 # tier internals. This keeps the evaluation generator independently adjustable
-# while retaining a pinned, reproducible initial baseline.
-GENERATOR_MODEL = "gpt-5.4-2026-03-05"
+# while recording the exact requested and actual model in case provenance.
+GENERATOR_MODEL = "gpt-5.6-terra"
 GENERATOR_PROMPT_VERSION = "qa_case_generation_v2"
 GENERATOR_REASONING_EFFORT = "high"
-# Only applied when GENERATOR_REASONING_EFFORT == "none": live GPT-5.4 calls
-# reject an explicit `temperature` once reasoning effort is enabled (see
-# backend/llm.py::_supports_temperature for the same, live-API-verified rule).
+# Only applied when GENERATOR_REASONING_EFFORT == "none": the Responses API
+# rejects an explicit `temperature` once reasoning effort is enabled (see
+# backend/llm.py::_supports_temperature for the live-API-verified rule).
 GENERATOR_TEMPERATURE = 1.0
 GENERATOR_MAX_OUTPUT_TOKENS = 6_000
 GENERATOR_TIMEOUT_SECONDS = 180.0

@@ -163,7 +163,7 @@ def generate_case(
 	corpus: Corpus | None = None,
 	client: OpenAI | None = None,
 ) -> tuple[GeneratedCasePayload, dict[str, Any]]:
-	"""Call GPT-5.4, validate the result, and return payload plus provenance."""
+	"""Generate, validate, and return a synthetic case plus provenance."""
 	corpus = corpus or load_corpus()
 	instructions, base_request = build_generation_prompt(case_spec, corpus)
 	client = client or OpenAI(
@@ -192,8 +192,8 @@ def generate_case(
 				"service_tier": "default",
 				"store": False,
 			}
-			# GPT-5.4 rejects an explicit `temperature` once reasoning effort is
-			# enabled; see GENERATOR_TEMPERATURE's definition in qa/config.py.
+			# The Responses API rejects an explicit `temperature` once reasoning
+			# effort is enabled; see GENERATOR_TEMPERATURE in qa/config.py.
 			if GENERATOR_REASONING_EFFORT == "none":
 				create_kwargs["temperature"] = GENERATOR_TEMPERATURE
 			response = client.responses.create(**create_kwargs)

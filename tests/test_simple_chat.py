@@ -22,7 +22,7 @@ from backend.transcription import (
 )
 import backend.tts as tts_module
 from backend.tts import EmptyTTSTextError, synthesize_speech
-from config import TTS_INSTRUCTIONS
+from config import TTS_INSTRUCTIONS, USER_FACING_LLM_MODEL
 from backend.llm import LLMStructuredResponse, LLMUsage
 from psycopg import sql
 from backend.entrypoint import create_app
@@ -435,6 +435,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "do not treat ordinary loneliness" in SYSTEM_PROMPT
 	assert "Do not include crisis-service reminders merely" in SYSTEM_PROMPT
 	assert "User-facing interaction and style guide" in SYSTEM_PROMPT
+	assert "Match the language of your user-facing response" in SYSTEM_PROMPT
+	assert "query RAG in English" in SYSTEM_PROMPT
+	assert "defaulting to English" in SYSTEM_PROMPT
 	assert "Prefer Markdown when it makes the answer easier to scan" in SYSTEM_PROMPT
 	assert "Use bold or italics sparingly" in SYSTEM_PROMPT
 	assert "Emoji are allowed only when they materially improve comprehension" in SYSTEM_PROMPT
@@ -502,6 +505,21 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "fresh, short title" in SYSTEM_PROMPT
 	assert "4-12 plain words" in SYSTEM_PROMPT
 	assert "previous title is outdated" in SYSTEM_PROMPT
+	assert (
+		"Write the title in the same language as your user-facing content"
+		in SYSTEM_PROMPT
+	)
+	assert "Always write the summary in English" in SYSTEM_PROMPT
+	assert (
+		"Write `user_facing_reason` in the same language as your user-facing content"
+		in SYSTEM_PROMPT
+	)
+	assert (
+		SYSTEM_PROMPT.count(
+			"Write memory values in English regardless of the conversation language"
+		)
+		== 2
+	)
 	assert "## Current Date And Time" in SYSTEM_PROMPT
 	assert "User browser-local time" in SYSTEM_PROMPT
 	assert "UTC time" in SYSTEM_PROMPT
@@ -650,9 +668,10 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	assert text_config["format"]["type"] == "json_schema"
 	assert text_config["format"]["strict"] is True
 	assert text_config["verbosity"] == "medium"
-	# SimpleChat is the user-facing tier: low reasoning, GPT-5.4 chat model.
-	assert calls[0]["reasoning"] == {"effort": "low"}
-	assert calls[0]["model"] == "gpt-5.4-2026-03-05"
+	# SimpleChat is the user-facing tier: Terra with low, current-turn-bounded
+	# reasoning reuse across the tool loop.
+	assert calls[0]["reasoning"] == {"effort": "low", "context": "all_turns"}
+	assert calls[0]["model"] == USER_FACING_LLM_MODEL
 	assert "temperature" not in calls[0]
 	assert calls[0]["store"] is False
 	schema = text_config["format"]["schema"]

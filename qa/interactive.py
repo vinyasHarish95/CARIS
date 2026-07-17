@@ -169,7 +169,7 @@ def _generate_interactive(corpus: Corpus, *, execute: bool) -> None:
 	if case_spec is None:
 		return
 	message = (
-		"This will call live GPT-5.4 to generate the case"
+		"This will call live GPT-5.6 to generate the case"
 		+ (
 			" and then call the real CARIS model/embeddings for every turn."
 			if execute

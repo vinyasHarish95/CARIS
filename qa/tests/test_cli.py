@@ -251,7 +251,7 @@ def test_stored_execution_dry_run_only_activates_existing_run(monkeypatch) -> No
 		{
 			"case_id": "0" * 32,
 			"turn_count": 2,
-			"execution": "would use real SimpleChat, RAG embeddings, and GPT-5.4",
+			"execution": "would use real SimpleChat, RAG embeddings, and GPT-5.6",
 			"sent": False,
 		}
 	]

@@ -3672,7 +3672,7 @@ class VoiceMediaSession:
 			},
 		)
 		acknowledgement = await self._speak_mandatory_prompt(
-			"Thank you. How can CARIS help you?",
+			"Thank you. Feel free to speak in any language. How can CARIS help you?",
 			waiting_task=waiting_task,
 		)
 		if acknowledgement is not None:
@@ -3737,11 +3737,13 @@ class VoiceMediaSession:
 				return (
 					f"Hello, {first_name}. Welcome back to CARIS. This is not an "
 					"emergency line, so please call 911 instead if this is an "
-					"emergency. How can CARIS help you?"
+					"emergency. Feel free to speak in any language. How can CARIS "
+					"help you?"
 				)
 			return (
 				"Hello, welcome to CARIS. This is not an emergency line, so please "
-				"call 911 instead if this is an emergency. How can CARIS help you?"
+				"call 911 instead if this is an emergency. Feel free to speak in "
+				"any language. How can CARIS help you?"
 			)
 		if self.session.details.get("linked_account_requires_current_consent"):
 			return (
@@ -4768,6 +4770,8 @@ def _is_hex_id(value: str | None) -> bool:
 
 _VOICE_GATE_INSTRUCTIONS = (
 	"Decide whether a phone caller has completed a formulated utterance. "
+	"The transcript may be in any language; judge utterance completeness by "
+	"meaning, the same way in any language. "
 	"Be patient with pauses and slow speech. If the caller is clearly still "
 	"forming the utterance, return incomplete with an empty clarifying_prompt so "
 	"CARIS does not interrupt. Use unclear only when a brief prompt would help "
@@ -4816,6 +4820,8 @@ _VOICE_RESPONSE_INSTRUCTIONS = (
 	"are easy to follow by ear, and keep routine answers brief enough to hear "
 	"without fatigue. Keep at most one question from the canonical response, "
 	"placed at the very end of the spoken text; do not invent a new question. "
+	"Write spoken_text in the same language as the canonical response; never "
+	"translate the response into a different language. "
 	"Return strict JSON only."
 )
 

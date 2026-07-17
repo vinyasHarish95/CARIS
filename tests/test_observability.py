@@ -32,6 +32,7 @@ from backend.rag import (
 )
 from backend.rag.pdf_assets import PdfChunkPageSource, PdfImageAsset, PdfRenderedPage
 from backend.simple_chat import SimpleChatService, SimpleChatToolDispatcher
+from config import USER_FACING_LLM_MODEL
 from version import CARIS_VERSION
 
 
@@ -560,7 +561,7 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 			llm_responder=lambda messages: LLMStructuredResponse(
 				output_text=next(responses),
 				usage=LLMUsage(
-					model="gpt-5.4-2026-03-05",
+					model=USER_FACING_LLM_MODEL,
 					input_tokens=100,
 					cached_input_tokens=10,
 					output_tokens=25,
@@ -673,15 +674,17 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert dashboard.summary.total_output_tokens == 75
 		assert dashboard.summary.total_tokens == 375
 		assert dashboard.summary.total_estimated_cost_usd == pytest.approx(0.003)
-		assert dashboard.model_usage[0].model == "gpt-5.4-2026-03-05 (low)"
+		assert dashboard.model_usage[0].model == f"{USER_FACING_LLM_MODEL} (low)"
 		assert dashboard.model_usage[0].call_count == 3
 		assert dashboard.costly_turns[0].total_tokens == 375
-		assert dashboard.costly_turns[0].models == ["gpt-5.4-2026-03-05 (low)"]
+		assert dashboard.costly_turns[0].models == [
+			f"{USER_FACING_LLM_MODEL} (low)"
+		]
 		assert dashboard.charts.model_usage["labels"] == [
 			dashboard.activity_days[0].day.isoformat()
 		]
 		assert dashboard.charts.model_usage["datasets"][0]["label"] == (
-			"gpt-5.4-2026-03-05"
+			USER_FACING_LLM_MODEL
 		)
 		assert dashboard.charts.model_usage["datasets"][0]["data"][0] == (
 			pytest.approx(0.003)

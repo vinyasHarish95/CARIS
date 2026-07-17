@@ -235,14 +235,14 @@ dashboard-consumed payload includes:
 		"calls": [
 			{
 				"tier": "user_facing",
-				"model": "gpt-5.4-2026-03-05",
+				"model": "gpt-5.6-terra",
 				"schema_name": "simple_chat_tool",
 				"response_id": "resp_...",
 				"response_status": "completed",
 				"incomplete_details": null,
 				"reasoning_effort": "low",
 				"reasoning_effort_actual": "low",
-				"reasoning_context_actual": "current_turn",
+				"reasoning_context_actual": "all_turns",
 				"max_output_tokens_requested": 8192,
 				"max_output_tokens_actual": 8192,
 				"temperature_requested": null,

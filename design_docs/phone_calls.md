@@ -286,7 +286,8 @@ context, for example:
 
 ```text
 Hello, <first name>. Welcome back to CARIS. This is not an emergency line, so
-please call 911 instead if this is an emergency. How can CARIS help you?
+please call 911 instead if this is an emergency. Feel free to speak in any
+language. How can CARIS help you?
 ```
 
 For an unlinked caller:
@@ -328,6 +329,23 @@ If the caller repeats an accepted consent phrase while classification or the
 acknowledgement is still in progress, CARIS recognizes the queued repeat as
 consent control input after the acknowledgement and does not submit it as the
 first anonymous SimpleChat turn. A later question remains a normal turn.
+
+## Language support
+
+The opening greeting, safety disclosure, consent flow, and static control and
+error prompts remain in English under the working assumption that GTA TJR
+callers have at least minimal English. Linked callers hear "Feel free to speak
+in any language" before the greeting's final question, and callers who accept
+the non-personalized consent flow hear the same sentence in the
+acknowledgement. It is deliberately absent from the pre-consent unlinked
+greeting because consent classification follows the English-first flow.
+
+Substantive conversation turns follow SimpleChat's per-turn language rule:
+CARIS answers in the language of the caller's latest turn, while RAG, tool use,
+monitoring, summaries, and memory remain in English. The spoken-response
+adapter preserves the canonical response's language and TTS speaks that adapted
+text. Consent classification continues to expect the English-first consent
+flow.
 
 ## One call, one chat
 
@@ -459,8 +477,8 @@ Default behavior:
 
 The completion gate is a generative LLM call and must go through
 `backend.llm.generate_structured_llm_response` with a strict JSON schema. It uses
-a voice-control tier based on a pinned GPT-5.4 mini snapshot so frequent gate
-checks do not use the full patient-facing model.
+the configured GPT-5.6 Luna voice-control tier so frequent gate checks do not
+use the full patient-facing model.
 
 ---
 
@@ -562,9 +580,9 @@ Adapter rules:
   canonical response did not ask.
 
 This is a generative LLM call and must go through
-`backend.llm.generate_structured_llm_response` with a strict schema. It uses a
-voice-response tier based on a pinned GPT-5.4 mini snapshot unless evaluation
-shows the full user-facing model is needed.
+`backend.llm.generate_structured_llm_response` with a strict schema. It uses the
+configured GPT-5.6 Luna voice-response tier unless evaluation shows the full
+user-facing model is needed.
 
 ---
 
@@ -912,7 +930,8 @@ background noise, and pauses materially affect STT and turn taking.
 
 - Human transfer to a clinic or study staff line.
 - Outbound calls or reminders.
-- Multilingual call flows and interpreter guidance.
+- Localized greeting, consent, disclosure, and control prompts, plus interpreter
+  guidance.
 - User-selectable voice and speaking-speed preferences.
 - A formal voice-call evaluation set with older-adult telephony recordings,
   consented for testing.

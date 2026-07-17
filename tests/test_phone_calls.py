@@ -4588,6 +4588,30 @@ def test_spoken_phrase_groups_preserve_decimals_and_pack_sentences(monkeypatch) 
 	]
 
 
+def test_spoken_phrase_groups_split_cjk_sentences_without_whitespace(
+	monkeypatch,
+) -> None:
+	# CJK writing puts no space after a sentence terminator, so fullwidth
+	# terminators must split on their own or a language-matched spoken response
+	# would become one unsplittable TTS group with all-or-nothing barge-in.
+	cjk_text = "请按时服药。饭后休息一下。有问题请联系护士。"
+	assert list(phone_calls._iter_spoken_phrase_groups(cjk_text)) == [
+		(cjk_text, len(cjk_text))
+	]
+	monkeypatch.setattr(phone_calls, "SPOKEN_PHRASE_GROUP_MAX_CHARS", 10)
+	assert list(phone_calls._iter_spoken_phrase_groups(cjk_text)) == [
+		("请按时服药。", 6),
+		("饭后休息一下。", 13),
+		("有问题请联系护士。", 22),
+	]
+	mixed_text = "Take 1.5 tablets. 每天两次。Then rest."
+	monkeypatch.setattr(phone_calls, "SPOKEN_PHRASE_GROUP_MAX_CHARS", 20)
+	assert list(phone_calls._iter_spoken_phrase_groups(mixed_text)) == [
+		("Take 1.5 tablets.", 18),
+		("每天两次。Then rest.", len(mixed_text)),
+	]
+
+
 def test_speak_interruption_reports_pure_delivered_prefix(monkeypatch) -> None:
 	class FakeWebSocket:
 		def __init__(self):

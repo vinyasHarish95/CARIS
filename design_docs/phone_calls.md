@@ -343,9 +343,10 @@ greeting because consent classification follows the English-first flow.
 Substantive conversation turns follow SimpleChat's per-turn language rule:
 CARIS answers in the language of the caller's latest turn, while RAG, tool use,
 monitoring, summaries, and memory remain in English. The spoken-response
-adapter preserves the canonical response's language and TTS speaks that adapted
-text. Consent classification continues to expect the English-first consent
-flow.
+adapter preserves the canonical response's language, TTS speaks that adapted
+text, and playback phrase grouping recognizes fullwidth CJK sentence
+terminators, which end sentences without trailing whitespace, so
+sentence-aligned barge-in tracking holds for those languages.
 
 ## One call, one chat
 
@@ -891,7 +892,8 @@ Focused coverage should include:
 - accepted-consent acknowledgement when the caller repeats consent while the
   classifier is still running, including queued-audio behavior during the
   mandatory acknowledgement;
-- spoken phrase grouping, including decimals that must not split sentences;
+- spoken phrase grouping, including decimals that must not split sentences and
+  fullwidth CJK terminators that split without trailing whitespace;
 - media transport inactivity detection and malformed-frame tolerance;
 - a live realtime transcription session smoke test, so the provider contract
   cannot silently regress to fallback-only STT;

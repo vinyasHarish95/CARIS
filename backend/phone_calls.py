@@ -4644,14 +4644,17 @@ def _cancel_tts_queue_stream(
 def _iter_spoken_phrase_groups(text: str) -> Iterable[tuple[str, int]]:
 	"""Yield sentence-aligned TTS groups with their end offsets in ``text``.
 
-	Sentences split only at terminator runs followed by whitespace or the end of
-	the text, so decimals such as "1.5" and dotted abbreviations inside a word
-	run stay in one piece. Consecutive sentences are packed up to
+	ASCII sentences split only at terminator runs followed by whitespace or the
+	end of the text, so decimals such as "1.5" and dotted abbreviations inside a
+	word run stay in one piece. Fullwidth CJK terminators split without a
+	whitespace requirement because CJK writing puts no space after a sentence,
+	so language-matched spoken responses keep sentence-aligned grouping and
+	barge-in offsets. Consecutive sentences are packed up to
 	SPOKEN_PHRASE_GROUP_MAX_CHARS per TTS request to limit inter-request silence
 	while keeping delivered-prefix tracking sentence-aligned.
 	"""
 	boundaries: list[int] = []
-	for match in re.finditer(r"[.!?;:]+(?=\s|$)", text):
+	for match in re.finditer(r"[.!?;:]+(?=\s|$)|[。！？；：]+", text):
 		end = match.end()
 		while end < len(text) and text[end].isspace():
 			end += 1

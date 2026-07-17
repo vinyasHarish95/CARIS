@@ -436,6 +436,8 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "Do not include crisis-service reminders merely" in SYSTEM_PROMPT
 	assert "User-facing interaction and style guide" in SYSTEM_PROMPT
 	assert "Match the language of your user-facing response" in SYSTEM_PROMPT
+	assert "Judge the language from the user's actual words only" in SYSTEM_PROMPT
+	assert "never change the response language" in SYSTEM_PROMPT
 	assert "query RAG in English" in SYSTEM_PROMPT
 	assert "defaulting to English" in SYSTEM_PROMPT
 	assert "Prefer Markdown when it makes the answer easier to scan" in SYSTEM_PROMPT
@@ -5170,6 +5172,8 @@ def test_spoken_text_for_tts_strips_markup_and_markers() -> None:
 def test_cap_spoken_text_prefers_sentence_boundary() -> None:
 	assert simple_chat_module._cap_spoken_text("One. Two. Three.", 100) == "One. Two. Three."  # noqa: SLF001
 	assert simple_chat_module._cap_spoken_text("One. Two. Three.", 9) == "One. Two."  # noqa: SLF001
+	# Fullwidth CJK terminators count without a trailing space.
+	assert simple_chat_module._cap_spoken_text("请按时服药。饭后休息一下。", 8) == "请按时服药。"  # noqa: SLF001
 
 
 def test_service_synthesize_logs_metadata_not_audio(monkeypatch) -> None:

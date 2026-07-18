@@ -18,6 +18,8 @@ from backend.rag.pdf_assets import (
 	_page_asset_id,
 	_parse_extracted_image_id,
 	build_pdf_visual_asset,
+	count_pdf_pages,
+	render_pdf_page_image,
 )
 
 
@@ -130,6 +132,84 @@ def test_render_pdf_page_to_png_preserves_fractional_scale(monkeypatch) -> None:
 	assert width == 2
 	assert height == 1
 	assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_render_pdf_page_image_returns_ingestion_ready_png(
+	monkeypatch,
+	tmp_path: Path,
+) -> None:
+	source_path = tmp_path / "source.pdf"
+	source_path.write_bytes(b"pdf")
+	calls = []
+
+	def fake_render(path, page_number, scale):
+		calls.append((path, page_number, scale))
+		return b"\x89PNG\r\n\x1a\npage", 800, 1000
+
+	monkeypatch.setattr(
+		pdf_assets_module,
+		"_render_pdf_page_to_png",
+		fake_render,
+	)
+
+	image = render_pdf_page_image(source_path, 3, 1.5)
+
+	assert calls == [(source_path, 3, 1.5)]
+	assert image.page_number == 3
+	assert image.mime_type == "image/png"
+	assert image.data.startswith(b"\x89PNG")
+	assert image.width == 800
+	assert image.height == 1000
+	assert image.scale == 1.5
+
+
+def test_count_pdf_pages_uses_pdfium_page_count(monkeypatch, tmp_path: Path) -> None:
+	source_path = tmp_path / "source.pdf"
+	source_path.write_bytes(b"pdf")
+	calls = []
+
+	def fake_count(path):
+		calls.append(path)
+		return 7
+
+	monkeypatch.setattr(
+		pdf_assets_module,
+		"_count_pdf_pages_with_pdfium",
+		fake_count,
+	)
+
+	assert count_pdf_pages(source_path) == 7
+	assert calls == [source_path]
+
+
+@pytest.mark.parametrize("page_count", [True, 0, -1])
+def test_count_pdf_pages_rejects_invalid_pdfium_count(
+	monkeypatch,
+	tmp_path: Path,
+	page_count,
+) -> None:
+	source_path = tmp_path / "source.pdf"
+	source_path.write_bytes(b"pdf")
+	monkeypatch.setattr(
+		pdf_assets_module,
+		"_count_pdf_pages_with_pdfium",
+		lambda _path: page_count,
+	)
+
+	with pytest.raises(PdfPageRenderError, match="no physical pages"):
+		count_pdf_pages(source_path)
+
+
+@pytest.mark.parametrize("page_number", [True, 0, -1, 1.5])
+def test_render_pdf_page_image_rejects_invalid_page_number(
+	page_number,
+	tmp_path: Path,
+) -> None:
+	source_path = tmp_path / "source.pdf"
+	source_path.write_bytes(b"pdf")
+
+	with pytest.raises(PdfPageRenderError, match="positive integer"):
+		render_pdf_page_image(source_path, page_number)
 
 
 @pytest.mark.parametrize("scale", [True, 0, -1, float("nan"), float("inf")])

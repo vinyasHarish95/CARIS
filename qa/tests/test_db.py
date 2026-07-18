@@ -8,6 +8,10 @@ import pytest
 
 from backend.rag.db import run_rag_transaction
 from backend.rag.logs import write_rag_log
+from qa.config import (
+	QA_OPENAI_SERVICE_TIER,
+	QA_OPENAI_SERVICE_TIER_ENV,
+)
 from qa.db import (
 	QA_CORPUS_SCHEMA,
 	QA_RAG_TABLES,
@@ -141,6 +145,21 @@ def test_normalize_run_id(raw: str, expected: str) -> None:
 def test_normalize_run_id_rejects_unsafe_values(raw: str) -> None:
 	with pytest.raises(Exception):
 		normalize_run_id(raw)
+
+
+def test_activate_run_pins_real_loop_replay_to_default_service_tier(
+	monkeypatch,
+) -> None:
+	from qa import db
+
+	monkeypatch.setattr(db, "schema_exists", lambda _schema: True)
+	monkeypatch.setattr(db, "use_search_path", lambda schemas: tuple(schemas))
+	monkeypatch.setenv(QA_OPENAI_SERVICE_TIER_ENV, "priority")
+
+	search_path = activate_run("smoke")
+
+	assert search_path == ("qa_run_smoke", QA_CORPUS_SCHEMA, "public")
+	assert os.environ[QA_OPENAI_SERVICE_TIER_ENV] == QA_OPENAI_SERVICE_TIER
 
 
 @pytest.mark.skipif(

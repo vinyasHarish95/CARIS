@@ -232,6 +232,7 @@ class _ActualRagDocument:
 	embedding_count: int
 	chunks_with_invalid_direct_count: int
 	chunks_with_incomplete_augmented_generation_count: int
+	chunks_without_augmented_embeddings_count: int
 
 
 def configure_logging(level_name: str | None = None) -> None:
@@ -1360,7 +1361,10 @@ def _load_actual_rag_documents(
 						dc.source_doc_id,
 						dc.augmented_generation_completed,
 						count(dce.dce_id) AS embedding_count,
-						count(dce.dce_id) FILTER (WHERE dce.typ = 'direct') AS direct_count
+						count(dce.dce_id) FILTER (WHERE dce.typ = 'direct') AS direct_count,
+						count(dce.dce_id) FILTER (
+							WHERE dce.typ IN ('qa', 'completion')
+						) AS augmented_count
 					FROM {} dc
 					LEFT JOIN {} dce ON dce.source_dc_id = dc.dc_id
 					GROUP BY
@@ -1380,7 +1384,10 @@ def _load_actual_rag_documents(
 						AS chunks_with_invalid_direct_count,
 					count(cec.dc_id) FILTER (
 						WHERE cec.augmented_generation_completed IS NOT true
-					) AS chunks_with_incomplete_augmented_generation_count
+					) AS chunks_with_incomplete_augmented_generation_count,
+					count(cec.dc_id) FILTER (
+						WHERE cec.augmented_count < 1
+					) AS chunks_without_augmented_embeddings_count
 				FROM {} d
 				LEFT JOIN chunk_embedding_counts cec ON cec.source_doc_id = d.doc_id
 				WHERE d.deleted_at IS NULL
@@ -1413,6 +1420,7 @@ def _load_actual_rag_documents(
 			embedding_count=int(row[6]),
 			chunks_with_invalid_direct_count=int(row[7]),
 			chunks_with_incomplete_augmented_generation_count=int(row[8]),
+			chunks_without_augmented_embeddings_count=int(row[9]),
 		)
 		for row in rows
 	)
@@ -1462,6 +1470,11 @@ def _validate_rag_database_documents(
 		if actual_document.chunks_with_incomplete_augmented_generation_count != 0:
 			errors.append(
 				"RAG document has chunks without completed augmented generation: "
+				f"{_format_pair(pair)}"
+			)
+		if actual_document.chunks_without_augmented_embeddings_count != 0:
+			errors.append(
+				"RAG document has chunks without a QA or completion embedding: "
 				f"{_format_pair(pair)}"
 			)
 

@@ -8,7 +8,6 @@ import logging
 import secrets
 
 from constants import MAX_CHUNK_CHARS
-from backend.rag.pdf_helper import PdfText
 
 
 logger = logging.getLogger(__name__)
@@ -19,7 +18,7 @@ class ChunkingError(Exception):
 
 
 class EmptyChunksError(ChunkingError):
-	"""Raised when no chunks can be built from extracted PDF text."""
+	"""Raised when multimodal page ingestion produces no substantive snippets."""
 
 
 @dataclass(frozen=True)
@@ -42,22 +41,40 @@ def new_rag_id() -> str:
 	return secrets.token_hex(32)
 
 
-def split_page_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> tuple[str, ...]:
-	if max_chars < 1:
-		raise ValueError("max_chars must be at least 1")
-	return tuple(_split_text(text.strip(), max_chars, separator_idx=0))
-
-
-def chunk_pdf_text(pdf_text: PdfText) -> tuple[DocumentChunkDraft, ...]:
+def build_page_local_chunks(
+	page_snippets: tuple[tuple[int, str], ...],
+	*,
+	filename: str,
+) -> tuple[DocumentChunkDraft, ...]:
+	"""Build linked chunks from model-produced snippets without crossing pages."""
+	if not isinstance(filename, str) or not filename.strip():
+		raise ChunkingError("filename must be a non-empty string")
 	chunk_specs: list[tuple[int, str]] = []
-	for page in pdf_text.pages:
-		for content in split_page_text(page.text):
-			if content:
-				chunk_specs.append((page.page_number, content))
+	previous_page_number = 0
+	for page_number, raw_content in page_snippets:
+		if (
+			isinstance(page_number, bool)
+			or not isinstance(page_number, int)
+			or page_number < 1
+		):
+			raise ChunkingError("Snippet page numbers must be positive integers")
+		if page_number < previous_page_number:
+			raise ChunkingError("Page snippets must be in physical page order")
+		if not isinstance(raw_content, str) or not raw_content.strip():
+			raise ChunkingError("Snippet content must be a non-empty string")
+		content = raw_content.strip()
+		if len(content) > MAX_CHUNK_CHARS:
+			raise ChunkingError(
+				f"Snippet content exceeds {MAX_CHUNK_CHARS} characters"
+			)
+		chunk_specs.append((page_number, content))
+		previous_page_number = page_number
 
 	if not chunk_specs:
-		logger.warning("RAG PDF text has no chunkable content: %s", pdf_text.filename)
-		raise EmptyChunksError(f"PDF text has no chunkable content: {pdf_text.filename}")
+		logger.warning("RAG PDF has no substantive multimodal snippets: %s", filename)
+		raise EmptyChunksError(
+			f"PDF has no substantive multimodal snippets: {filename}"
+		)
 
 	chunks: list[DocumentChunkDraft] = []
 	for chunk_idx, (page_number, content) in enumerate(chunk_specs):
@@ -76,61 +93,14 @@ def chunk_pdf_text(pdf_text: PdfText) -> tuple[DocumentChunkDraft, ...]:
 
 	linked_chunks = _link_neighbors(chunks)
 	logger.info(
-		"Chunked RAG PDF text: filename=%s pages=%s chunks=%s max_chunk_chars=%s",
-		pdf_text.filename,
-		len(pdf_text.pages),
+		"Built page-local multimodal RAG chunks: filename=%s pages=%s "
+		"chunks=%s max_chunk_chars=%s",
+		filename,
+		len({page_number for page_number, _content in chunk_specs}),
 		len(linked_chunks),
 		MAX_CHUNK_CHARS,
 	)
 	return linked_chunks
-
-
-def _split_text(text: str, max_chars: int, separator_idx: int) -> list[str]:
-	text = text.strip()
-	if not text:
-		return []
-	if len(text) <= max_chars:
-		return [text]
-
-	separators = ("\n\n", "\n", " ")
-	if separator_idx >= len(separators):
-		return [
-			text[start : start + max_chars]
-			for start in range(0, len(text), max_chars)
-		]
-
-	separator = separators[separator_idx]
-	parts = [part.strip() for part in text.split(separator) if part.strip()]
-	if len(parts) <= 1:
-		return _split_text(text, max_chars, separator_idx + 1)
-
-	pieces: list[str] = []
-	for part in parts:
-		pieces.extend(_split_text(part, max_chars, separator_idx + 1))
-
-	return _pack_pieces(pieces, separator, max_chars)
-
-
-def _pack_pieces(pieces: list[str], separator: str, max_chars: int) -> list[str]:
-	chunks: list[str] = []
-	current = ""
-	for piece in pieces:
-		if not piece:
-			continue
-		if not current:
-			current = piece
-			continue
-
-		candidate = f"{current}{separator}{piece}"
-		if len(candidate) <= max_chars:
-			current = candidate
-		else:
-			chunks.append(current)
-			current = piece
-
-	if current:
-		chunks.append(current)
-	return chunks
 
 
 def _link_neighbors(

@@ -51,6 +51,7 @@ _WORD_RE = re.compile(r"\b[\w']+\b")
 _HEX_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOOL_TYPES = {
 	"rag_query",
+	"rag_text_search",
 	"rag_neighbor",
 	"see_page_containing_chunk",
 	"image_ids_from_page_by_chunk",
@@ -120,6 +121,9 @@ class ObservedRetrievalChunk:
 class ObservedRagRetrieval:
 	retrieval_id: str
 	tool_call_id: str
+	retrieval_kind: Literal["semantic", "text"]
+	text_search_mode: Literal["literal", "regex"] | None
+	case_sensitive: bool | None
 	query: TextStorage
 	range_start: int
 	range_end: int
@@ -300,7 +304,7 @@ class TurnObservationBuilder:
 		)
 		retrieval = (
 			self._build_rag_retrieval(tool_call_id, request_data, payload)
-			if tool_type == "rag_query" and payload is not None
+			if tool_type in {"rag_query", "rag_text_search"} and payload is not None
 			else None
 		)
 		if retrieval is not None:
@@ -464,8 +468,13 @@ class TurnObservationBuilder:
 		request_data: Mapping[str, Any],
 		payload: Mapping[str, Any],
 	) -> ObservedRagRetrieval | None:
-		if payload.get("type") != "rag_query_result":
+		payload_type = payload.get("type")
+		if payload_type not in {
+			"rag_query_result",
+			"rag_text_search_result",
+		}:
 			return None
+		is_text_search = payload_type == "rag_text_search_result"
 		retrieval_id = new_rag_id()
 		results = payload.get("results")
 		result_items = results if isinstance(results, list) else []
@@ -489,11 +498,26 @@ class TurnObservationBuilder:
 		document_filter = payload.get("document_filter")
 		if not isinstance(document_filter, Mapping):
 			document_filter = {}
-		query = request_data.get("query")
+		query = request_data.get("pattern" if is_text_search else "query")
 		query_text = query if isinstance(query, str) else str(query or "")
+		search_mode_value = payload.get("search_mode")
+		text_search_mode = (
+			search_mode_value
+			if is_text_search and search_mode_value in {"literal", "regex"}
+			else None
+		)
+		case_sensitive_value = payload.get("case_sensitive")
+		case_sensitive = (
+			case_sensitive_value
+			if is_text_search and isinstance(case_sensitive_value, bool)
+			else None
+		)
 		return ObservedRagRetrieval(
 			retrieval_id=retrieval_id,
 			tool_call_id=tool_call_id,
+			retrieval_kind="text" if is_text_search else "semantic",
+			text_search_mode=text_search_mode,
+			case_sensitive=case_sensitive,
 			query=_text_storage(query_text),
 			range_start=_int_value(payload.get("range_start"), 0),
 			range_end=max(
@@ -504,8 +528,18 @@ class TurnObservationBuilder:
 			document_filename=_optional_str(document_filter.get("filename")),
 			returned_count=_int_value(payload.get("returned_count"), len(chunks)),
 			range_exhausted=bool(payload.get("range_exhausted")),
-			candidate_embedding_count=_optional_int(payload.get("candidate_embedding_count")),
-			unique_chunk_count=_optional_int(payload.get("unique_chunk_count")),
+			candidate_embedding_count=(
+				None
+				if is_text_search
+				else _optional_int(payload.get("candidate_embedding_count"))
+			),
+			unique_chunk_count=_optional_int(
+				payload.get(
+					"matched_chunk_count"
+					if is_text_search
+					else "unique_chunk_count"
+				)
+			),
 			chunk_chars_avg=statistics.fmean(chunk_lengths) if chunk_lengths else None,
 			score_top=max(scores) if scores else None,
 			score_lowest=min(scores) if scores else None,
@@ -520,7 +554,11 @@ class TurnObservationBuilder:
 				}
 				for (document_name, filename), count in document_counts.most_common(10)
 			],
-			embedding_duration_ms=_optional_float(payload.get("embedding_duration_ms")),
+			embedding_duration_ms=(
+				None
+				if is_text_search
+				else _optional_float(payload.get("embedding_duration_ms"))
+			),
 			db_duration_ms=_optional_float(payload.get("db_duration_ms")),
 			details={
 				"requested_range_size": _int_value(payload.get("range_end"), 0)
@@ -950,6 +988,9 @@ def _insert_retrieval(
 			INSERT INTO {} (
 				retrieval_id,
 				tool_call_id,
+				retrieval_kind,
+				text_search_mode,
+				case_sensitive,
 				query_hash,
 				query_chars,
 				query_logging_mode,
@@ -976,13 +1017,17 @@ def _insert_retrieval(
 			)
 			VALUES (
 				%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-				%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+				%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+				%s, %s, %s
 			)
 			"""
 		).format(sql.Identifier(tables.chat_rag_retrieval_observations)),
 		(
 			retrieval.retrieval_id,
 			retrieval.tool_call_id,
+			retrieval.retrieval_kind,
+			retrieval.text_search_mode,
+			retrieval.case_sensitive,
 			retrieval.query.text_hash,
 			retrieval.query.chars,
 			retrieval.query.logging_mode,
@@ -1489,6 +1534,20 @@ def _tool_request_details(request_data: Mapping[str, Any]) -> dict[str, Any]:
 			"document_name": request_data.get("document_name"),
 			"document_filename": request_data.get("document_filename"),
 		}
+	if tool_type == "rag_text_search":
+		pattern = request_data.get("pattern")
+		return {
+			"type": "rag_text_search",
+			"pattern": _text_storage(
+				pattern if isinstance(pattern, str) else ""
+			).as_details(),
+			"search_mode": request_data.get("search_mode"),
+			"case_sensitive": request_data.get("case_sensitive"),
+			"range_start": request_data.get("range_start"),
+			"range_end": request_data.get("range_end"),
+			"document_name": request_data.get("document_name"),
+			"document_filename": request_data.get("document_filename"),
+		}
 	if tool_type == "recall_past_chat":
 		chat_id = request_data.get("chat_id")
 		return {
@@ -1499,7 +1558,7 @@ def _tool_request_details(request_data: Mapping[str, Any]) -> dict[str, Any]:
 		{
 			key: value
 			for key, value in request_data.items()
-			if key != "query"
+			if key not in {"query", "pattern"}
 		}
 	)
 
@@ -1510,8 +1569,8 @@ def _tool_result_details(
 ) -> dict[str, Any]:
 	if payload is None:
 		return {}
-	if tool_type == "rag_query":
-		return {
+	if tool_type in {"rag_query", "rag_text_search"}:
+		details = {
 			"type": payload.get("type"),
 			"returned_count": payload.get("returned_count"),
 			"range_exhausted": payload.get("range_exhausted"),
@@ -1520,6 +1579,15 @@ def _tool_result_details(
 			if isinstance(payload.get("results"), list)
 			else 0,
 		}
+		if tool_type == "rag_text_search":
+			details.update(
+				{
+					"matched_chunk_count": payload.get("matched_chunk_count"),
+					"search_mode": payload.get("search_mode"),
+					"case_sensitive": payload.get("case_sensitive"),
+				}
+			)
+		return details
 	if tool_type == "recall_past_chat":
 		return _recall_tool_result_details(payload)
 	return _json_safe(payload)

@@ -1,48 +1,20 @@
-"""
-LLM-generated retrieval augmentation for RAG chunks.
-
-Idea: expand data chunks into different forms (Q&A, completion/generation) to expand coverage and RAG effectiveness.
-"""
+"""Validation and embedding of page-ingestion retrieval augmentations."""
 
 from __future__ import annotations
 from dataclasses import dataclass
 import logging
 from typing import Any
 
-from backend.llm import (
-	AUGMENTATION_MAX_OUTPUT_TOKENS,
-	LLMOutputParseError,
-	generate_structured_llm_response,
-	parse_strict_json_output,
-)
 from backend.rag.chunking import DocumentChunkDraft, new_rag_id
 from backend.rag.embeddings import (
 	DocumentChunkEmbeddingDraft,
 	Embedder,
 	embed_texts,
 )
-from config import RAG_INGESTION_LLM_MODEL
 
 
 MAX_AUGMENTED_TEXTS_PER_TYPE: int = 32
 logger = logging.getLogger(__name__)
-
-_AUGMENTATION_SCHEMA: dict[str, object] = {
-	"type": "object",
-	"additionalProperties": False,
-	"properties": {
-		"questions": {
-			"type": "array",
-			"items": {"type": "string"},
-		},
-		"completions": {
-			"type": "array",
-			"items": {"type": "string"},
-		},
-		"non_substantive": {"type": "boolean"},
-	},
-	"required": ["questions", "completions", "non_substantive"],
-}
 
 
 class AugmentationError(Exception):
@@ -58,58 +30,6 @@ class ChunkAugmentations:
 	questions: tuple[str, ...]
 	completions: tuple[str, ...]
 	non_substantive: bool
-
-
-def generate_chunk_augmentations(chunk_content: str) -> ChunkAugmentations:
-	if not isinstance(chunk_content, str) or not chunk_content.strip():
-		raise AugmentationValidationError("Chunk content must be a non-empty string")
-
-	logger.info(
-		"Generating RAG chunk augmentations: chars=%s model=%s",
-		len(chunk_content),
-		RAG_INGESTION_LLM_MODEL,
-	)
-	llm_response = generate_structured_llm_response(
-		tier="rag_ingestion",
-		instructions=(
-			"You generate retrieval augmentation text for a medical RAG system. "
-			"Use only the provided chunk content. Do not invent facts. "
-			"The goal is to expand the chunk content into different forms, phrasing, etc. for better RAG coverage and effectiveness. "
-			"Generate questions as questions ending in '?' that could be answered using the chunk's content or be reasonably related. "
-			"Generate completion statements as non-question sentence fragments or "
-			"statements that info from the chunk could be used to complete. "
-			f"Return at most {MAX_AUGMENTED_TEXTS_PER_TYPE} items per list. "
-			"Return zero items only when the chunk is genuinely non-substantive, and "
-			"set non_substantive accordingly (e.g. an empty/whitespace-only chunk due to PDF ingestion quirks, etc.)."
-		),
-		input=f"Chunk:\n{chunk_content.strip()}",
-		schema=_AUGMENTATION_SCHEMA,
-		schema_name="rag_chunk_augmentations",
-		max_output_tokens=AUGMENTATION_MAX_OUTPUT_TOKENS,
-	)
-	augmentations = parse_chunk_augmentation_json(llm_response.output_text)
-	logger.info(
-		"Generated RAG chunk augmentations: questions=%s completions=%s non_substantive=%s",
-		len(augmentations.questions),
-		len(augmentations.completions),
-		augmentations.non_substantive,
-	)
-	return augmentations
-
-
-def parse_chunk_augmentation_json(raw_json: str) -> ChunkAugmentations:
-	# Reuse SimpleChat's robust parser (`backend.llm.parse_strict_json_output`): it
-	# strips stray triple-backtick fences and collapses byte-identical duplicate
-	# objects, which small models occasionally emit. The `rag_ingestion` tier runs
-	# single-shot at `effort="none"`, where this is unlikely, but sharing one parser
-	# keeps both call sites uniform.
-	try:
-		raw_data = parse_strict_json_output(
-			raw_json, context="augmentation response"
-		)
-	except LLMOutputParseError as exc:
-		raise AugmentationValidationError(str(exc)) from exc
-	return validate_chunk_augmentations(raw_data)
 
 
 def validate_chunk_augmentations(raw_data: Any) -> ChunkAugmentations:

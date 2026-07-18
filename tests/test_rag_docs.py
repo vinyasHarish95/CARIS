@@ -1,7 +1,8 @@
 from pathlib import Path
 import json
 
-from backend.rag import extract_pdf_text, normalize_extracted_text
+import backend.rag.pdf_helper as pdf_helper_module
+from backend.rag import count_pdf_pages, extract_pdf_text, normalize_extracted_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -51,10 +52,38 @@ def test_manifest_values_are_non_empty_strings() -> None:
 			assert value.strip()
 
 
-def test_every_rag_docs_pdf_extracts_non_empty_full_text() -> None:
+def test_every_rag_docs_pdf_text_layer_uses_physical_page_numbers() -> None:
 	for pdf_path in sorted(RAG_DOCS_DIR.glob("*.pdf")):
 		extracted_text = extract_pdf_text(pdf_path)
-		assert extracted_text.full_text.strip()
+		physical_page_count = count_pdf_pages(pdf_path)
+		assert len(extracted_text.pages) <= physical_page_count
+		assert [page.page_number for page in extracted_text.pages] == list(
+			range(1, len(extracted_text.pages) + 1)
+		)
+		assert all(isinstance(page.text, str) for page in extracted_text.pages)
+
+
+def test_image_only_rag_pdf_is_valid_multimodal_input() -> None:
+	extracted_text = extract_pdf_text(RAG_DOCS_DIR / "wch-surgeonTeam-nd.pdf")
+
+	assert len(extracted_text.pages) == 1
+	assert extracted_text.pages[0].text == ""
+	assert extracted_text.full_text == ""
+
+
+def test_pdfminer_zero_layouts_is_a_valid_optional_text_layer(
+	monkeypatch,
+	tmp_path,
+) -> None:
+	pdf_path = tmp_path / "renderable.pdf"
+	pdf_path.write_bytes(b"%PDF-placeholder")
+	monkeypatch.setattr(pdf_helper_module, "extract_pages", lambda *_args, **_kwargs: ())
+
+	extracted_text = extract_pdf_text(pdf_path)
+
+	assert extracted_text.filename == pdf_path.name
+	assert extracted_text.pages == ()
+	assert extracted_text.full_text == ""
 
 
 def test_pdf_text_normalization_removes_nul_bytes(caplog) -> None:

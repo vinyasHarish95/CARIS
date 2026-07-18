@@ -58,15 +58,17 @@ browser TTS remains non-streaming and continues to use
 
 | Tier | Model | Reasoning effort | Used for |
 | --- | --- | --- | --- |
-| `rag_ingestion` | `gpt-5.6-luna` | `"none"` | Offline chunk QA/completion generation. |
-| `user_facing` | `gpt-5.6-terra` | `"low"` | SimpleChat and future user-facing or agentic flows. |
+| `rag_ingestion` | `gpt-5.6-luna` | `"low"` | Offline multimodal PDF-page source conversion and retrieval augmentation. |
+| `user_facing` | `gpt-5.6-terra` | `"medium"` | SimpleChat and future user-facing or agentic flows. |
 | `voice_control` | `gpt-5.6-luna` | `"none"` | Phone-call turn-boundary and consent gating. |
 | `voice_response` | `gpt-5.6-luna` | `"none"` | Phone-ready response adaptation after canonical SimpleChat turns. |
 
-RAG ingestion is fixed-input structured generation, so it uses the cheaper Luna
-tier with no reasoning. User-facing chat uses GPT-5.6 Terra with low reasoning to
-reduce patient-visible turn latency while retaining reasoning support for
-multi-step tool use.
+RAG ingestion uses Luna with low reasoning to reconcile rendered page layout,
+meaningful visual content, and an optional/possibly garbled PDF text layer while
+producing faithful page-local source snippets. Every page call includes one
+rendered PNG through `input_image` at explicit `detail = "high"` and any
+extractable text as a separate `input_text` part. User-facing chat uses GPT-5.6
+Terra with medium reasoning for multi-step tool use.
 Phone-call gating, consent classification, and response adaptation are
 strict-schema, bounded transformations around the canonical SimpleChat turn, so
 they use the cheaper Luna tier with no reasoning.
@@ -82,21 +84,23 @@ voice-specific tiers above, are configured in
 `generate_structured_llm_response` with strict schemas.
 
 CARIS uses the published GPT-5.6 capability-tier aliases: `gpt-5.6-terra` for
-user-facing work and `gpt-5.6-luna` for the no-reasoning tiers. GPT-5.6 names
-Sol, Terra, and Luna as durable capability tiers that advance on their own
-cadence, and the model pages publish the tier aliases without separate dated
-identifiers. GPT-5.6 is the second generation built on the GPT-5.5 pretraining
-line, addressing the base-model predictability concern that applied to the
-first GPT-5.5 generation.
+user-facing work and `gpt-5.6-luna` for lower-cost ingestion and voice work.
+GPT-5.6 names Sol, Terra, and Luna as durable capability tiers that advance on
+their own cadence, and the model pages publish the tier aliases without separate
+dated identifiers. GPT-5.6 is the second generation built on the GPT-5.5
+pretraining line, addressing the base-model predictability concern that applied
+to the first GPT-5.5 generation.
 
-All four production tiers set OpenAI `service_tier` from
-`CARIS_OPENAI_SERVICE_TIER`. The default is `"priority"`; allowed runtime values
-are `"default"`, `"priority"`, and `"auto"`. This applies to offline RAG
-ingestion as well as browser chat and live phone-call generation so every
-supported production Responses request receives Priority processing by default.
-The separate non-user-facing `qa/` generator remains explicitly on the cheaper
-`"default"` tier. Local cost accounting applies a 2x multiplier when the
-reported or requested service tier is `"priority"`.
+Only latency-sensitive product tiers read OpenAI `service_tier` from
+`CARIS_OPENAI_SERVICE_TIER`: `user_facing`, `voice_control`, and
+`voice_response`. Their default is `"priority"`; allowed runtime values are
+`"default"`, `"priority"`, and `"auto"`. Offline `rag_ingestion` is fixed to
+the cheaper `"default"` tier and deliberately ignores that product-latency
+override. The separate non-user-facing `qa/` generator and real-loop replay
+process are also explicitly on `"default"`; QA run activation pins its
+dedicated process environment so replayed SimpleChat turns cannot inherit the
+production Priority setting. Local cost accounting applies a 2x multiplier
+when the reported or requested service tier is `"priority"`.
 
 The shared OpenAI SDK client is configured with explicit network bounds:
 `CARIS_OPENAI_TIMEOUT_SECONDS` defaults to 300 seconds and
@@ -114,9 +118,9 @@ for patient-facing reliability while still allowing deployment-specific tuning.
 - `text.verbosity: "medium"`.
 - Explicit call-site `max_output_tokens`; recommended values stay in
   `backend/llm.py`.
-- Explicit `service_tier`. Every production tier reads
-  `CARIS_OPENAI_SERVICE_TIER` and defaults to `"priority"`. The isolated
-  non-user-facing `qa/` generator remains on `"default"`.
+- Explicit `service_tier`. Latency-sensitive user-facing and voice tiers read
+  `CARIS_OPENAI_SERVICE_TIER` and default to `"priority"`; RAG ingestion and
+  isolated non-user-facing QA generation/replay use `"default"`.
 
 `backend.llm` sets `temperature: 0.0` only when `reasoning.effort` is `"none"`.
 Live GPT-5.6 Terra and Luna requests verified on July 17, 2026 accept it at
@@ -154,8 +158,9 @@ Reasoning items are scoped to the current user turn. At the start of a new user
 turn, SimpleChat removes prior-turn reasoning items and keeps normal user and
 assistant messages.
 
-`rag_ingestion` is single-shot with reasoning effort `none`; it should not
-request encrypted reasoning.
+`rag_ingestion` is single-shot with reasoning effort `low`; it should not
+request encrypted reasoning because no reasoning items are replayed into a
+later call.
 
 ## Output Parsing
 
@@ -205,6 +210,8 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/guides/conversation-state>
 - Responses API create reference:
   <https://developers.openai.com/api/reference/resources/responses/methods/create>
+- Images and vision (`input_image`, data URLs, and image-detail settings):
+  <https://developers.openai.com/api/docs/guides/images-vision>
 - Structured Outputs:
   <https://developers.openai.com/api/docs/guides/structured-outputs>
 - Latest model guide:

@@ -210,7 +210,7 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 		},
 		reasoning={
 			"context": "all_turns",
-			"effort": "low",
+			"effort": "medium",
 		},
 		service_tier="default",
 		store=False,
@@ -241,8 +241,8 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.response_id == "resp_123"
 	assert result.usage.response_status == "completed"
 	assert result.usage.incomplete_details is None
-	assert result.usage.reasoning_effort == "low"
-	assert result.usage.reasoning_effort_actual == "low"
+	assert result.usage.reasoning_effort == "medium"
+	assert result.usage.reasoning_effort_actual == "medium"
 	assert result.usage.reasoning_context_actual == "all_turns"
 	assert result.usage.max_output_tokens_requested == 64
 	assert result.usage.max_output_tokens_actual == 64
@@ -264,7 +264,7 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.output_token_details == {"reasoning_tokens": 5}
 	assert result.usage.estimated_cost_usd == pytest.approx(0.0005275)
 	assert result.usage.service_tier_cost_multiplier == 1.0
-	assert result.usage.as_details()["reasoning_effort"] == "low"
+	assert result.usage.as_details()["reasoning_effort"] == "medium"
 	assert result.usage.as_details()["temperature_requested"] is None
 	assert result.usage.as_details()["temperature_actual"] == 1.0
 	assert result.usage.as_details()["top_p_actual"] == 0.98
@@ -554,7 +554,7 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 	)
 
 	assert calls[0].get("include") == ["reasoning.encrypted_content"]
-	assert calls[0]["reasoning"] == {"effort": "low", "context": "all_turns"}
+	assert calls[0]["reasoning"] == {"effort": "medium", "context": "all_turns"}
 	assert "temperature" not in calls[0]
 	assert calls[0]["service_tier"] == "priority"
 
@@ -563,7 +563,10 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 	"tier",
 	("rag_ingestion", "user_facing", "voice_control", "voice_response"),
 )
-def test_all_product_llm_tiers_default_to_priority(monkeypatch, tier) -> None:
+def test_product_llm_tiers_use_latency_appropriate_service_tier(
+	monkeypatch,
+	tier,
+) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
 	calls = _install_fake_client(monkeypatch, response)
 	monkeypatch.delenv("CARIS_OPENAI_SERVICE_TIER", raising=False)
@@ -577,10 +580,14 @@ def test_all_product_llm_tiers_default_to_priority(monkeypatch, tier) -> None:
 		max_output_tokens=64,
 	)
 
-	assert calls[0]["service_tier"] == "priority"
-	if tier == "user_facing":
+	assert calls[0]["service_tier"] == (
+		"default" if tier == "rag_ingestion" else "priority"
+	)
+	if tier == "rag_ingestion":
+		assert calls[0]["reasoning"] == {"effort": "low"}
+	elif tier == "user_facing":
 		assert calls[0]["reasoning"] == {
-			"effort": "low",
+			"effort": "medium",
 			"context": "all_turns",
 		}
 	else:
@@ -740,9 +747,9 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 	response = _fake_response(
 		output_text='{"type":"z"}',
 		max_output_tokens=64,
-		temperature=0.0,
+		temperature=1.0,
 		top_p=0.98,
-		reasoning={"effort": "none", "context": "current_turn"},
+		reasoning={"effort": "low", "context": "current_turn"},
 		usage={"input_tokens": 1, "output_tokens": 2, "total_tokens": 3},
 	)
 	calls = _install_fake_client(monkeypatch, response)
@@ -758,18 +765,18 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 	)
 
 	assert "include" not in calls[0]
-	assert calls[0]["temperature"] == 0.0
-	assert calls[0]["service_tier"] == "priority"
+	assert "temperature" not in calls[0]
+	assert calls[0]["service_tier"] == "default"
 	assert result.usage is not None
-	assert result.usage.temperature_requested == 0.0
-	assert result.usage.temperature_actual == 0.0
+	assert result.usage.temperature_requested is None
+	assert result.usage.temperature_actual == 1.0
 	assert result.usage.top_p_requested is None
 	assert result.usage.top_p_actual == 0.98
-	assert result.usage.reasoning_effort == "none"
-	assert result.usage.reasoning_effort_actual == "none"
+	assert result.usage.reasoning_effort == "low"
+	assert result.usage.reasoning_effort_actual == "low"
 
 
-def test_generate_structured_llm_response_rag_ingestion_uses_luna_and_effort_none(
+def test_generate_structured_llm_response_rag_ingestion_uses_luna_low_and_default(
 	monkeypatch,
 ) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
@@ -785,7 +792,8 @@ def test_generate_structured_llm_response_rag_ingestion_uses_luna_and_effort_non
 	)
 
 	assert calls[0]["model"] == RAG_INGESTION_LLM_MODEL
-	assert calls[0]["reasoning"] == {"effort": "none"}
+	assert calls[0]["reasoning"] == {"effort": "low"}
+	assert calls[0]["service_tier"] == "default"
 
 
 def test_openai_client_uses_configured_timeout_and_retries(monkeypatch) -> None:

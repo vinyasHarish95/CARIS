@@ -241,6 +241,64 @@ def test_ingest_rag_documents_rebuilds_incomplete_augmented_generation(
 	assert preparer.calls == ["guide.pdf", "guide.pdf"]
 
 
+def test_ingest_rag_documents_rebuilds_missing_augmented_embeddings(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					DELETE FROM {}
+					WHERE typ IN ('qa', 'completion')
+					"""
+				).format(sql.Identifier(TEST_TABLES.document_chunk_embeddings))
+			)
+
+	result = ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+
+	assert result.reused_count == 0
+	assert result.prepared_count == 1
+	assert preparer.calls == ["guide.pdf", "guide.pdf"]
+
+
+def test_ingest_rag_documents_rebuilds_pre_multimodal_extractor_rows(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					UPDATE {}
+					SET extractor_slug = 'pdfminer.six==20260107'
+					"""
+				).format(sql.Identifier(TEST_TABLES.documents))
+			)
+
+	result = ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+
+	assert result.reused_count == 0
+	assert result.prepared_count == 1
+	assert preparer.calls == ["guide.pdf", "guide.pdf"]
+
+
 def test_ingest_rag_documents_replaces_changed_documents(
 	rag_docs_tmp_dir: Path,
 	live_test_schema,
@@ -456,6 +514,35 @@ def test_sanity_check_rag_database_rejects_incomplete_augmented_generation(
 	with pytest.raises(
 		RagDatabaseSanityCheckError,
 		match="completed augmented generation",
+	):
+		sanity_check_rag_database(rag_docs_dir, TEST_TABLES)
+
+
+def test_sanity_check_rag_database_rejects_missing_augmented_embeddings(
+	rag_docs_tmp_dir: Path,
+	live_test_schema,
+) -> None:
+	rag_docs_dir = rag_docs_tmp_dir / "rag_docs"
+	_write_rag_docs(
+		rag_docs_dir,
+		(("Guide", "guide.pdf", b"original pdf bytes"),),
+	)
+	preparer = FakePreparer()
+	ingest_rag_documents(rag_docs_dir, TEST_TABLES, preparer)
+	with connect_rag() as conn:
+		with conn.transaction():
+			conn.execute(
+				sql.SQL(
+					"""
+					DELETE FROM {}
+					WHERE typ IN ('qa', 'completion')
+					"""
+				).format(sql.Identifier(TEST_TABLES.document_chunk_embeddings))
+			)
+
+	with pytest.raises(
+		RagDatabaseSanityCheckError,
+		match="without a QA or completion embedding",
 	):
 		sanity_check_rag_database(rag_docs_dir, TEST_TABLES)
 

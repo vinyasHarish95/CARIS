@@ -1,34 +1,57 @@
-"""Full in-memory RAG document preparation."""
+"""Full in-memory multimodal RAG document preparation."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
 import logging
+from pathlib import Path
 
 from backend.rag.augmentation import (
 	ChunkAugmentations,
 	build_augmented_embedding_drafts,
-	generate_chunk_augmentations,
 )
-from backend.rag.chunking import DocumentChunkDraft
-from backend.rag.documents import DocumentDraft, prepare_document_from_manifest_entry
+from backend.rag.chunking import (
+	DocumentChunkDraft,
+	build_page_local_chunks,
+)
+from backend.rag.documents import DocumentDraft, build_document_draft
 from backend.rag.embeddings import (
 	DocumentChunkEmbeddingDraft,
 	Embedder,
 	build_direct_embedding_drafts,
 	embed_texts,
 )
+from backend.rag.ingestion_contract import DEFAULT_PAGE_RENDER_SCALE
 from backend.rag.manifest import ManifestEntry, load_manifest
+from backend.rag.page_ingestion import (
+	PageIngestionRequest,
+	PageIngestionResult,
+	RenderedPageImage,
+	generate_page_ingestion,
+)
+from backend.rag.pdf_helper import PdfPageText, PdfText, extract_pdf_text
 from constants import N_EMBD
 
 
-AugmentationGenerator = Callable[[str], ChunkAugmentations]
-AugmentedChunkRetryObserver = Callable[
+PdfTextExtractor = Callable[[str | Path], PdfText]
+PdfPageCounter = Callable[[str | Path], int]
+PageRenderer = Callable[[str | Path, int, float], RenderedPageImage]
+PageIngester = Callable[[PageIngestionRequest], PageIngestionResult]
+PageIngestionRetryObserver = Callable[
+	[PageIngestionRequest, int, int, Exception],
+	None,
+]
+PageIngestionCompletionObserver = Callable[
+	[PageIngestionRequest, PageIngestionResult],
+	None,
+]
+AugmentedEmbeddingRetryObserver = Callable[
 	[DocumentChunkDraft, int, int, Exception],
 	None,
 ]
-AUGMENTED_CHUNK_PREPARATION_ATTEMPTS: int = 3
+PAGE_INGESTION_ATTEMPTS: int = 3
+AUGMENTED_EMBEDDING_ATTEMPTS: int = 3
 logger = logging.getLogger(__name__)
 
 
@@ -50,21 +73,84 @@ class PreparedRagDocument:
 def prepare_rag_document(
 	entry: ManifestEntry,
 	direct_embedder: Embedder = embed_texts,
-	augmentation_generator: AugmentationGenerator = generate_chunk_augmentations,
 	augmentation_embedder: Embedder = embed_texts,
-	augmented_chunk_preparation_attempts: int = AUGMENTED_CHUNK_PREPARATION_ATTEMPTS,
-	augmented_chunk_retry_observer: AugmentedChunkRetryObserver | None = None,
+	*,
+	pdf_text_extractor: PdfTextExtractor = extract_pdf_text,
+	pdf_page_counter: PdfPageCounter | None = None,
+	page_renderer: PageRenderer | None = None,
+	page_ingester: PageIngester = generate_page_ingestion,
+	page_ingestion_attempts: int = PAGE_INGESTION_ATTEMPTS,
+	augmented_embedding_attempts: int = AUGMENTED_EMBEDDING_ATTEMPTS,
+	page_ingestion_retry_observer: PageIngestionRetryObserver | None = None,
+	page_ingestion_completion_observer: PageIngestionCompletionObserver | None = None,
+	augmented_embedding_retry_observer: AugmentedEmbeddingRetryObserver | None = None,
 ) -> PreparedRagDocument:
-	if (
-		not isinstance(augmented_chunk_preparation_attempts, int)
-		or augmented_chunk_preparation_attempts < 1
-	):
-		raise ValueError(
-			"augmented_chunk_preparation_attempts must be a positive integer"
-		)
+	"""Render and convert every PDF page before building any stored embeddings."""
+	_validate_attempt_count(page_ingestion_attempts, "page_ingestion_attempts")
+	_validate_attempt_count(
+		augmented_embedding_attempts,
+		"augmented_embedding_attempts",
+	)
+	page_counter = pdf_page_counter or _count_pdf_pages
+	renderer = page_renderer or _render_pdf_page_image
 
-	logger.info("Preparing full RAG document: name=%s filename=%s", entry.name, entry.filename)
-	document = prepare_document_from_manifest_entry(entry)
+	logger.info(
+		"Preparing full multimodal RAG document: name=%s filename=%s",
+		entry.name,
+		entry.filename,
+	)
+	physical_page_count = page_counter(entry.source_path)
+	pdf_text = _align_text_layer_to_physical_pages(
+		pdf_text_extractor(entry.source_path),
+		physical_page_count,
+		expected_filename=entry.filename,
+	)
+	page_results: list[PageIngestionResult] = []
+	for page in pdf_text.pages:
+		image = renderer(
+			entry.source_path,
+			page.page_number,
+			DEFAULT_PAGE_RENDER_SCALE,
+		)
+		request = PageIngestionRequest(
+			document_name=entry.name,
+			filename=entry.filename,
+			page=page,
+			image=image,
+		)
+		result = _generate_page_ingestion_with_retries(
+			request,
+			page_ingester=page_ingester,
+			attempts=page_ingestion_attempts,
+			retry_observer=page_ingestion_retry_observer,
+		)
+		if result.page_number != page.page_number:
+			raise PreparationError(
+				"Page-ingestion result does not match its physical PDF page"
+			)
+		_notify_page_completion_observer(
+			page_ingestion_completion_observer,
+			request,
+			result,
+		)
+		page_results.append(result)
+
+	page_snippets: list[tuple[int, str]] = []
+	chunk_augmentations: list[ChunkAugmentations] = []
+	for page_result in page_results:
+		for snippet in page_result.snippets:
+			page_snippets.append((page_result.page_number, snippet.content))
+			chunk_augmentations.append(snippet.augmentations)
+
+	chunks = build_page_local_chunks(
+		tuple(page_snippets),
+		filename=entry.filename,
+	)
+	if len(chunks) != len(chunk_augmentations):
+		raise PreparationError(
+			"Multimodal snippet and augmentation counts do not align"
+		)
+	document = build_document_draft(entry, pdf_text, chunks)
 	direct_embeddings = build_direct_embedding_drafts(
 		document.chunks,
 		embedder=direct_embedder,
@@ -72,14 +158,18 @@ def prepare_rag_document(
 
 	augmented_embeddings: list[DocumentChunkEmbeddingDraft] = []
 	augmented_chunk_ids: set[str] = set()
-	for chunk in document.chunks:
+	for chunk, augmentations in zip(
+		document.chunks,
+		chunk_augmentations,
+		strict=True,
+	):
 		augmented_embeddings.extend(
-			_build_augmented_chunk_embedding_drafts_with_retries(
+			_build_augmented_embedding_drafts_with_retries(
 				chunk,
-				augmentation_generator=augmentation_generator,
+				augmentations,
 				augmentation_embedder=augmentation_embedder,
-				attempts=augmented_chunk_preparation_attempts,
-				retry_observer=augmented_chunk_retry_observer,
+				attempts=augmented_embedding_attempts,
+				retry_observer=augmented_embedding_retry_observer,
 			)
 		)
 		augmented_chunk_ids.add(chunk.dc_id)
@@ -91,8 +181,10 @@ def prepare_rag_document(
 	)
 	validate_prepared_rag_document(prepared_document, augmented_chunk_ids)
 	logger.info(
-		"Prepared full RAG document: filename=%s chunks=%s direct_embeddings=%s augmented_embeddings=%s",
+		"Prepared full multimodal RAG document: filename=%s physical_pages=%s "
+		"chunks=%s direct_embeddings=%s augmented_embeddings=%s",
 		document.filename,
+		len(pdf_text.pages),
 		len(document.chunks),
 		len(direct_embeddings),
 		len(augmented_embeddings),
@@ -104,24 +196,62 @@ def prepare_rag_documents() -> tuple[PreparedRagDocument, ...]:
 	return tuple(prepare_rag_document(entry) for entry in load_manifest())
 
 
-def _build_augmented_chunk_embedding_drafts_with_retries(
-	chunk: DocumentChunkDraft,
+def _generate_page_ingestion_with_retries(
+	request: PageIngestionRequest,
 	*,
-	augmentation_generator: AugmentationGenerator,
+	page_ingester: PageIngester,
+	attempts: int,
+	retry_observer: PageIngestionRetryObserver | None,
+) -> PageIngestionResult:
+	for attempt in range(1, attempts + 1):
+		try:
+			return page_ingester(request)
+		except Exception as exc:
+			_notify_page_retry_observer(
+				retry_observer,
+				request,
+				attempt,
+				attempts,
+				exc,
+			)
+			if attempt >= attempts:
+				logger.exception(
+					"Failed multimodal RAG page ingestion after retries: "
+					"filename=%s page=%s attempts=%s",
+					request.filename,
+					request.page.page_number,
+					attempts,
+				)
+				raise
+			logger.warning(
+				"Retrying multimodal RAG page ingestion after failure: "
+				"filename=%s page=%s attempt=%s attempts=%s",
+				request.filename,
+				request.page.page_number,
+				attempt,
+				attempts,
+				exc_info=True,
+			)
+	raise AssertionError("unreachable page-ingestion retry state")
+
+
+def _build_augmented_embedding_drafts_with_retries(
+	chunk: DocumentChunkDraft,
+	augmentations: ChunkAugmentations,
+	*,
 	augmentation_embedder: Embedder,
 	attempts: int,
-	retry_observer: AugmentedChunkRetryObserver | None,
+	retry_observer: AugmentedEmbeddingRetryObserver | None,
 ) -> tuple[DocumentChunkEmbeddingDraft, ...]:
 	for attempt in range(1, attempts + 1):
 		try:
-			augmentations = augmentation_generator(chunk.content)
 			return build_augmented_embedding_drafts(
 				chunk,
 				augmentations,
 				embedder=augmentation_embedder,
 			)
 		except Exception as exc:
-			_notify_augmented_chunk_retry_observer(
+			_notify_augmented_embedding_retry_observer(
 				retry_observer,
 				chunk,
 				attempt,
@@ -130,40 +260,163 @@ def _build_augmented_chunk_embedding_drafts_with_retries(
 			)
 			if attempt >= attempts:
 				logger.exception(
-					"Failed augmented RAG chunk preparation after retries: dc_id=%s chunk_idx=%s attempts=%s",
+					"Failed augmented RAG embedding after retries: "
+					"dc_id=%s chunk_idx=%s attempts=%s",
 					chunk.dc_id,
 					chunk.chunk_idx,
 					attempts,
 				)
 				raise
 			logger.warning(
-				"Retrying augmented RAG chunk preparation after failure: dc_id=%s chunk_idx=%s attempt=%s attempts=%s",
+				"Retrying augmented RAG embedding after failure: "
+				"dc_id=%s chunk_idx=%s attempt=%s attempts=%s",
 				chunk.dc_id,
 				chunk.chunk_idx,
 				attempt,
 				attempts,
 				exc_info=True,
 			)
-	raise AssertionError("unreachable augmented chunk retry state")
+	raise AssertionError("unreachable augmented embedding retry state")
 
 
-def _notify_augmented_chunk_retry_observer(
-	retry_observer: AugmentedChunkRetryObserver | None,
+def _notify_page_retry_observer(
+	observer: PageIngestionRetryObserver | None,
+	request: PageIngestionRequest,
+	attempt: int,
+	attempts: int,
+	exc: Exception,
+) -> None:
+	if observer is None:
+		return
+	try:
+		observer(request, attempt, attempts, exc)
+	except Exception:
+		logger.exception(
+			"Failed page-ingestion retry observer: filename=%s page=%s",
+			request.filename,
+			request.page.page_number,
+		)
+
+
+def _notify_page_completion_observer(
+	observer: PageIngestionCompletionObserver | None,
+	request: PageIngestionRequest,
+	result: PageIngestionResult,
+) -> None:
+	if observer is None:
+		return
+	try:
+		observer(request, result)
+	except Exception:
+		logger.exception(
+			"Failed page-ingestion completion observer: filename=%s page=%s",
+			request.filename,
+			request.page.page_number,
+		)
+
+
+def _notify_augmented_embedding_retry_observer(
+	observer: AugmentedEmbeddingRetryObserver | None,
 	chunk: DocumentChunkDraft,
 	attempt: int,
 	attempts: int,
 	exc: Exception,
 ) -> None:
-	if retry_observer is None:
+	if observer is None:
 		return
 	try:
-		retry_observer(chunk, attempt, attempts, exc)
+		observer(chunk, attempt, attempts, exc)
 	except Exception:
 		logger.exception(
-			"Failed augmented RAG chunk retry observer: dc_id=%s chunk_idx=%s",
+			"Failed augmented embedding retry observer: dc_id=%s chunk_idx=%s",
 			chunk.dc_id,
 			chunk.chunk_idx,
 		)
+
+
+def _render_pdf_page_image(
+	source_path: str | Path,
+	page_number: int,
+	scale: float,
+) -> RenderedPageImage:
+	# Import lazily so the DB-backed chat asset module can import preparation
+	# during schema setup without creating a module-import cycle.
+	from backend.rag.pdf_assets import render_pdf_page_image
+
+	return render_pdf_page_image(source_path, page_number, scale)
+
+
+def _count_pdf_pages(source_path: str | Path) -> int:
+	# Keep the DB-backed visual-asset module lazy for the same import-cycle
+	# reason as page rendering.
+	from backend.rag.pdf_assets import count_pdf_pages
+
+	return count_pdf_pages(source_path)
+
+
+def _align_text_layer_to_physical_pages(
+	pdf_text: PdfText,
+	physical_page_count: int,
+	*,
+	expected_filename: str,
+) -> PdfText:
+	"""Align optional pdfminer text with PDFium's authoritative page set."""
+	if (
+		isinstance(physical_page_count, bool)
+		or not isinstance(physical_page_count, int)
+		or physical_page_count < 1
+	):
+		raise PreparationError("PDF physical page count must be a positive integer")
+	if pdf_text.filename != expected_filename:
+		raise PreparationError(
+			"Extracted PDF text filename does not match the manifest source"
+		)
+
+	text_by_page: dict[int, str] = {}
+	for page in pdf_text.pages:
+		if (
+			isinstance(page.page_number, bool)
+			or not isinstance(page.page_number, int)
+			or page.page_number < 1
+			or page.page_number > physical_page_count
+		):
+			raise PreparationError(
+				"Extracted PDF text contains a page outside the physical PDF"
+			)
+		if page.page_number in text_by_page:
+			raise PreparationError(
+				"Extracted PDF text contains duplicate physical page numbers"
+			)
+		if not isinstance(page.text, str):
+			raise PreparationError("Extracted PDF page text must be a string")
+		text_by_page[page.page_number] = page.text
+
+	# PDFium is the renderer used for multimodal ingestion, so its physical page
+	# set is authoritative. A missing pdfminer entry means only that no usable
+	# auxiliary text layer was produced; the page image must still be ingested.
+	pages = tuple(
+		PdfPageText(page_number=page_number, text=text_by_page.get(page_number, ""))
+		for page_number in range(1, physical_page_count + 1)
+	)
+	missing_text_layer_pages = physical_page_count - len(text_by_page)
+	if missing_text_layer_pages:
+		logger.warning(
+			"PDF text extraction omitted physical pages; continuing with rendered "
+			"images: filename=%s physical_pages=%s omitted_text_pages=%s",
+			expected_filename,
+			physical_page_count,
+			missing_text_layer_pages,
+		)
+	return PdfText(
+		filename=pdf_text.filename,
+		pages=pages,
+		full_text="\n\n".join(page.text for page in pages),
+	)
+
+
+def _validate_attempt_count(value: int, field_name: str) -> None:
+	if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+		raise ValueError(f"{field_name} must be a positive integer")
 
 
 def validate_prepared_rag_document(
@@ -177,7 +430,9 @@ def validate_prepared_rag_document(
 	direct_by_chunk: dict[str, int] = {chunk_id: 0 for chunk_id in chunk_ids}
 	for embedding in prepared_document.direct_embeddings:
 		if embedding.typ != "direct":
-			raise PreparationError("Direct embedding collection contains a non-direct embedding")
+			raise PreparationError(
+				"Direct embedding collection contains a non-direct embedding"
+			)
 		if embedding.source_dc_id not in chunk_ids:
 			raise PreparationError("Direct embedding references an unknown chunk")
 		direct_by_chunk[embedding.source_dc_id] += 1
@@ -186,6 +441,7 @@ def validate_prepared_rag_document(
 	if any(count != 1 for count in direct_by_chunk.values()):
 		raise PreparationError("Every chunk must have exactly one direct embedding")
 
+	augmented_by_chunk: dict[str, int] = {chunk_id: 0 for chunk_id in chunk_ids}
 	for embedding in prepared_document.augmented_embeddings:
 		if embedding.typ not in {"qa", "completion"}:
 			raise PreparationError(
@@ -193,10 +449,15 @@ def validate_prepared_rag_document(
 			)
 		if embedding.source_dc_id not in chunk_ids:
 			raise PreparationError("Augmented embedding references an unknown chunk")
+		augmented_by_chunk[embedding.source_dc_id] += 1
 		_validate_embedding_dimension(embedding)
 
 	if augmented_chunk_ids is not None and augmented_chunk_ids != chunk_ids:
 		raise PreparationError("Every chunk must complete augmented generation")
+	if any(count < 1 for count in augmented_by_chunk.values()):
+		raise PreparationError(
+			"Every chunk must have at least one QA or completion embedding"
+		)
 
 
 def _validate_embedding_dimension(embedding: DocumentChunkEmbeddingDraft) -> None:

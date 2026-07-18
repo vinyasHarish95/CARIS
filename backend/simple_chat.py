@@ -16,7 +16,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from flask import (
@@ -71,11 +71,15 @@ from backend.rag import (
 	DEFAULT_RAG_TABLES,
 	ObservabilityTableNames,
 	RagRetrievalResult,
+	RagTextSearchResult,
 	RagTableNames,
 	RetrievedChunk,
 	RetrievedDocumentChunk,
 	RetrievalInputError,
+	TextMatchedChunk,
+	TextSearchMode,
 	extract_images_from_page_by_chunk,
+	find_chunks_by_text,
 	find_similar_chunks_with_metrics,
 	get_pdf_image_by_id,
 	get_neighbor_chunk,
@@ -488,7 +492,39 @@ For context window usage efficiency, do not request any overlapping ranges for t
 
 You are free to call this RAG query tool as many times as needed.
 
-## 2. Retrieve Neighboring Chunks
+## 2. Search RAG Text Directly
+
+Use direct text search when an exact string or pattern matters, such as a
+person's name, phone number, medication spelling, acronym, form label, or phrase
+that semantic similarity may rank poorly:
+
+```json
+{
+	"type": "rag_text_search",
+	"pattern": "<literal string or PostgreSQL regular expression>",
+	"search_mode": "literal",
+	"case_sensitive": false,
+	"range_start": 0,
+	"range_end": 10,
+	"document_name": null,
+	"document_filename": null
+}
+```
+
+Use `"search_mode": "literal"` for a plain substring and prefer it whenever it
+is sufficient. Use `"search_mode": "regex"` for a PostgreSQL regular expression
+when you genuinely need alternatives, character classes, boundaries, or
+repetition. Regex matching is not implicitly anchored; use `^` or `$` when the
+position matters. Keep regexes narrow and simple.
+
+Direct search examines each stored canonical chunk independently, so one match
+cannot cross an artificial chunk boundary. Results are ordered by document and
+chunk position, not semantic relevance. Pagination and exact document filters
+work like `rag_query`; avoid overlapping ranges for the same search. Use
+`rag_query` for conceptual discovery and `rag_text_search` for exact lexical
+verification, combining them when useful.
+
+## 3. Retrieve Neighboring Chunks
 
 If a chunk appears cut off at either end, or you want more context (this is usually a good idea to do, even if the chunk appears clean and/or standalone), you can get the "upper" and "lower" chunk that surrounds the current chunk in the document:
 
@@ -500,9 +536,13 @@ If a chunk appears cut off at either end, or you want more context (this is usua
 }
 ```
 
-## 3. See a Rendered PDF Page
+## 4. See a Rendered PDF Page
 
-Some pages may have useful/important images, diagrams, tables, forms, layout, etc. that are not visible in a text extraction of a PDF page that CARIS' RAG works off of. If the chunk text or planned claim suggests that visual or layout context may matter, provide the chunk ID and CARIS will return a rendered image of the PDF page that contains the data chunk ID.
+Every stored chunk is produced from a multimodal inspection of its physical PDF
+page, but direct page viewing remains useful when the live chat model needs to
+verify the original diagram, table, form, or layout itself. If the chunk text or
+planned claim suggests that visual context may matter, provide the chunk ID and
+CARIS will return a rendered image of the physical source page.
 
 ```json
 {
@@ -515,9 +555,9 @@ You will be provided with the rendered page image upon calling this.
 
 Call this before citing or otherwise using a chunk when the extracted text is garbled or ambiguous, references visual content, depends on a table/form/layout, or may omit non-textual context that could change the meaning. You may skip this for plain prose chunks whose extracted text directly supports the claim.
 
-## 4. Extract Images From a PDF Page
+## 5. Extract Images From a PDF Page
 
-This is used in conjunction with (5) below to allow you to show images to the user.
+This is used in conjunction with (6) below to allow you to show images to the user.
 
 ```json
 {
@@ -528,7 +568,7 @@ This is used in conjunction with (5) below to allow you to show images to the us
 
 Upon calling this, CARIS will find the page containing the chunk ID, and extract all images from the page and give them deterministic, unique IDs, returned to you in a list of strings.
 
-## 5. View an Extracted Image by Image ID
+## 6. View an Extracted Image by Image ID
 
 ```json
 {
@@ -541,7 +581,7 @@ Since there could be multiple images on a page, you can use this to cycle throug
 
 Use this tool proactively when a user asks about image content. If the conversation contains recent image IDs that likely match the user's request, inspect those images before responding instead of saying you cannot describe them from IDs alone.
 
-## 6. Recall a Past Chat Transcript
+## 7. Recall a Past Chat Transcript
 
 If a previous chat's title and summary suggest it may contain details that would
 materially help this turn, you can retrieve that chat's user-facing transcript:
@@ -558,7 +598,7 @@ not include hidden monitoring fields, memory updates, reasoning items, or tool
 internals. Use recalled transcripts for continuity and personalization, not as
 medical grounding or factual authority. Do not recall the current chat.
 
-## 7. Plaintext/Markdown Response to the User
+## 8. Plaintext/Markdown Response to the User
 
 ```json
 {
@@ -660,7 +700,7 @@ Only embed images that you have actually viewed with `view_image_by_id` in the c
 
 If the user asks you to describe or reason about images that have available IDs, do not respond that you cannot see them unless `view_image_by_id` has failed or no relevant image ID is available. First inspect the relevant image(s), then answer based on what you observed.
 
-## 8. Batch Multiple Tool Calls in One Message
+## 9. Batch Multiple Tool Calls in One Message
 
 When you need to make several independent tool calls before responding to the user (for example: viewing rendered pages for several candidate chunks, viewing several images, or exploring several different RAG query phrasings), you can request them in parallel within a single assistant message:
 
@@ -678,16 +718,16 @@ When you need to make several independent tool calls before responding to the us
 CARIS' backend will dispatch every call concurrently and return all results, in the same order, in the next "user" message. Use `batch` whenever the calls are independent so you don't pay sequential latency for each tool round-trip.
 
 Batch rules:
-- Each entry in `"calls"` must be one of tool calls (1) - (6) above. `response_to_user` is never allowed inside a batch.
+- Each entry in `"calls"` must be one of tool calls (1) - (7) above. `response_to_user` is never allowed inside a batch.
 - Do not nest `batch` inside `batch`.
 - Keep the calls truly independent. If a later call's input depends on an earlier call's output (e.g. you need a chunk ID returned by `rag_query` before you can call `see_page_containing_chunk` on it), do those in separate turns instead.
 - A batch counts as one assistant turn; the next assistant message can still be a `response_to_user` if the batch results give you enough grounded evidence.
 
 ---
 
-In all cases output exactly one JSON object only, with no additional greetings, Markdown, commentary, or verbosity outside of the JSON object. The single JSON object may be a `batch` object containing multiple tool calls, as described in (8). Never output multiple JSON objects in one assistant message. Never combine a tool call with `response_to_user` in the same assistant message, and never include `response_to_user` inside a `batch`. If you need a single tool, output only that one tool call and wait for CARIS' backend response before deciding what to do next. If you are ready to answer the user, output only one `response_to_user` JSON object.
+In all cases output exactly one JSON object only, with no additional greetings, Markdown, commentary, or verbosity outside of the JSON object. The single JSON object may be a `batch` object containing multiple tool calls, as described in (9). Never output multiple JSON objects in one assistant message. Never combine a tool call with `response_to_user` in the same assistant message, and never include `response_to_user` inside a `batch`. If you need a single tool, output only that one tool call and wait for CARIS' backend response before deciding what to do next. If you are ready to answer the user, output only one `response_to_user` JSON object.
 
-An operational invariant: if you output any of (1) - (6), or a `batch` of them, the next "user" message will be from CARIS' backend responding to your tool use request(s). If you output (7), then the next "user" message will actually be from the user.
+An operational invariant: if you output any of (1) - (7), or a `batch` of them, the next "user" message will be from CARIS' backend responding to your tool use request(s). If you output (8), then the next "user" message will actually be from the user.
 
 It follows that CARIS cannot do any work between turns: once you output `response_to_user`, nothing runs until the user sends their next message. Never respond by saying you are checking, verifying, or looking something up "now", never ask the user to wait or to ask again in a moment, and never promise work you have not already completed within this turn. If answering needs retrieval, make the tool calls first, within this same turn, and respond only when you have the grounded answer or have honestly established that the sources do not cover it. When the user tells you to go ahead (for example "yes, do that" or "go do it"), the correct next output is the tool call(s) themselves, not an acknowledgement that you are about to work.
 
@@ -907,6 +947,7 @@ _REPLAY_REDACTED_MONITORING_FIELDS: tuple[str, ...] = (
 )
 _TOOL_CALL_TYPES: tuple[str, ...] = (
 	"rag_query",
+	"rag_text_search",
 	"rag_neighbor",
 	"see_page_containing_chunk",
 	"image_ids_from_page_by_chunk",
@@ -1035,6 +1076,12 @@ _BATCH_TOOL_CALL_ITEM_SCHEMA: dict[str, Any] = {
 	"properties": {
 		"type": {"type": "string", "enum": list(_TOOL_CALL_TYPES)},
 		"query": {"type": ["string", "null"]},
+		"pattern": {"type": ["string", "null"]},
+		"search_mode": {
+			"type": ["string", "null"],
+			"enum": ["literal", "regex", None],
+		},
+		"case_sensitive": {"type": ["boolean", "null"]},
 		"range_start": {"type": ["integer", "string", "null"]},
 		"range_end": {"type": ["integer", "string", "null"]},
 		"document_name": {"type": ["string", "null"]},
@@ -1050,6 +1097,9 @@ _BATCH_TOOL_CALL_ITEM_SCHEMA: dict[str, Any] = {
 	"required": [
 		"type",
 		"query",
+		"pattern",
+		"search_mode",
+		"case_sensitive",
 		"range_start",
 		"range_end",
 		"document_name",
@@ -1092,6 +1142,12 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 			"items": _BATCH_TOOL_CALL_ITEM_SCHEMA,
 		},
 		"query": {"type": ["string", "null"]},
+		"pattern": {"type": ["string", "null"]},
+		"search_mode": {
+			"type": ["string", "null"],
+			"enum": ["literal", "regex", None],
+		},
+		"case_sensitive": {"type": ["boolean", "null"]},
 		"range_start": {"type": ["integer", "string", "null"]},
 		"range_end": {"type": ["integer", "string", "null"]},
 		"document_name": {"type": ["string", "null"]},
@@ -1133,6 +1189,9 @@ _SIMPLE_CHAT_JSON_RESPONSE_SCHEMA: dict[str, Any] = {
 		"themes",
 		"calls",
 		"query",
+		"pattern",
+		"search_mode",
+		"case_sensitive",
 		"range_start",
 		"range_end",
 		"document_name",
@@ -1465,6 +1524,13 @@ class _RagQueryDispatchResult:
 	candidate_embedding_count: int | None = None
 	unique_chunk_count: int | None = None
 	embedding_duration_ms: float | None = None
+	db_duration_ms: float | None = None
+
+
+@dataclass(frozen=True)
+class _RagTextSearchDispatchResult:
+	results: list[TextMatchedChunk]
+	matched_chunk_count: int | None = None
 	db_duration_ms: float | None = None
 
 
@@ -3711,6 +3777,11 @@ class SimpleChatToolDispatcher:
 		tables: RagTableNames = DEFAULT_RAG_TABLES,
 		rag_docs_dir=DEFAULT_RAG_DOCS_DIR,
 		rag_query: Callable[..., list[RetrievedChunk] | RagRetrievalResult] | None = None,
+		rag_text_search: Callable[
+			...,
+			list[TextMatchedChunk] | RagTextSearchResult,
+		]
+		| None = None,
 		neighbor_lookup: Callable[[str, Any], RetrievedDocumentChunk | None] | None = None,
 		page_renderer: Callable[[str], PdfRenderedPage] | None = None,
 		page_image_extractor: Callable[[str], tuple[PdfImageAsset, ...]]
@@ -3721,6 +3792,7 @@ class SimpleChatToolDispatcher:
 		self.tables = tables
 		self.rag_docs_dir = rag_docs_dir
 		self.rag_query = rag_query or self._default_rag_query
+		self.rag_text_search = rag_text_search or self._default_rag_text_search
 		self.neighbor_lookup = neighbor_lookup or (
 			lambda chunk_id, direction: get_neighbor_chunk(
 				chunk_id,
@@ -3773,6 +3845,26 @@ class SimpleChatToolDispatcher:
 			document_filename=document_filename,
 		)
 
+	def _default_rag_text_search(
+		self,
+		pattern: str,
+		n_res: int,
+		*,
+		search_mode: TextSearchMode,
+		case_sensitive: bool,
+		document_name: str | None = None,
+		document_filename: str | None = None,
+	) -> RagTextSearchResult:
+		return find_chunks_by_text(
+			pattern,
+			n_res,
+			tables=self.tables,
+			search_mode=search_mode,
+			case_sensitive=case_sensitive,
+			document_name=document_name,
+			document_filename=document_filename,
+		)
+
 	def dispatch(
 		self,
 		request_data: Mapping[str, Any],
@@ -3785,6 +3877,11 @@ class SimpleChatToolDispatcher:
 		try:
 			if tool_type == "rag_query":
 				result = self._dispatch_rag_query(request_data, reference_aliases)
+			elif tool_type == "rag_text_search":
+				result = self._dispatch_rag_text_search(
+					request_data,
+					reference_aliases,
+				)
 			elif tool_type == "rag_neighbor":
 				result = self._dispatch_rag_neighbor(request_data, reference_aliases)
 			elif tool_type == "see_page_containing_chunk":
@@ -3974,6 +4071,121 @@ class SimpleChatToolDispatcher:
 			# Model-supplied exact filters are ordinary tool input. Preserve the
 			# actionable validation message so the model can correct the source
 			# name/filename instead of seeing an opaque internal-failure fallback.
+			raise SimpleChatToolInputError(str(exc)) from exc
+
+	def _dispatch_rag_text_search(
+		self,
+		request_data: Mapping[str, Any],
+		reference_aliases: ReferenceAliaser | None,
+	) -> ToolDispatchResult:
+		pattern = _required_pattern(request_data, "pattern")
+		search_mode_value = _required_str(request_data, "search_mode")
+		case_sensitive = _required_bool(request_data, "case_sensitive")
+		range_start = _required_int(request_data, "range_start")
+		range_end = _required_int(request_data, "range_end")
+		document_name = _optional_str(request_data, "document_name")
+		document_filename = _optional_str(request_data, "document_filename")
+		if search_mode_value not in {"literal", "regex"}:
+			raise SimpleChatToolInputError(
+				"search_mode must be 'literal' or 'regex'"
+			)
+		search_mode = cast(TextSearchMode, search_mode_value)
+		if range_start < 0:
+			raise SimpleChatToolInputError("range_start must be non-negative")
+		if range_end <= range_start:
+			raise SimpleChatToolInputError("range_end must be greater than range_start")
+		if range_end > MAX_RAG_RESULTS:
+			raise SimpleChatToolInputError(
+				f"range_end must be no greater than {MAX_RAG_RESULTS}"
+			)
+
+		search_result = self._run_rag_text_search(
+			pattern,
+			range_end,
+			search_mode=search_mode,
+			case_sensitive=case_sensitive,
+			document_name=document_name,
+			document_filename=document_filename,
+		)
+		results = search_result.results
+		sliced_results = results[range_start:range_end]
+		matched_chunk_count = (
+			search_result.matched_chunk_count
+			if search_result.matched_chunk_count is not None
+			else len(results)
+		)
+		logger.info(
+			"SimpleChat direct RAG text search returned: range_start=%s "
+			"range_end=%s search_mode=%s case_sensitive=%s "
+			"document_name=%s document_filename=%s returned=%s matched=%s",
+			range_start,
+			range_end,
+			search_mode,
+			case_sensitive,
+			document_name,
+			document_filename,
+			len(sliced_results),
+			matched_chunk_count,
+		)
+		model_payload = {
+			"type": "rag_text_search_result",
+			"pattern": pattern,
+			"search_mode": search_mode,
+			"case_sensitive": case_sensitive,
+			"range_start": range_start,
+			"range_end": range_end,
+			"document_filter": {
+				"name": document_name,
+				"filename": document_filename,
+			},
+			"returned_count": len(sliced_results),
+			"range_exhausted": matched_chunk_count <= range_end,
+			"matched_chunk_count": matched_chunk_count,
+			"db_duration_ms": search_result.db_duration_ms,
+			"results": [
+				_text_matched_chunk_payload(
+					result,
+					range_start + idx,
+					reference_aliases,
+				)
+				for idx, result in enumerate(sliced_results)
+			],
+		}
+		observation_payload = {
+			**model_payload,
+			"results": [
+				_observed_text_matched_chunk_payload(result, range_start + idx)
+				for idx, result in enumerate(sliced_results)
+			],
+		}
+		return ToolDispatchResult(
+			terminal=False,
+			model_content=_json_text(model_payload),
+			observation_content=_json_text(observation_payload),
+		)
+
+	def _run_rag_text_search(
+		self,
+		pattern: str,
+		n_res: int,
+		*,
+		search_mode: TextSearchMode,
+		case_sensitive: bool,
+		document_name: str | None,
+		document_filename: str | None,
+	) -> _RagTextSearchDispatchResult:
+		try:
+			return _coerce_rag_text_search_dispatch_result(
+				self.rag_text_search(
+					pattern,
+					n_res,
+					search_mode=search_mode,
+					case_sensitive=case_sensitive,
+					document_name=document_name,
+					document_filename=document_filename,
+				)
+			)
+		except RetrievalInputError as exc:
 			raise SimpleChatToolInputError(str(exc)) from exc
 
 	def _dispatch_rag_neighbor(
@@ -5271,7 +5483,7 @@ class SimpleChatService:
 
 
 def _progress_message_for_tool(tool_type: str) -> str:
-	if tool_type == "rag_query":
+	if tool_type in {"rag_query", "rag_text_search"}:
 		return "Looking for relevant source details..."
 	if tool_type == "rag_neighbor":
 		return "Reading nearby source details..."
@@ -5296,7 +5508,7 @@ def _progress_message_for_batch(calls: Sequence[Mapping[str, Any]]) -> str:
 		for call in calls
 		if isinstance(call.get("type"), str)
 	}
-	if "rag_query" in tool_types:
+	if {"rag_query", "rag_text_search"} & tool_types:
 		return "Looking for relevant source details..."
 	if "see_page_containing_chunk" in tool_types:
 		return "Checking source pages..."
@@ -5314,7 +5526,7 @@ def _progress_message_after_tool(
 	payloads = _progress_payloads_from_result(dispatch_result)
 	if _payloads_include_tool_error(payloads):
 		return "That check did not work, so I'm trying another way..."
-	if tool_type == "rag_query":
+	if tool_type in {"rag_query", "rag_text_search"}:
 		return _progress_message_from_rag_query_payloads(payloads)
 	if tool_type == "rag_neighbor":
 		return _progress_message_from_neighbor_payloads(payloads)
@@ -5410,7 +5622,10 @@ def _rag_query_progress_summary(
 	snippets_without_ids = 0
 	source_keys: set[tuple[str, str]] = set()
 	for payload in payloads:
-		if payload.get("type") != "rag_query_result":
+		if payload.get("type") not in {
+			"rag_query_result",
+			"rag_text_search_result",
+		}:
 			continue
 		results = payload.get("results")
 		payload_had_chunk_id = False
@@ -6756,15 +6971,16 @@ def _evidence_violation_details(
 				"why": _EVIDENCE_GROUNDING_REASON,
 				"message": (
 					"This response cites a chunk whose text has not been read from "
-					"a rag_query or rag_neighbor result in this chat. You must "
+					"a rag_query, rag_text_search, or rag_neighbor result in this "
+					"chat. You must "
 					"actually read the chunk before citing it; an ID alone is not "
 					"evidence and would let unsupported claims through."
 				),
 				"fix": (
 					"Do not retry response_to_user with this citation until you have "
-					"retrieved and read supporting chunk text. Use rag_query for the "
-					"claim, or cite a different chunk that was already returned by "
-					"rag_query/rag_neighbor."
+					"retrieved and read supporting chunk text. Use rag_query or "
+					"rag_text_search for the claim, or cite a different chunk that "
+					"was already returned by rag_query/rag_text_search/rag_neighbor."
 				),
 			}
 		)
@@ -6833,10 +7049,12 @@ def _evidence_retry_instruction(
 		instructions.append(
 			"For missing_cited_chunk_text, do not reuse the rejected citation "
 			"aliases. If the answer still needs source-backed facts, your next "
-			"assistant JSON must be a rag_query, or a batch containing rag_query "
-			"calls, that searches for source evidence for the claim. After CARIS "
+			"assistant JSON must be a rag_query or rag_text_search, or a batch "
+			"containing either search tool, that searches for source evidence for "
+			"the claim. After CARIS "
 			"returns chunks, cite only chunk aliases that appeared in those "
-			"rag_query/rag_neighbor results. If you can safely answer without "
+			"rag_query/rag_text_search/rag_neighbor results. If you can safely "
+			"answer without "
 			"source-backed facts, you may retry response_to_user only after "
 			"removing every unsupported citation and every unsupported factual "
 			"or source-specific claim; that source-free response must be an "
@@ -6985,6 +7203,7 @@ def _evidence_ids_from_messages(
 		previous_tool_type = previous_tool_request.get("type")
 		if previous_tool_type not in {
 			"rag_query",
+			"rag_text_search",
 			"rag_neighbor",
 			"see_page_containing_chunk",
 			"image_ids_from_page_by_chunk",
@@ -7058,7 +7277,7 @@ def _collect_evidence_ids(
 ) -> None:
 	payload_type = payload.get("type")
 	image_replay_omitted = "persisted_image_replay" in payload
-	if payload_type == "rag_query_result":
+	if payload_type in {"rag_query_result", "rag_text_search_result"}:
 		results = payload.get("results")
 		if isinstance(results, list):
 			for result in results:
@@ -7184,6 +7403,24 @@ def _tool_request_log_details(
 		)
 		return {
 			"query": query_details,
+			"range_start": request_data.get("range_start"),
+			"range_end": request_data.get("range_end"),
+			"document_name": _optional_tool_log_details(request_data.get("document_name")),
+			"document_filename": _optional_tool_log_details(
+				request_data.get("document_filename")
+			),
+		}
+	if tool_type == "rag_text_search":
+		pattern = request_data.get("pattern", "")
+		pattern_details = (
+			user_input_log_details(pattern)
+			if isinstance(pattern, str)
+			else {"mode": "invalid", "type": type(pattern).__name__}
+		)
+		return {
+			"pattern": pattern_details,
+			"search_mode": request_data.get("search_mode"),
+			"case_sensitive": request_data.get("case_sensitive"),
 			"range_start": request_data.get("range_start"),
 			"range_end": request_data.get("range_end"),
 			"document_name": _optional_tool_log_details(request_data.get("document_name")),
@@ -7512,6 +7749,18 @@ def _coerce_rag_query_dispatch_result(
 	return _RagQueryDispatchResult(results=list(value))
 
 
+def _coerce_rag_text_search_dispatch_result(
+	value: list[TextMatchedChunk] | RagTextSearchResult,
+) -> _RagTextSearchDispatchResult:
+	if isinstance(value, RagTextSearchResult):
+		return _RagTextSearchDispatchResult(
+			results=list(value.results),
+			matched_chunk_count=value.matched_chunk_count,
+			db_duration_ms=value.db_duration_ms,
+		)
+	return _RagTextSearchDispatchResult(results=list(value))
+
+
 def _resolve_chunk_ref(ref: str, reference_aliases: ReferenceAliaser | None) -> str:
 	return (
 		reference_aliases.resolve_chunk_ref(ref)
@@ -7594,6 +7843,67 @@ def _observed_retrieved_chunk_payload(
 		"score": result.score,
 		"matched_embedding_type": result.matched_embedding_type,
 		"matched_text": result.matched_text,
+		"document": {
+			"doc_id": document.doc_id,
+			"name": document.name,
+			"filename": document.filename,
+		},
+		"page_start": chunk.page_start,
+		"page_end": chunk.page_end,
+		"chunk_idx": chunk.chunk_idx,
+		"above_chunk_id": chunk.above_dc_id,
+		"below_chunk_id": chunk.below_dc_id,
+		"has_above": chunk.above_dc_id is not None,
+		"has_below": chunk.below_dc_id is not None,
+		"available_tool_calls": [
+			"rag_neighbor",
+			"see_page_containing_chunk",
+			"image_ids_from_page_by_chunk",
+		],
+	}
+
+
+def _text_matched_chunk_payload(
+	result: TextMatchedChunk,
+	rank: int,
+	reference_aliases: ReferenceAliaser | None = None,
+) -> dict[str, Any]:
+	chunk = result.chunk
+	document = result.document
+	chunk_ref = _chunk_model_ref(chunk.dc_id, reference_aliases)
+	return {
+		"rank": rank,
+		"chunk_id": chunk_ref,
+		"citation": f"$cite{{{chunk_ref}}}",
+		"content": chunk.content,
+		"document": {
+			"name": document.name,
+			"filename": document.filename,
+		},
+		"page_start": chunk.page_start,
+		"page_end": chunk.page_end,
+		"chunk_idx": chunk.chunk_idx,
+		"has_above": chunk.above_dc_id is not None,
+		"has_below": chunk.below_dc_id is not None,
+		"available_tool_calls": [
+			"rag_neighbor",
+			"see_page_containing_chunk",
+			"image_ids_from_page_by_chunk",
+		],
+	}
+
+
+def _observed_text_matched_chunk_payload(
+	result: TextMatchedChunk,
+	rank: int,
+) -> dict[str, Any]:
+	chunk = result.chunk
+	document = result.document
+	return {
+		"rank": rank,
+		"chunk_id": chunk.dc_id,
+		"citation": f"$cite{{{chunk.dc_id}}}",
+		"content": chunk.content,
 		"document": {
 			"doc_id": document.doc_id,
 			"name": document.name,
@@ -7779,6 +8089,20 @@ def _required_str(data: Mapping[str, Any], key: str) -> str:
 	if not isinstance(value, str) or not value.strip():
 		raise SimpleChatToolInputError(f"{key} must be a non-empty string")
 	return value.strip()
+
+
+def _required_pattern(data: Mapping[str, Any], key: str) -> str:
+	value = data.get(key)
+	if not isinstance(value, str) or not value.strip():
+		raise SimpleChatToolInputError(f"{key} must be a non-empty string")
+	return value
+
+
+def _required_bool(data: Mapping[str, Any], key: str) -> bool:
+	value = data.get(key)
+	if not isinstance(value, bool):
+		raise SimpleChatToolInputError(f"{key} must be a boolean")
+	return value
 
 
 def _required_int(data: Mapping[str, Any], key: str) -> int:

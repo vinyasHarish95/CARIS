@@ -544,6 +544,8 @@ def initialize_observability_schema(
 		for migration_sql in _migrate_chat_tool_call_observations_sql(tables):
 			conn.execute(migration_sql)
 		conn.execute(_create_chat_rag_retrieval_observations_table_sql(tables))
+		for migration_sql in _migrate_chat_rag_retrieval_observations_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(
 			_create_chat_rag_retrieval_chunks_table_sql(tables, rag_tables)
 		)
@@ -1145,6 +1147,9 @@ def _observability_required_columns(
 		tables.chat_rag_retrieval_observations: (
 			"retrieval_id",
 			"tool_call_id",
+			"retrieval_kind",
+			"text_search_mode",
+			"case_sensitive",
 			"query_hash",
 			"query_chars",
 			"query_logging_mode",
@@ -2183,6 +2188,7 @@ def _create_chat_tool_call_observations_table_sql(
 			tool_type text NOT NULL CONSTRAINT {} CHECK (
 				tool_type IN (
 					'rag_query',
+					'rag_text_search',
 					'rag_neighbor',
 					'see_page_containing_chunk',
 					'image_ids_from_page_by_chunk',
@@ -2238,6 +2244,7 @@ def _migrate_chat_tool_call_observations_sql(
 				ALTER TABLE {} ADD CONSTRAINT {} CHECK (
 					tool_type IN (
 						'rag_query',
+						'rag_text_search',
 						'rag_neighbor',
 						'see_page_containing_chunk',
 						'image_ids_from_page_by_chunk',
@@ -2259,12 +2266,18 @@ def _migrate_chat_tool_call_observations_sql(
 def _create_chat_rag_retrieval_observations_table_sql(
 	tables: ObservabilityTableNames,
 ) -> sql.Composed:
+	retrieval_kind_constraint = _postgres_identifier(
+		f"{tables.chat_rag_retrieval_observations}_kind_check"
+	)
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
 			retrieval_id char(64) PRIMARY KEY,
 			tool_call_id char(64) NOT NULL UNIQUE REFERENCES {}(tool_call_id)
 				ON DELETE CASCADE,
+			retrieval_kind text NOT NULL DEFAULT 'semantic',
+			text_search_mode text,
+			case_sensitive boolean,
 			query_hash char(64) NOT NULL,
 			query_chars integer NOT NULL CHECK (query_chars >= 0),
 			query_logging_mode text NOT NULL CHECK (
@@ -2290,12 +2303,85 @@ def _create_chat_rag_retrieval_observations_table_sql(
 			db_duration_ms numeric CHECK (db_duration_ms >= 0),
 			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
 			details jsonb NOT NULL DEFAULT '{{}}'::jsonb,
-			CHECK (query_logging_mode = 'plaintext' OR query_text IS NULL)
+			CHECK (query_logging_mode = 'plaintext' OR query_text IS NULL),
+			CONSTRAINT {} CHECK (
+				(
+					retrieval_kind = 'semantic'
+					AND text_search_mode IS NULL
+					AND case_sensitive IS NULL
+				)
+				OR (
+					retrieval_kind = 'text'
+					AND text_search_mode IN ('literal', 'regex')
+					AND case_sensitive IS NOT NULL
+				)
+			)
 		)
 		"""
 	).format(
 		sql.Identifier(tables.chat_rag_retrieval_observations),
 		sql.Identifier(tables.chat_tool_call_observations),
+		sql.Identifier(retrieval_kind_constraint),
+	)
+
+
+def _migrate_chat_rag_retrieval_observations_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	retrieval_kind_constraint = _postgres_identifier(
+		f"{tables.chat_rag_retrieval_observations}_kind_check"
+	)
+	return (
+		sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS retrieval_kind text").format(
+			sql.Identifier(tables.chat_rag_retrieval_observations)
+		),
+		sql.SQL(
+			"ALTER TABLE {} ADD COLUMN IF NOT EXISTS text_search_mode text"
+		).format(sql.Identifier(tables.chat_rag_retrieval_observations)),
+		sql.SQL(
+			"ALTER TABLE {} ADD COLUMN IF NOT EXISTS case_sensitive boolean"
+		).format(sql.Identifier(tables.chat_rag_retrieval_observations)),
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET retrieval_kind = 'semantic'
+			WHERE retrieval_kind IS NULL
+			"""
+		).format(sql.Identifier(tables.chat_rag_retrieval_observations)),
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+				ALTER COLUMN retrieval_kind SET DEFAULT 'semantic',
+				ALTER COLUMN retrieval_kind SET NOT NULL
+			"""
+		).format(sql.Identifier(tables.chat_rag_retrieval_observations)),
+		sql.SQL(
+			"""
+			ALTER TABLE {} DROP CONSTRAINT IF EXISTS {}
+			"""
+		).format(
+			sql.Identifier(tables.chat_rag_retrieval_observations),
+			sql.Identifier(retrieval_kind_constraint),
+		),
+		sql.SQL(
+			"""
+			ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+				(
+					retrieval_kind = 'semantic'
+					AND text_search_mode IS NULL
+					AND case_sensitive IS NULL
+				)
+				OR (
+					retrieval_kind = 'text'
+					AND text_search_mode IN ('literal', 'regex')
+					AND case_sensitive IS NOT NULL
+				)
+			)
+			"""
+		).format(
+			sql.Identifier(tables.chat_rag_retrieval_observations),
+			sql.Identifier(retrieval_kind_constraint),
+		),
 	)
 
 

@@ -12,13 +12,13 @@ carved out explicitly in `policies/llm.md`.
 Tiers
 =====
 
-`"rag_ingestion"`: offline RAG augmentation. Uses the GPT-5.6 Luna tier with
-reasoning effort `none`. The work is structured generation from a fixed chunk,
-so there is no benefit to chain-of-thought.
+`"rag_ingestion"`: offline multimodal page ingestion. Uses the GPT-5.6 Luna
+tier with reasoning effort `low` to reconcile rendered page layout with the
+PDF text layer and produce grounded retrieval material.
 
 `"user_facing"`: SimpleChat and any future user-facing or agentic flow.
-Uses GPT-5.6 Terra with reasoning effort `low` to reduce turn latency while
-retaining reasoning support for multi-step tool use.
+Uses GPT-5.6 Terra with reasoning effort `medium` for patient-facing,
+multi-step tool use.
 
 `"voice_control"` and `"voice_response"`: phone-call control/adaptation passes.
 Both use GPT-5.6 Luna with no reasoning because they are frequent, strict-schema,
@@ -46,6 +46,7 @@ from config import (
 	OPENAI_SERVICE_TIER_DEFAULT,
 	OPENAI_SERVICE_TIER_ENV,
 	RAG_INGESTION_LLM_MODEL,
+	RAG_INGESTION_SERVICE_TIER,
 	USER_FACING_LLM_MODEL,
 	VOICE_CONTROL_LLM_MODEL,
 	VOICE_RESPONSE_LLM_MODEL,
@@ -65,9 +66,11 @@ STORE_OUTPUTS_SERVER_SIDE: bool = False
 # Recommended `max_output_tokens` per call site. Callers must pass an
 # explicit value; these are documented here as the single source of truth.
 SIMPLE_CHAT_MAX_OUTPUT_TOKENS: int = 8192
-AUGMENTATION_MAX_OUTPUT_TOKENS: int = 16_384
+PAGE_INGESTION_MAX_OUTPUT_TOKENS: int = 32_768
 VOICE_GATE_MAX_OUTPUT_TOKENS: int = 512
 VOICE_RESPONSE_MAX_OUTPUT_TOKENS: int = 2048
+RAG_INGESTION_REASONING_EFFORT: str = "low"
+USER_FACING_REASONING_EFFORT: str = "medium"
 
 
 LLMTier = Literal["rag_ingestion", "user_facing", "voice_control", "voice_response"]
@@ -82,6 +85,7 @@ class _LLMTierConfig:
 	include_encrypted_reasoning: bool
 	reasoning_context: str | None = None
 	service_tier_env: str | None = None
+	service_tier_default: str = OPENAI_SERVICE_TIER_DEFAULT
 
 
 # Per OpenAI's reasoning guide: when `store=False` and the tier actually
@@ -91,13 +95,16 @@ class _LLMTierConfig:
 _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 	"rag_ingestion": _LLMTierConfig(
 		model=RAG_INGESTION_LLM_MODEL,
-		reasoning_effort="none",
+		reasoning_effort=RAG_INGESTION_REASONING_EFFORT,
 		include_encrypted_reasoning=False,
-		service_tier_env=OPENAI_SERVICE_TIER_ENV,
+		# Corpus preparation is offline and cost-sensitive rather than
+		# latency-sensitive, so it deliberately does not inherit the production
+		# priority-tier override used by live patient interactions.
+		service_tier_default=RAG_INGESTION_SERVICE_TIER,
 	),
 	"user_facing": _LLMTierConfig(
 		model=USER_FACING_LLM_MODEL,
-		reasoning_effort="low",
+		reasoning_effort=USER_FACING_REASONING_EFFORT,
 		include_encrypted_reasoning=True,
 		# A SimpleChat product turn is a multi-call tool loop that replays this
 		# turn's reasoning items. `all_turns` lets later loop iterations reuse
@@ -562,11 +569,14 @@ def _supports_temperature(tier_config: _LLMTierConfig) -> bool:
 
 def _service_tier_for_config(tier_config: _LLMTierConfig) -> str:
 	if tier_config.service_tier_env is None:
-		return OPENAI_SERVICE_TIER_DEFAULT
-	raw_value = os.environ.get(tier_config.service_tier_env, OPENAI_SERVICE_TIER_DEFAULT)
+		return tier_config.service_tier_default
+	raw_value = os.environ.get(
+		tier_config.service_tier_env,
+		tier_config.service_tier_default,
+	)
 	service_tier = raw_value.strip().lower()
 	if not service_tier:
-		service_tier = OPENAI_SERVICE_TIER_DEFAULT
+		service_tier = tier_config.service_tier_default
 	if service_tier not in OPENAI_SERVICE_TIER_ALLOWED:
 		allowed = ", ".join(OPENAI_SERVICE_TIER_ALLOWED)
 		raise ValueError(
@@ -820,11 +830,17 @@ def _pricing_for_model(model: str) -> dict[str, float] | None:
 
 
 def reasoning_effort_for_model(model: str) -> str | None:
-	"""Return the configured reasoning effort for a CARIS model tier."""
-	for tier_config in _TIER_CONFIGS.values():
-		if model == tier_config.model:
-			return tier_config.reasoning_effort
-	return None
+	"""Return effort only when every tier using a model agrees on one value."""
+	efforts = {
+		tier_config.reasoning_effort
+		for tier_config in _TIER_CONFIGS.values()
+		if model == tier_config.model
+	}
+	if len(efforts) != 1:
+		# Luna serves RAG and voice tiers with different efforts. Guessing from
+		# the model name alone would mislabel historical observability rows.
+		return None
+	return next(iter(efforts))
 
 
 def _optional_int(value: Any) -> int | None:

@@ -20,12 +20,12 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, run_rag_transaction
+from backend.rag.ingestion_contract import DEFAULT_PAGE_RENDER_SCALE
 from backend.rag.logs import try_write_rag_log
 from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR
 from version import CARIS_VERSION
 
 
-DEFAULT_PAGE_RENDER_SCALE: float = 2.0
 PDF_VISUAL_ASSET_GENERATOR_SLUG: str = "caris/pdf-visual-asset-data-url-v1"
 _CHUNK_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _IMAGE_ID_RE = re.compile(r"^(?:pdfpage_[0-9a-f]{64}|pdfimg_[0-9a-f]{64}_[0-9]+)$")
@@ -97,6 +97,18 @@ class PdfImageMetadata:
 class PdfRenderedPage:
 	source: PdfChunkPageSource
 	image: PdfImageAsset
+
+
+@dataclass(frozen=True)
+class RenderedPdfPageImage:
+	"""A physical PDF page rendered independently of any stored RAG chunk."""
+
+	page_number: int
+	mime_type: str
+	data: bytes
+	width: int
+	height: int
+	scale: float
 
 
 @dataclass(frozen=True)
@@ -189,7 +201,7 @@ def render_page_containing_chunk(
 		source.page_number,
 	)
 	try:
-		png_bytes, width, height = _render_pdf_page_to_png(
+		rendered_image = render_pdf_page_image(
 			source.source_path,
 			source.page_number,
 			scale,
@@ -212,20 +224,77 @@ def render_page_containing_chunk(
 		source=source,
 		image_index=0,
 		name=f"{Path(source.filename).stem}-page-{source.page_number}.png",
-		mime_type="image/png",
-		data=png_bytes,
-		width=width,
-		height=height,
+		mime_type=rendered_image.mime_type,
+		data=rendered_image.data,
+		width=rendered_image.width,
+		height=rendered_image.height,
 	)
 	_log_pdf_asset_event(
 		"INFO",
 		"pdf_assets.page_render.finished",
 		source,
 		started_at,
-		{"bytes": len(png_bytes), "width": width, "height": height, "scale": scale},
+		{
+			"bytes": len(rendered_image.data),
+			"width": rendered_image.width,
+			"height": rendered_image.height,
+			"scale": rendered_image.scale,
+		},
 		tables=tables,
 	)
 	return PdfRenderedPage(source=source, image=image)
+
+
+def render_pdf_page_image(
+	source_path: str | Path,
+	page_number: int,
+	scale: float = DEFAULT_PAGE_RENDER_SCALE,
+) -> RenderedPdfPageImage:
+	"""Render one 1-indexed physical PDF page as a PNG."""
+	path = Path(source_path)
+	if path.suffix.lower() != ".pdf":
+		raise PdfPageRenderError(f"RAG source must be a PDF file: {path}")
+	if not path.is_file():
+		raise PdfPageRenderError(f"Source PDF is missing: {path}")
+	if isinstance(page_number, bool) or not isinstance(page_number, int) or page_number < 1:
+		raise PdfPageRenderError("page_number must be a positive integer")
+	render_scale = _clean_render_scale(scale)
+	try:
+		png_bytes, width, height = _render_pdf_page_to_png(
+			path,
+			page_number,
+			render_scale,
+		)
+	except Exception as exc:
+		raise PdfPageRenderError(
+			f"Failed to render PDF page {page_number} from {path.name}"
+		) from exc
+	return RenderedPdfPageImage(
+		page_number=page_number,
+		mime_type="image/png",
+		data=png_bytes,
+		width=width,
+		height=height,
+		scale=render_scale,
+	)
+
+
+def count_pdf_pages(source_path: str | Path) -> int:
+	"""Return PDFium's authoritative physical-page count for a source PDF."""
+	path = Path(source_path)
+	if path.suffix.lower() != ".pdf":
+		raise PdfPageRenderError(f"RAG source must be a PDF file: {path}")
+	if not path.is_file():
+		raise PdfPageRenderError(f"Source PDF is missing: {path}")
+	try:
+		page_count = _count_pdf_pages_with_pdfium(path)
+	except Exception as exc:
+		raise PdfPageRenderError(
+			f"Failed to count physical PDF pages in {path.name}"
+		) from exc
+	if isinstance(page_count, bool) or not isinstance(page_count, int) or page_count < 1:
+		raise PdfPageRenderError(f"PDF has no physical pages: {path}")
+	return page_count
 
 
 def extract_images_from_page_by_chunk(
@@ -813,6 +882,17 @@ def _render_pdf_page_to_png(
 					_close_if_possible(bitmap)
 			finally:
 				_close_if_possible(page)
+		finally:
+			_close_if_possible(pdf)
+
+
+def _count_pdf_pages_with_pdfium(source_path: Path) -> int:
+	import pypdfium2 as pdfium
+
+	with _PDFIUM_LOCK:
+		pdf = pdfium.PdfDocument(str(source_path))
+		try:
+			return len(pdf)
 		finally:
 			_close_if_possible(pdf)
 

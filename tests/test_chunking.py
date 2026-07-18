@@ -1,106 +1,71 @@
-from pathlib import Path
-
-from hypothesis import given, settings, strategies as st
 import pytest
 
 from backend.rag import (
+	ChunkingError,
 	EmptyChunksError,
-	PdfPageText,
-	PdfText,
-	chunk_pdf_text,
-	extract_pdf_text,
+	build_page_local_chunks,
 	hash_text,
 )
-from backend.rag.chunking import split_page_text
 from constants import MAX_CHUNK_CHARS
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-RAG_DOCS_DIR = REPO_ROOT / "rag_docs"
-
-
-def test_every_rag_docs_pdf_chunks_page_local_content() -> None:
-	for pdf_path in sorted(RAG_DOCS_DIR.glob("*.pdf")):
-		chunks = chunk_pdf_text(extract_pdf_text(pdf_path))
-		assert chunks
-		assert [chunk.chunk_idx for chunk in chunks] == list(range(len(chunks)))
-		for idx, chunk in enumerate(chunks):
-			assert chunk.content.strip()
-			assert len(chunk.content) <= MAX_CHUNK_CHARS
-			assert chunk.content_hash == hash_text(chunk.content)
-			assert chunk.page_start == chunk.page_end
-			assert chunk.page_start >= 1
-			assert len(chunk.dc_id) == 64
-			int(chunk.dc_id, 16)
-			assert chunk.above_dc_id == (chunks[idx - 1].dc_id if idx > 0 else None)
-			assert chunk.below_dc_id == (
-				chunks[idx + 1].dc_id if idx + 1 < len(chunks) else None
-			)
-
-
-def test_chunk_pdf_text_preserves_page_numbers() -> None:
-	pdf_text = PdfText(
-		filename="synthetic.pdf",
-		pages=(
-			PdfPageText(page_number=3, text="first page"),
-			PdfPageText(page_number=7, text="second page"),
+def test_build_page_local_chunks_preserves_pages_order_hashes_and_neighbors() -> None:
+	chunks = build_page_local_chunks(
+		(
+			(1, "First source snippet"),
+			(1, "Second source snippet"),
+			(3, "Third source snippet"),
 		),
-		full_text="first page\n\nsecond page",
+		filename="guide.pdf",
 	)
 
-	chunks = chunk_pdf_text(pdf_text)
-
-	assert [chunk.chunk_idx for chunk in chunks] == [0, 1]
-	assert [(chunk.page_start, chunk.page_end) for chunk in chunks] == [(3, 3), (7, 7)]
-
-
-def test_split_page_text_uses_whole_page_when_it_fits() -> None:
-	assert split_page_text(" short page ", max_chars=20) == ("short page",)
-
-
-def test_split_page_text_splits_without_exceeding_limit() -> None:
-	text = "alpha beta gamma\n\n" + "x" * 25
-
-	chunks = split_page_text(text, max_chars=10)
-
-	assert chunks
-	assert all(chunk.strip() == chunk for chunk in chunks)
-	assert all(len(chunk) <= 10 for chunk in chunks)
-	assert chunks[-3:] == ("xxxxxxxxxx", "xxxxxxxxxx", "xxxxx")
+	assert [chunk.chunk_idx for chunk in chunks] == [0, 1, 2]
+	assert [(chunk.page_start, chunk.page_end) for chunk in chunks] == [
+		(1, 1),
+		(1, 1),
+		(3, 3),
+	]
+	for idx, chunk in enumerate(chunks):
+		assert chunk.content_hash == hash_text(chunk.content)
+		assert len(chunk.dc_id) == 64
+		int(chunk.dc_id, 16)
+		assert chunk.above_dc_id == (
+			chunks[idx - 1].dc_id if idx > 0 else None
+		)
+		assert chunk.below_dc_id == (
+			chunks[idx + 1].dc_id if idx + 1 < len(chunks) else None
+		)
 
 
-@given(
-	text=st.text(
-		alphabet=st.characters(min_codepoint=32, max_codepoint=126) | st.just("\n"),
-		max_size=300,
-	),
-	max_chars=st.integers(min_value=1, max_value=40),
-)
-@settings(max_examples=100, database=None)
-def test_split_page_text_property_invariants(text: str, max_chars: int) -> None:
-	chunks = split_page_text(text, max_chars=max_chars)
-
-	assert all(chunk for chunk in chunks)
-	assert all(chunk.strip() == chunk for chunk in chunks)
-	assert all(len(chunk) <= max_chars for chunk in chunks)
-	assert "".join("".join(chunk.split()) for chunk in chunks) == "".join(
-		text.strip().split()
-	)
-	if not text.strip():
-		assert chunks == ()
+def test_build_page_local_chunks_rejects_cross_page_reordering() -> None:
+	with pytest.raises(ChunkingError, match="page order"):
+		build_page_local_chunks(
+			((2, "later"), (1, "earlier")),
+			filename="guide.pdf",
+		)
 
 
-def test_split_page_text_rejects_nonpositive_max_chars() -> None:
-	with pytest.raises(ValueError, match="max_chars"):
-		split_page_text("content", max_chars=0)
+def test_build_page_local_chunks_rejects_oversize_model_snippet() -> None:
+	with pytest.raises(ChunkingError, match="exceeds"):
+		build_page_local_chunks(
+			((1, "x" * (MAX_CHUNK_CHARS + 1)),),
+			filename="guide.pdf",
+		)
 
 
-def test_chunk_pdf_text_rejects_empty_extracted_pages() -> None:
-	pdf_text = PdfText(
-		filename="empty.pdf",
-		pages=(PdfPageText(page_number=1, text="   "),),
-		full_text="",
-	)
-
+def test_build_page_local_chunks_rejects_no_substantive_snippets() -> None:
 	with pytest.raises(EmptyChunksError, match="empty.pdf"):
-		chunk_pdf_text(pdf_text)
+		build_page_local_chunks((), filename="empty.pdf")
+
+
+@pytest.mark.parametrize(
+	"page_snippets",
+	(
+		((0, "content"),),
+		((True, "content"),),
+		((1, "   "),),
+	),
+)
+def test_build_page_local_chunks_rejects_invalid_snippet(page_snippets) -> None:
+	with pytest.raises(ChunkingError):
+		build_page_local_chunks(page_snippets, filename="guide.pdf")

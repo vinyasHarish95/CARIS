@@ -36,11 +36,13 @@ from backend.memory import (
 from backend.rag import (
 	ObservabilityTableNames,
 	RagRetrievalResult,
+	RagTextSearchResult,
 	RagTableNames,
 	RetrievedChunk,
 	RetrievedDocument,
 	RetrievedDocumentChunk,
 	RetrievalInputError,
+	TextMatchedChunk,
 	build_pdf_visual_asset,
 	connect_rag,
 	drop_observability_schema,
@@ -241,6 +243,14 @@ def _retrieved_chunk(dc_id: str = "a" * 64) -> RetrievedChunk:
 	)
 
 
+def _text_matched_chunk(dc_id: str = "a" * 64) -> TextMatchedChunk:
+	retrieved = _retrieved_chunk(dc_id)
+	return TextMatchedChunk(
+		chunk=retrieved.chunk,
+		document=retrieved.document,
+	)
+
+
 def _source(
 	chunk_id: str = "a" * 64,
 	source_path: Path | None = None,
@@ -417,8 +427,8 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "The `\"query\"` can be in three different forms" in SYSTEM_PROMPT
 	assert "Ten initial retrievals is a good recommended count" in SYSTEM_PROMPT
 	assert "do not request any overlapping ranges" in SYSTEM_PROMPT
-	assert "If the chunk text or planned claim suggests" in SYSTEM_PROMPT
-	assert "This is used in conjunction with (5) below" in SYSTEM_PROMPT
+	assert "If the chunk text or\nplanned claim suggests" in SYSTEM_PROMPT
+	assert "This is used in conjunction with (6) below" in SYSTEM_PROMPT
 	assert "must not cite or display source material blindly" in SYSTEM_PROMPT
 	assert "called `view_image_by_id` for that exact image ID" in SYSTEM_PROMPT
 	assert "Only cite chunks whose contents you have actually read" in SYSTEM_PROMPT
@@ -468,7 +478,10 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "Use a batch to recall multiple" in SYSTEM_PROMPT
 	assert "plausible chats when needed" in SYSTEM_PROMPT
 	assert "call `recall_past_chat`" in SYSTEM_PROMPT
-	assert "## 6. Recall a Past Chat Transcript" in SYSTEM_PROMPT
+	assert "## 2. Search RAG Text Directly" in SYSTEM_PROMPT
+	assert "PostgreSQL regular expression" in SYSTEM_PROMPT
+	assert "cannot cross an artificial chunk boundary" in SYSTEM_PROMPT
+	assert "## 7. Recall a Past Chat Transcript" in SYSTEM_PROMPT
 	assert "Do not recall the current chat" in SYSTEM_PROMPT
 	assert "`chat_summary`" in SYSTEM_PROMPT
 	assert "if that is realistic for you" in SYSTEM_PROMPT
@@ -670,9 +683,9 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	assert text_config["format"]["type"] == "json_schema"
 	assert text_config["format"]["strict"] is True
 	assert text_config["verbosity"] == "medium"
-	# SimpleChat is the user-facing tier: Terra with low, current-turn-bounded
+	# SimpleChat is the user-facing tier: Terra with medium, current-turn-bounded
 	# reasoning reuse across the tool loop.
-	assert calls[0]["reasoning"] == {"effort": "low", "context": "all_turns"}
+	assert calls[0]["reasoning"] == {"effort": "medium", "context": "all_turns"}
 	assert calls[0]["model"] == USER_FACING_LLM_MODEL
 	assert "temperature" not in calls[0]
 	assert calls[0]["store"] is False
@@ -695,6 +708,9 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	assert set(schema["required"]) == {
 		"type",
 		"query",
+		"pattern",
+		"search_mode",
+		"case_sensitive",
 		"range_start",
 		"range_end",
 		"document_name",
@@ -732,7 +748,16 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	)
 	assert "batch" in schema["properties"]["type"]["enum"]
 	assert "recall_past_chat" in schema["properties"]["type"]["enum"]
+	assert "rag_text_search" in schema["properties"]["type"]["enum"]
+	assert schema["properties"]["search_mode"]["enum"] == [
+		"literal",
+		"regex",
+		None,
+	]
 	assert "chat_id" in schema["properties"]["calls"]["items"]["required"]
+	assert "pattern" in schema["properties"]["calls"]["items"]["required"]
+	assert "search_mode" in schema["properties"]["calls"]["items"]["required"]
+	assert "case_sensitive" in schema["properties"]["calls"]["items"]["required"]
 	title_schema = schema["properties"]["title"]
 	assert title_schema["type"] == ["string", "null"]
 	assert simple_chat_module.SIMPLE_CHAT_TITLE_MAX_CHARS == 128
@@ -3095,6 +3120,55 @@ def test_dispatcher_returns_rag_query_results_with_reusable_chunk_metadata() -> 
 	assert "see_page_containing_chunk" in payload["results"][0]["available_tool_calls"]
 
 
+def test_dispatcher_returns_direct_text_search_results_and_metrics() -> None:
+	seen = []
+
+	def text_search(pattern, n_res, **kwargs):
+		seen.append((pattern, n_res, kwargs))
+		return RagTextSearchResult(
+			results=[_text_matched_chunk()],
+			matched_chunk_count=4,
+			db_duration_ms=3.5,
+			duration_ms=4.0,
+		)
+
+	dispatcher = SimpleChatToolDispatcher(rag_text_search=text_search)
+	result = dispatcher.dispatch(
+		{
+			"type": "rag_text_search",
+			"pattern": " care team ",
+			"search_mode": "literal",
+			"case_sensitive": False,
+			"range_start": 0,
+			"range_end": 1,
+			"document_name": None,
+			"document_filename": "patient-guide.pdf",
+		}
+	)
+
+	payload = json.loads(result.model_content)
+	assert seen == [
+		(
+			" care team ",
+			1,
+			{
+				"search_mode": "literal",
+				"case_sensitive": False,
+				"document_name": None,
+				"document_filename": "patient-guide.pdf",
+			},
+		)
+	]
+	assert payload["type"] == "rag_text_search_result"
+	assert payload["pattern"] == " care team "
+	assert payload["matched_chunk_count"] == 4
+	assert payload["range_exhausted"] is False
+	assert payload["db_duration_ms"] == 3.5
+	assert payload["results"][0]["chunk_id"] == "a" * 64
+	assert payload["results"][0]["citation"] == "$cite{" + "a" * 64 + "}"
+	assert "score" not in payload["results"][0]
+
+
 def test_simple_chat_uses_compact_chunk_aliases_for_model_and_evidence(
 	monkeypatch,
 ) -> None:
@@ -3696,7 +3770,10 @@ def test_simple_chat_rejects_blind_citation_before_chunk_read(monkeypatch) -> No
 	assert error_payload["error_type"] == "SimpleChatEvidenceError"
 	assert error_payload["violations"][0]["type"] == "missing_cited_chunk_text"
 	assert error_payload["required_tool_calls"] == []
-	assert "your next assistant JSON must be a rag_query" in error_payload["retry_instruction"]
+	assert (
+		"your next assistant JSON must be a rag_query or rag_text_search"
+		in error_payload["retry_instruction"]
+	)
 	assert "removing every unsupported citation" in error_payload["retry_instruction"]
 	assert "never a stall" in error_payload["retry_instruction"]
 	assert "CARIS does no work between turns" in error_payload["retry_instruction"]
@@ -3751,6 +3828,56 @@ def test_simple_chat_allows_citation_after_chunk_read_without_rendered_page_view
 		and "SimpleChatEvidenceError" in message["content"]
 	]
 	assert error_payloads == []
+
+
+def test_simple_chat_allows_citation_after_direct_text_search(
+	monkeypatch,
+) -> None:
+	monkeypatch.setattr(
+		simple_chat_module, "try_write_rag_log", lambda *args, **kwargs: None
+	)
+	chunk_id = "a" * 64
+	responses = iter(
+		[
+			json.dumps(
+				{
+					"type": "rag_text_search",
+					"pattern": "care team",
+					"search_mode": "literal",
+					"case_sensitive": False,
+					"range_start": 0,
+					"range_end": 1,
+					"document_name": None,
+					"document_filename": None,
+				}
+			),
+			json.dumps(
+				_response_to_user_payload(
+					f"Call your care team for urgent symptoms $cite{{{chunk_id}}}.",
+					"Urgent Symptoms Guidance",
+				)
+			),
+		]
+	)
+	dispatcher = SimpleChatToolDispatcher(
+		rag_text_search=lambda pattern, n_res, **kwargs: [
+			_text_matched_chunk(chunk_id)
+		],
+	)
+	service = SimpleChatService(
+		dispatcher=dispatcher,
+		llm_responder=lambda messages: next(responses),
+	)
+
+	result = service.handle_user_message(
+		"direct-search-chat",
+		"What about urgent symptoms?",
+	)
+	assert (
+		result.response
+		== f"Call your care team for urgent symptoms $cite{{{chunk_id}}}."
+	)
+	assert result.tool_iterations == 2
 
 
 def test_simple_chat_allows_citation_after_chunk_read_and_optional_page_view(

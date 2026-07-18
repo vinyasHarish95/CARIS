@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from pgvector import Vector
 from psycopg import sql
+from psycopg.errors import InvalidRegularExpression, QueryCanceled
 
 from backend.rag.db import DEFAULT_RAG_TABLES, RagTableNames, run_rag_transaction
 from backend.rag.embeddings import Embedder, EmbeddingType, embed_texts
@@ -18,6 +19,14 @@ from constants import MAX_RAG_RESULTS, N_EMBD
 
 
 logger = logging.getLogger(__name__)
+# Model-generated regexes should remain compact and must not inherit the
+# deployment-wide 15-minute statement bound. PostgreSQL explicitly recommends
+# a statement timeout for hostile or pathological regular expressions; two
+# seconds is ample for CARIS' small configured corpus while keeping a bad
+# pattern from blocking a chat worker.
+MAX_TEXT_SEARCH_PATTERN_CHARS: int = 1_000
+REGEX_TEXT_SEARCH_TIMEOUT_MS: int = 2_000
+TextSearchMode = Literal["literal", "regex"]
 
 
 class RetrievalError(Exception):
@@ -75,6 +84,20 @@ class RagRetrievalResult:
 	candidate_embedding_count: int
 	unique_chunk_count: int
 	embedding_duration_ms: float
+	db_duration_ms: float
+	duration_ms: float
+
+
+@dataclass(frozen=True)
+class TextMatchedChunk:
+	chunk: RetrievedDocumentChunk
+	document: RetrievedDocument
+
+
+@dataclass(frozen=True)
+class RagTextSearchResult:
+	results: list[TextMatchedChunk]
+	matched_chunk_count: int
 	db_duration_ms: float
 	duration_ms: float
 
@@ -214,6 +237,128 @@ def find_similar_chunks_with_metrics(
 		candidate_embedding_count=query_result.candidate_embedding_count,
 		unique_chunk_count=query_result.unique_chunk_count,
 		embedding_duration_ms=embedding_duration_ms,
+		db_duration_ms=db_duration_ms,
+		duration_ms=duration_ms,
+	)
+
+
+def find_chunks_by_text(
+	pattern: str,
+	n_res: int,
+	tables: RagTableNames = DEFAULT_RAG_TABLES,
+	*,
+	search_mode: TextSearchMode = "literal",
+	case_sensitive: bool = False,
+	document_name: str | None = None,
+	document_filename: str | None = None,
+) -> RagTextSearchResult:
+	"""Search canonical active chunk text without generating an embedding.
+
+	`literal` performs a substring search. `regex` uses PostgreSQL advanced
+	regular-expression syntax and is bounded by a short local statement timeout.
+	Matches are ordered by document and chunk position, not by semantic relevance.
+	"""
+	if not isinstance(pattern, str) or not pattern.strip():
+		raise RetrievalInputError("pattern must be a non-empty string")
+	if len(pattern) > MAX_TEXT_SEARCH_PATTERN_CHARS:
+		raise RetrievalInputError(
+			"pattern must be no longer than "
+			f"{MAX_TEXT_SEARCH_PATTERN_CHARS} characters"
+		)
+	if "\x00" in pattern:
+		raise RetrievalInputError("pattern must not contain NUL characters")
+	if isinstance(n_res, bool) or not isinstance(n_res, int) or not (
+		1 <= n_res <= MAX_RAG_RESULTS
+	):
+		raise RetrievalInputError(f"n_res must be between 1 and {MAX_RAG_RESULTS}")
+	if not isinstance(search_mode, str) or search_mode not in {"literal", "regex"}:
+		raise RetrievalInputError("search_mode must be 'literal' or 'regex'")
+	if not isinstance(case_sensitive, bool):
+		raise RetrievalInputError("case_sensitive must be a boolean")
+	document_name = _normalize_document_filter(document_name, "document_name")
+	document_filename = _normalize_document_filter(
+		document_filename,
+		"document_filename",
+	)
+	_validate_document_filters(
+		tables,
+		document_name=document_name,
+		document_filename=document_filename,
+	)
+
+	started_at = time.perf_counter()
+	logger.info(
+		"Running direct RAG text search: pattern_chars=%s search_mode=%s "
+		"case_sensitive=%s n_res=%s document_name=%s document_filename=%s",
+		len(pattern),
+		search_mode,
+		case_sensitive,
+		n_res,
+		document_name,
+		document_filename,
+	)
+	db_started_at = time.perf_counter()
+	try:
+		results, matched_chunk_count = _load_text_matched_chunks(
+			pattern,
+			n_res,
+			tables,
+			search_mode=search_mode,
+			case_sensitive=case_sensitive,
+			document_name=document_name,
+			document_filename=document_filename,
+		)
+	except InvalidRegularExpression as exc:
+		raise RetrievalInputError(
+			"pattern is not a valid PostgreSQL regular expression"
+		) from exc
+	except QueryCanceled as exc:
+		if search_mode != "regex":
+			raise
+		raise RetrievalInputError(
+			"regular-expression search exceeded its time limit; use a narrower pattern"
+		) from exc
+	db_duration_ms = _elapsed_ms(db_started_at)
+	duration_ms = _elapsed_ms(started_at)
+	logger.info(
+		"Finished direct RAG text search: matched_chunks=%s returned=%s "
+		"duration_ms=%.1f db_ms=%.1f",
+		matched_chunk_count,
+		len(results),
+		duration_ms,
+		db_duration_ms,
+	)
+	try_write_rag_log(
+		"INFO",
+		"retrieval.find_chunks_by_text",
+		{
+			"pattern": user_input_log_details(pattern),
+			"search_mode": search_mode,
+			"case_sensitive": case_sensitive,
+			"n_res": n_res,
+			"document_name": _optional_user_input_log_details(document_name),
+			"document_filename": _optional_user_input_log_details(document_filename),
+			"matched_chunk_count": matched_chunk_count,
+			"returned_count": len(results),
+			"duration_ms": duration_ms,
+			"db_duration_ms": db_duration_ms,
+			"results": [
+				{
+					"dc_id": result.chunk.dc_id,
+					"document_name": result.document.name,
+					"filename": result.document.filename,
+					"page_start": result.chunk.page_start,
+					"page_end": result.chunk.page_end,
+				}
+				for result in results
+			],
+		},
+		tables=tables,
+		source=__name__,
+	)
+	return RagTextSearchResult(
+		results=results,
+		matched_chunk_count=matched_chunk_count,
 		db_duration_ms=db_duration_ms,
 		duration_ms=duration_ms,
 	)
@@ -524,6 +669,90 @@ def _load_top_retrieved_chunks(
 	)
 
 
+def _load_text_matched_chunks(
+	pattern: str,
+	n_res: int,
+	tables: RagTableNames,
+	*,
+	search_mode: TextSearchMode,
+	case_sensitive: bool,
+	document_name: str | None,
+	document_filename: str | None,
+) -> tuple[list[TextMatchedChunk], int]:
+	tables.validate()
+	filter_clauses: list[sql.Composable] = [sql.SQL("d.deleted_at IS NULL")]
+	params: list[Any] = []
+	if search_mode == "literal":
+		if case_sensitive:
+			match_clause = sql.SQL("strpos(dc.content, %s) > 0")
+		else:
+			match_clause = sql.SQL("strpos(lower(dc.content), lower(%s)) > 0")
+	else:
+		match_clause = sql.SQL("dc.content {} %s").format(
+			sql.SQL("~" if case_sensitive else "~*")
+		)
+	filter_clauses.append(match_clause)
+	params.append(pattern)
+	if document_name is not None:
+		filter_clauses.append(sql.SQL("d.name = %s"))
+		params.append(document_name)
+	if document_filename is not None:
+		filter_clauses.append(sql.SQL("d.filename = %s"))
+		params.append(document_filename)
+	params.append(n_res)
+
+	def _load(conn):
+		if search_mode == "regex":
+			conn.execute(
+				"SELECT set_config('statement_timeout', %s, true)",
+				(f"{REGEX_TEXT_SEARCH_TIMEOUT_MS}ms",),
+			)
+		return conn.execute(
+			sql.SQL(
+				"""
+				WITH matching_chunks AS (
+					SELECT
+						d.doc_id,
+						d.emb_mod_slug,
+						d.extractor_slug,
+						d.name,
+						d.filename,
+						d.content_hash,
+						d.extracted_text_hash,
+						dc.dc_id,
+						dc.source_doc_id,
+						dc.chunk_idx,
+						dc.content,
+						dc.content_hash AS chunk_content_hash,
+						dc.page_start,
+						dc.page_end,
+						dc.above_dc_id,
+						dc.below_dc_id,
+						count(*) OVER () AS matched_chunk_count
+					FROM {} dc
+					JOIN {} d ON d.doc_id = dc.source_doc_id
+					WHERE {}
+				)
+				SELECT *
+				FROM matching_chunks
+				ORDER BY name ASC, filename ASC, chunk_idx ASC, dc_id ASC
+				LIMIT %s
+				"""
+			).format(
+				sql.Identifier(tables.document_chunks),
+				sql.Identifier(tables.documents),
+				sql.SQL(" AND ").join(filter_clauses),
+			),
+			params,
+		).fetchall()
+
+	rows = run_rag_transaction(_load)
+	return (
+		[_row_to_text_matched_chunk(row) for row in rows],
+		int(rows[0][16]) if rows else 0,
+	)
+
+
 def _elapsed_ms(started_at: float) -> float:
 	return (time.perf_counter() - started_at) * 1000
 
@@ -559,6 +788,21 @@ def _row_to_retrieved_chunk(row) -> RetrievedChunk:
 		score=float(row[16]),
 		matched_embedding_type=typ,
 		matched_text=row[18],
+	)
+
+
+def _row_to_text_matched_chunk(row) -> TextMatchedChunk:
+	return TextMatchedChunk(
+		document=RetrievedDocument(
+			doc_id=row[0],
+			emb_mod_slug=row[1],
+			extractor_slug=row[2],
+			name=row[3],
+			filename=row[4],
+			content_hash=row[5],
+			extracted_text_hash=row[6],
+		),
+		chunk=_row_to_chunk(row[7:16]),
 	)
 
 

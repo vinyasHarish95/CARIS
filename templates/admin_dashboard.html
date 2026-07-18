@@ -498,7 +498,8 @@
 								<tr>
 									<th>Started</th>
 									<th>User</th>
-									<th>Query</th>
+									<th>Retrieval</th>
+									<th>Query or pattern</th>
 									<th>Returned</th>
 									<th>Top</th>
 									<th>Lowest</th>
@@ -511,6 +512,13 @@
 									<tr>
 										<td>{{ retrieval.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
 										<td>{{ user_label(retrieval.username, retrieval.user_id) }}</td>
+										<td>
+											{{ retrieval.retrieval_kind }}
+											{% if retrieval.text_search_mode %}
+												({{ retrieval.text_search_mode }},
+												{{ "case-sensitive" if retrieval.case_sensitive else "case-insensitive" }})
+											{% endif %}
+										</td>
 										<td class="private-text">{{ private_text(retrieval.query_text, retrieval.query_logging_mode, retrieval.query_hash) }}</td>
 										<td>{{ retrieval.returned_count }}</td>
 										<td>{{ "%.2f"|format(retrieval.score_top) if retrieval.score_top is not none else "n/a" }}</td>

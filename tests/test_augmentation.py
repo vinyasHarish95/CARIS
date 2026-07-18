@@ -1,5 +1,3 @@
-import json
-
 import pytest
 
 from backend.rag import (
@@ -8,9 +6,7 @@ from backend.rag import (
 	DocumentChunkDraft,
 	MAX_AUGMENTED_TEXTS_PER_TYPE,
 	build_augmented_embedding_drafts,
-	generate_chunk_augmentations,
 	hash_text,
-	parse_chunk_augmentation_json,
 	validate_chunk_augmentations,
 )
 from constants import N_EMBD
@@ -136,11 +132,6 @@ def test_validate_chunk_augmentations_warns_for_excessive_counts(caplog) -> None
 	assert "more completions than expected" in caplog.text
 
 
-def test_parse_chunk_augmentation_json_rejects_malformed_json() -> None:
-	with pytest.raises(AugmentationValidationError):
-		parse_chunk_augmentation_json("{")
-
-
 def test_build_augmented_embedding_drafts() -> None:
 	chunk = _chunk()
 	augmentations = ChunkAugmentations(
@@ -168,18 +159,3 @@ def test_build_augmented_embedding_drafts() -> None:
 	assert embeddings[1].embedded_text == "Patients should call"
 	assert embeddings[1].typ == "completion"
 	assert len(embeddings[1].embedding) == N_EMBD
-
-
-def test_generate_chunk_augmentations_live_openai_smoke() -> None:
-	augmentations = generate_chunk_augmentations(
-		"Patients should contact their care team if pain suddenly worsens after surgery."
-	)
-
-	assert augmentations.questions or augmentations.completions
-	json.dumps(
-		{
-			"questions": augmentations.questions,
-			"completions": augmentations.completions,
-			"non_substantive": augmentations.non_substantive,
-		}
-	)

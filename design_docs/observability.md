@@ -5,12 +5,13 @@ but the schema is defined around the single-turn unit.
 
 ## Tool use statistics
 
-1. for each of the 6 non-`response_to_user` tools, how many times they were called for this unit; record timing of each call as well
-2. for each RAG retrieval call, collect stats on the returned chunks (per individual call; can be aggregated later):
+1. for each of the 7 non-`response_to_user` tools, how many times they were called for this unit; record timing of each call as well
+2. for each RAG retrieval call (semantic or direct text search), collect stats on the returned chunks (per individual call; can be aggregated later):
 
    - number of chunks returned
    - length of each chunk; average
-   - similarity scores: top, lowest, average, median, std.dev, etc.
+   - similarity scores for semantic retrieval: top, lowest, average, median,
+     std.dev, etc.; these fields are N/A for direct text search
    - top source documents by chunk attribution count
 
 ## Response statistics
@@ -240,8 +241,8 @@ dashboard-consumed payload includes:
 				"response_id": "resp_...",
 				"response_status": "completed",
 				"incomplete_details": null,
-				"reasoning_effort": "low",
-				"reasoning_effort_actual": "low",
+				"reasoning_effort": "medium",
+				"reasoning_effort_actual": "medium",
 				"reasoning_context_actual": "all_turns",
 				"max_output_tokens_requested": 8192,
 				"max_output_tokens_actual": 8192,
@@ -307,7 +308,7 @@ CREATE TABLE chat_tool_call_observations (
 	iteration integer NOT NULL CHECK (iteration >= 1),
 	sequence_idx integer NOT NULL CHECK (sequence_idx >= 0),
 	batch_id char(64),
-	tool_type text NOT NULL CHECK (tool_type IN ('rag_query', 'rag_neighbor', 'see_page_containing_chunk', 'image_ids_from_page_by_chunk', 'view_image_by_id', 'recall_past_chat')),
+	tool_type text NOT NULL CHECK (tool_type IN ('rag_query', 'rag_text_search', 'rag_neighbor', 'see_page_containing_chunk', 'image_ids_from_page_by_chunk', 'view_image_by_id', 'recall_past_chat')),
 	started_at timestamptz NOT NULL DEFAULT now(),
 	finished_at timestamptz,
 	duration_ms numeric CHECK (duration_ms >= 0),
@@ -327,12 +328,17 @@ transcript, prior chat title, or prior chat summary in plaintext.
 
 ## chat_rag_retrieval_observations
 
-One row per `rag_query` tool call.
+One row per `rag_query` or `rag_text_search` tool call. The historical
+`query_*` column names hold the semantic query or direct-search pattern;
+`retrieval_kind` distinguishes their meaning.
 
 ```sql
 CREATE TABLE chat_rag_retrieval_observations (
 	retrieval_id char(64) PRIMARY KEY,
 	tool_call_id char(64) NOT NULL UNIQUE REFERENCES chat_tool_call_observations(tool_call_id) ON DELETE CASCADE,
+	retrieval_kind text NOT NULL DEFAULT 'semantic',
+	text_search_mode text,
+	case_sensitive boolean,
 	query_hash char(64) NOT NULL,
 	query_chars integer NOT NULL CHECK (query_chars >= 0),
 	query_logging_mode text NOT NULL CHECK (query_logging_mode IN ('sha3_256', 'plaintext')),
@@ -356,9 +362,23 @@ CREATE TABLE chat_rag_retrieval_observations (
 	db_duration_ms numeric CHECK (db_duration_ms >= 0),
 	caris_version text NOT NULL,
 	details jsonb NOT NULL DEFAULT '{}'::jsonb,
-	CHECK (query_logging_mode = 'plaintext' OR query_text IS NULL)
+	CHECK (query_logging_mode = 'plaintext' OR query_text IS NULL),
+	CHECK (
+		(retrieval_kind = 'semantic' AND text_search_mode IS NULL AND case_sensitive IS NULL)
+		OR
+		(
+			retrieval_kind = 'text'
+			AND text_search_mode IN ('literal', 'regex')
+			AND case_sensitive IS NOT NULL
+		)
+	)
 );
 ```
+
+For direct text search, `unique_chunk_count` stores the total number of matching
+canonical chunks. `candidate_embedding_count`, embedding duration, and all
+similarity-score fields are null because no embeddings are generated or
+scored.
 
 ## chat_rag_retrieval_chunks
 
@@ -693,7 +713,9 @@ CREATE INDEX chat_rag_retrieval_observations_query_hash_idx ON chat_rag_retrieva
 Using the above collected info, the admin/medical-facing dashboard can show:
 
 1. per-user and across-user volume, response latency, and tool usage
-2. retrieval quality metrics, including low-confidence retrievals, source spread, and documents most frequently cited
+2. retrieval quality metrics, including low-confidence semantic retrievals,
+   zero-result direct searches, source spread, and documents most frequently
+   cited
 3. response grounding metrics, including citation density, unsupported/weakly supported claims, source agreement, and confidence
 4. escalation queues for mental, medical, social, security, contact_request, and other review categories, aggregated per chat by highest visible priority
 5. top primary turn themes across completed turns in the active time window

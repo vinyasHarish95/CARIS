@@ -21,6 +21,11 @@ GENERATOR_TEMPERATURE = 1.0
 GENERATOR_MAX_OUTPUT_TOKENS = 6_000
 GENERATOR_TIMEOUT_SECONDS = 180.0
 GENERATOR_MAX_RETRIES = 1
+# QA generation and real-loop replay are offline evaluation workloads. Keep
+# them on standard processing even when the production server is configured for
+# latency-sensitive Priority processing.
+QA_OPENAI_SERVICE_TIER_ENV = "CARIS_OPENAI_SERVICE_TIER"
+QA_OPENAI_SERVICE_TIER = "default"
 
 QA_CORPUS_SCHEMA = "qa_corpus"
 QA_RUN_SCHEMA_PREFIX = "qa_run_"

@@ -219,6 +219,9 @@ def test_turn_observation_builder_resolves_compact_reference_aliases() -> None:
 	)
 
 	assert observation.tool_calls[0].retrieval is not None
+	assert observation.tool_calls[0].retrieval.retrieval_kind == "semantic"
+	assert observation.tool_calls[0].retrieval.text_search_mode is None
+	assert observation.tool_calls[0].retrieval.case_sensitive is None
 	assert observation.tool_calls[0].retrieval.chunks[0].dc_id == CHUNK_ID
 	assert observation.tool_calls[0].retrieval.chunks[0].matched_text == matched_text
 	assert observation.tool_calls[1].request_details["chunk_id"] == CHUNK_ID
@@ -234,6 +237,196 @@ def test_turn_observation_builder_resolves_compact_reference_aliases() -> None:
 	)
 	assert observation.citations[0].dc_id == CHUNK_ID
 	assert observation.claims[0].citation_chunk_ids == [CHUNK_ID]
+
+
+def test_non_retrieval_tool_observation_never_logs_query_or_pattern_plaintext() -> None:
+	builder = TurnObservationBuilder(
+		user_id=None,
+		chat_id="defensive-request-redaction-chat",
+		turn_idx=0,
+		user_message="Show me nearby context.",
+	)
+	builder.record_tool_call(
+		iteration=1,
+		request_data={
+			"type": "rag_neighbor",
+			"chunk_id": CHUNK_ID,
+			"direction": "down",
+			"query": "private semantic query",
+			"pattern": "private direct-search pattern",
+		},
+		model_content=json.dumps(
+			{
+				"type": "rag_neighbor_result",
+				"chunk_id": CHUNK_ID,
+				"direction": "down",
+				"neighbor": None,
+			}
+		),
+		duration_ms=1.0,
+	)
+
+	request_details = builder.finish(
+		response_tool_request={
+			"type": "response_to_user",
+			"content": "There is no following chunk.",
+			"key_claims": [],
+		},
+		response_text="There is no following chunk.",
+		tool_iterations=1,
+		duration_ms=2.0,
+	).tool_calls[0].request_details
+
+	assert request_details == {
+		"type": "rag_neighbor",
+		"chunk_id": CHUNK_ID,
+		"direction": "down",
+	}
+
+
+def test_direct_text_search_observation_persists_typed_retrieval() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		builder = TurnObservationBuilder(
+			user_id=None,
+			chat_id="direct-text-observation-chat",
+			turn_idx=0,
+			user_message="Find the exact care-team phrase.",
+		)
+		builder.record_tool_call(
+			iteration=1,
+			request_data={
+				"type": "rag_text_search",
+				"pattern": "care team",
+				"search_mode": "literal",
+				"case_sensitive": False,
+				"range_start": 0,
+				"range_end": 10,
+				"document_name": None,
+				"document_filename": "patient-guide.pdf",
+			},
+			model_content=json.dumps(
+				{
+					"type": "rag_text_search_result",
+					"pattern": "care team",
+					"search_mode": "literal",
+					"case_sensitive": False,
+					"range_start": 0,
+					"range_end": 10,
+					"document_filter": {
+						"name": None,
+						"filename": "patient-guide.pdf",
+					},
+					"returned_count": 1,
+					"range_exhausted": True,
+					"matched_chunk_count": 1,
+					"db_duration_ms": 2.5,
+					"results": [
+						{
+							"rank": 0,
+							"chunk_id": CHUNK_ID,
+							"content": "Patients should call their care team.",
+							"document": {
+								"name": "Patient Guide",
+								"filename": "patient-guide.pdf",
+							},
+							"page_start": 5,
+							"page_end": 5,
+							"chunk_idx": 3,
+						}
+					],
+				}
+			),
+			duration_ms=3.0,
+		)
+		observation = builder.finish(
+			response_tool_request={
+				"type": "response_to_user",
+				"content": "I found the exact phrase.",
+				"key_claims": [],
+			},
+			response_text="I found the exact phrase.",
+			tool_iterations=1,
+			duration_ms=4.0,
+		)
+
+		retrieval = observation.tool_calls[0].retrieval
+		assert retrieval is not None
+		assert retrieval.retrieval_kind == "text"
+		assert retrieval.text_search_mode == "literal"
+		assert retrieval.case_sensitive is False
+		assert retrieval.candidate_embedding_count is None
+		assert retrieval.unique_chunk_count == 1
+		assert retrieval.score_top is None
+		assert retrieval.embedding_duration_ms is None
+		assert retrieval.db_duration_ms == 2.5
+
+		write_chat_turn_observation(
+			observation,
+			tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+		with connect_rag() as conn:
+			with conn.transaction():
+				stored_retrieval = conn.execute(
+					sql.SQL(
+						"""
+						SELECT
+							retrieval_kind,
+							text_search_mode,
+							case_sensitive,
+							query_text,
+							unique_chunk_count,
+							candidate_embedding_count,
+							score_top,
+							embedding_duration_ms,
+							db_duration_ms
+						FROM {}
+						"""
+					).format(
+						sql.Identifier(
+							TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_observations
+						)
+					)
+				).fetchone()
+				stored_chunk = conn.execute(
+					sql.SQL(
+						"""
+						SELECT score, matched_embedding_type, matched_text
+						FROM {}
+						"""
+					).format(
+						sql.Identifier(
+							TEST_OBSERVABILITY_TABLES.chat_rag_retrieval_chunks
+						)
+					)
+				).fetchone()
+				tool_type = conn.execute(
+					sql.SQL("SELECT tool_type FROM {}").format(
+						sql.Identifier(
+							TEST_OBSERVABILITY_TABLES.chat_tool_call_observations
+						)
+					)
+				).fetchone()[0]
+
+		assert stored_retrieval == (
+			"text",
+			"literal",
+			False,
+			"care team",
+			1,
+			None,
+			None,
+			None,
+			2.5,
+		)
+		assert stored_chunk == (None, None, None)
+		assert tool_type == "rag_text_search"
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
 
 
 def test_recall_tool_observation_hashes_id_and_omits_transcript() -> None:
@@ -674,11 +867,11 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert dashboard.summary.total_output_tokens == 75
 		assert dashboard.summary.total_tokens == 375
 		assert dashboard.summary.total_estimated_cost_usd == pytest.approx(0.003)
-		assert dashboard.model_usage[0].model == f"{USER_FACING_LLM_MODEL} (low)"
+		assert dashboard.model_usage[0].model == f"{USER_FACING_LLM_MODEL} (medium)"
 		assert dashboard.model_usage[0].call_count == 3
 		assert dashboard.costly_turns[0].total_tokens == 375
 		assert dashboard.costly_turns[0].models == [
-			f"{USER_FACING_LLM_MODEL} (low)"
+			f"{USER_FACING_LLM_MODEL} (medium)"
 		]
 		assert dashboard.charts.model_usage["labels"] == [
 			dashboard.activity_days[0].day.isoformat()

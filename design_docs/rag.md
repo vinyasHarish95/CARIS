@@ -8,11 +8,20 @@ https://en.wikipedia.org/wiki/Retrieval-augmented_generation
 
 ## Scope
 
-CARIS RAG stores validated PDF documents, extracts text with page citations, embeds chunks, and exposes semantic retrieval tools to the LLM. The implementation must be deterministic, idempotent, and database-backed.
+CARIS RAG stores validated PDF documents, converts every physical page from a
+rendered image plus any available PDF text layer into page-local source
+snippets, embeds those snippets, and exposes both semantic retrieval and direct
+lexical search to the LLM. Database synchronization is idempotent and
+all-or-nothing; the page-conversion model itself is probabilistic, so the
+persisted ingestion contract determines when a corpus must be regenerated.
 
 CARIS only accepts `.pdf` files for RAG input. Other source formats should be converted to PDF before configuration. This keeps page citations native and avoids format-specific ingestion logic.
 
-PDFs always have physical pages, but not all PDFs have extractable text. Scanned or image-only PDFs must be OCRed before ingestion; `pdfminer.six` is not OCR software.
+PDFs always have physical pages, but not all PDFs have extractable text. CARIS
+renders every page with PDFium and gives that image to the ingestion LLM, so
+scanned, screenshot-only, and image-only PDFs are supported without a separate
+OCR step. `pdfminer.six` text remains a useful transcription aid when present,
+but it is never the only view of a page.
 
 ---
 
@@ -30,7 +39,7 @@ Use OpenAI's `text-embedding-3-large` model:
 
 - Output vector size: `(3072,)`
 - Input context window: 8192 tokens
-- Working chunk cap: 3000 characters, approximately 450-600 words, ~1 page of text
+- Stored snippet cap: 3000 characters, approximately 450-600 words
 
 Persist the database embedding model slug as `openai/text-embedding-3-large`.
 
@@ -53,7 +62,7 @@ from typing import Literal
 class Document:
 	doc_id: str
 	emb_mod_slug: str # e.g. "openai/text-embedding-3-large"
-	extractor_slug: str # e.g. "pdfminer.six==20260107"
+	extractor_slug: str # complete multimodal prompt/render/model contract
 
 	name: str # e.g. "A Guide for Patients Having Hip or Knee Replacement"
 	filename: str # e.g. "pr-99987-hipkneeguide_acc_aug_2024.pdf"
@@ -340,12 +349,15 @@ High-level startup flow:
 3. In a short transaction, load existing `documents` rows needed to determine which configured documents are already current.
 4. Reuse any active existing document with the same `name`, `filename`, `content_hash`, `extractor_slug`, and `emb_mod_slug`.
 5. Outside any DB transaction, fully prepare every configured document that is not already current:
-	1. Extract per-page text with `pdfminer.high_level.extract_pages`.
-	2. Reject the document if no page has usable normalized text after stripping whitespace.
-	3. Compute `extracted_text_hash` from the full extracted text used for chunking.
-	4. Build page-local chunks according to [Chunking](#chunking).
-	5. Generate direct embeddings for every chunk.
-	6. Use LLM calls to generate QA prompts and completion statements for every chunk, then embed the generated texts.
+	1. Count physical pages with PDFium, then extract the optional text layer with `pdfminer.high_level.extract_pages`. PDFium's page set is authoritative; if pdfminer omits one or every page entry, retain each physical page with an empty auxiliary text layer.
+	2. Render every PDFium physical page once as a PNG with `pypdfium2` at scale `2.0`.
+	3. For each page, make one `gpt-5.6-luna` ingestion call with the rendered image at explicit `detail = "high"` and the optional extracted text. The call uses reasoning effort `low`, service tier `default`, strict structured output, and the versioned page-ingestion prompt.
+	4. Have that call produce faithful, non-overlapping source snippets in page reading order, plus retrieval questions and completion statements for each snippet. Tables, forms, lists, callouts, schedules, and meaningful visual content are converted into explicit text; unresolved visual ambiguity is reported rather than guessed.
+	5. Reject the document if no page produces a substantive snippet.
+	6. Compute `extracted_text_hash` from the complete optional pdfminer text layer. The source-byte hash and extractor slug separately cover visual/source and pipeline changes.
+	7. Build linked page-local chunks according to [Chunking](#chunking).
+	8. Generate direct embeddings for every chunk.
+	9. Embed the questions and completion statements returned by the same page-ingestion calls.
 6. In one transaction, after every configured document has either been reused or fully prepared:
 	1. Soft-delete any active `documents` rows with the same `name` or `filename` as a prepared replacement document.
 	2. Insert all prepared `Document` rows.
@@ -358,6 +370,13 @@ High-level startup flow:
 Soft-delete events should be written to `rag_logs` with a structured list of the
 affected document IDs, names, filenames, and deletion reasons. As with all
 persistent logs, the details payload includes `caris_version`.
+
+The persisted `extractor_slug` includes the page-ingestion prompt version,
+pdfminer and PDFium versions, PDFium's physical-page-count authority, render
+scale, image detail, model, reasoning effort, service tier, output-token limit,
+snippet-character limit, and augmentation limits. The first startup after a
+contract change therefore treats every older active document as stale and fully
+regenerates the configured corpus before atomically replacing it.
 
 ### PDF Extraction
 
@@ -404,30 +423,35 @@ for page_idx, page_layout in enumerate(extract_pages(source_path, laparams=lapar
 Implementation constraints:
 
 - Check file suffix before opening.
-- Drop pages whose normalized extracted text is empty after `.strip()`; preserve physical page numbering for retained pages.
+- Retain every page layout pdfminer reports, including entries whose normalized
+  text is empty. An empty or incomplete pdfminer page sequence is aligned to
+  PDFium's authoritative physical page set during preparation.
 - Preserve physical page number on every chunk.
 - Do not merge chunks across pages. Page-local chunks make citations exact.
 - Recursively collect text containers, including text under `LTFigure`, because OCR-created text layers may not appear as top-level page text containers.
 
 ### Chunking
 
-For each page:
+The ingestion LLM performs semantic splitting while it can see the complete
+page:
 
-1. Use normalized page text from PDF extraction.
-2. If the page text is no longer than `MAX_CHUNK_CHARS`, store it as one chunk.
-3. Otherwise, split page text by `"\n\n"`, strip each candidate, drop empty candidates, and greedily pack chunks no larger than `MAX_CHUNK_CHARS`.
-4. If any candidate still exceeds `MAX_CHUNK_CHARS`, split that candidate by `"\n"` and greedily pack lines.
-5. If any line still exceeds `MAX_CHUNK_CHARS`, split that line by `" "` and greedily pack words.
-6. If any word still exceeds `MAX_CHUNK_CHARS`, force-slice it.
-7. Assign monotonically increasing `chunk_idx` across the whole document.
-8. Set `page_start == page_end == physical_page_number`.
-9. Link `above_dc_id` and `below_dc_id` after all chunk IDs are known.
+1. Return zero or more non-overlapping snippets in physical-page reading order.
+2. Preserve headings and local label/value context needed to make each snippet independently retrievable.
+3. Keep each snippet at or below `MAX_CHUNK_CHARS`; output validation rejects an oversized snippet rather than silently slicing model-authored source text.
+4. Assign monotonically increasing `chunk_idx` across the whole document.
+5. Set `page_start == page_end == physical_page_number`.
+6. Link `above_dc_id` and `below_dc_id` after all chunk IDs are known.
 
-Do not invent headings from layout heuristics. Paragraphs that visually continue across a page boundary should remain split into separate page-local chunks. `pdfminer.six` exposes layout objects and positions, but PDF text usually does not contain reliable semantic paragraph-continuation metadata. Keep stored chunks non-overlapping and use `above_dc_id` / `below_dc_id` plus retrieval-time neighbor expansion for continuity.
+Pages with no substantive information may return no snippets, but every
+physical page is still rendered and inspected. Paragraphs that visually
+continue across a page boundary remain separate page-local chunks. Use
+`above_dc_id` / `below_dc_id` plus retrieval-time neighbor expansion for
+continuity.
 
 ### Augmented Embeddings
 
-For each chunk, generate a comprehensive set of additional strings that improve retrieval coverage:
+For each model-produced snippet, the same page-ingestion call generates a
+comprehensive set of additional strings that improve retrieval coverage:
 
 - Questions whose answers could involve the chunk. Store each generated question in `embedded_text` with `typ = 'qa'`.
 - Completion statements that can be completed from the chunk, not questions, e.g. condition/action or fact-completion phrasing. Store each generated statement in `embedded_text` with `typ = 'completion'`.
@@ -436,20 +460,27 @@ Initial policy:
 
 - Generate up to 32 questions per chunk.
 - Generate up to 32 completion statements per chunk.
-- Can be less if there genuinely is not enough info in the chunk, or if the chunk is non-substantive.
-- Augmented generation and embedding are required. Each chunk's augmented generation plus augmented embedding preparation gets 3 total attempts. If the LLM call, output validation, or embedding call still fails after all attempts, abort the startup ingestion run and leave existing database contents unchanged.
-- Returning zero QA/completion strings is allowed only when the chunk is genuinely non-substantive; this should be an explicit generation result, not a swallowed failure.
+- Can be less if there genuinely is not enough information in the snippet, but
+  every substantive snippet must produce at least one question or completion.
+- Page ingestion is attempted up to 3 times without rerendering the page.
+  Augmented embedding is attempted up to 3 times without repeating page
+  ingestion. If the LLM call, output validation, or embedding call still fails
+  after its attempts, abort the startup ingestion run and leave existing
+  database contents unchanged.
+- A non-substantive page produces no stored snippet. Zero QA/completion strings
+  for a stored snippet is invalid rather than a swallowed generation failure.
 
 Integrity invariants:
 
 - Every stored document has at least one chunk.
 - Every stored chunk has exactly one direct embedding.
 - Every stored chunk has completed augmented generation, recorded by
-  `document_chunks.augmented_generation_completed = true`, with zero or more QA
-  embeddings and zero or more completion embeddings.
+  `document_chunks.augmented_generation_completed = true`, with at least one QA
+  or completion embedding.
 - Startup reuse and sanity checks must reject active chunks where
-  `augmented_generation_completed` is false, so older direct-only rows are
-  rebuilt rather than silently treated as current.
+  `augmented_generation_completed` is false or no QA/completion embedding
+  remains, so incomplete or damaged rows are rebuilt rather than silently
+  treated as current.
 
 ---
 
@@ -501,6 +532,69 @@ Validation:
 
 ---
 
+## Direct Text Search
+
+Expose a second retrieval function/tool for cases where exact lexical matching
+is more reliable than semantic similarity, such as names, phone numbers,
+medication spellings, acronyms, form labels, and precise phrases.
+
+```python
+TextSearchMode = Literal["literal", "regex"]
+
+
+@dataclass
+class TextMatchedChunk:
+	chunk: DocumentChunk
+	document: Document
+
+
+@dataclass
+class RagTextSearchResult:
+	results: list[TextMatchedChunk]
+	matched_chunk_count: int
+	db_duration_ms: float
+	duration_ms: float
+
+
+def find_chunks_by_text(
+	pattern: str,
+	n_res: int,
+	search_mode: TextSearchMode = "literal",
+	case_sensitive: bool = False,
+	document_name: str | None = None,
+	document_filename: str | None = None,
+) -> RagTextSearchResult:
+	"""Search canonical active chunk content without generating an embedding."""
+```
+
+Direct-search rules:
+
+- `pattern` must contain at least one non-whitespace character and be no longer
+  than 1,000 characters, with no NUL characters. Leading and trailing
+  whitespace remain meaningful and are not stripped from the actual search.
+- `literal` is a plain substring search. `regex` uses PostgreSQL advanced
+  regular-expression syntax through `~` (case-sensitive) or `~*`
+  (case-insensitive).
+- Regex evaluation has a transaction-local 2-second statement timeout. This is
+  intentionally much shorter than the deployment-wide database timeout because
+  pathological regular expressions can consume arbitrary time and memory.
+- Search only `document_chunks.content` belonging to active documents. Do not
+  search generated QA/completion embedding text: it is retrieval scaffolding,
+  not canonical source content.
+- Apply the same exact active-document filters and result-count validation as
+  semantic retrieval.
+- Return matches in deterministic document/filename/chunk order. This order is
+  source order, not a relevance ranking.
+- Return the total matching-chunk count alongside the requested prefix so
+  SimpleChat can paginate without guessing whether more exact matches exist.
+- Each pattern is evaluated against one stored chunk at a time. A match cannot
+  cross a chunk boundary; use neighbor retrieval when surrounding context is
+  needed.
+- Log the hashed/policy-gated pattern, mode, case sensitivity, filters, counts,
+  duration, and returned source metadata to `rag_logs`.
+
+---
+
 ## Neighbor Retrieval
 
 The LLM should be able to request adjacent chunks when a retrieved chunk looks truncated.
@@ -535,6 +629,16 @@ If a stored neighbor ID points to a chunk with a different `source_doc_id`, trea
   <https://github.com/pgvector/pgvector-python>
 - **pdfminer.six** (text extraction layer used by `backend/rag/pdf_helper.py`):
   <https://pdfminersix.readthedocs.io/>
+- **OpenAI images and vision guide** (`input_image`, data URLs, and explicit
+  `detail = "high"`):
+  <https://developers.openai.com/api/docs/guides/images-vision>
+- **OpenAI Responses API create reference** (multimodal content parts and
+  strict response configuration):
+  <https://developers.openai.com/api/reference/resources/responses/methods/create>
+- **PostgreSQL pattern matching** (`~`, `~*`, advanced regular expressions,
+  match-anywhere semantics, and the recommendation to impose a statement
+  timeout on hostile patterns):
+  <https://www.postgresql.org/docs/15/functions-matching.html>
 - **pypdfium2** (page rendering and image extraction used by
   `backend/rag/pdf_assets.py`, including the PDFium threading warning):
   <https://pypdfium2.readthedocs.io/>

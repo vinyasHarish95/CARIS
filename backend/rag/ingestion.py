@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+import hashlib
 import logging
 from pathlib import Path
 import traceback
@@ -19,8 +20,13 @@ from backend.rag.db import (
 	run_rag_transaction,
 )
 from backend.rag.documents import EXTRACTOR_SLUG, hash_bytes
+from backend.rag.ingestion_contract import (
+	PAGE_INGESTION_IMAGE_DETAIL,
+	PAGE_INGESTION_PROMPT_VERSION,
+)
 from backend.rag.logs import try_write_rag_log
 from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR, ManifestEntry, load_manifest
+from backend.rag.page_ingestion import PageIngestionRequest, PageIngestionResult
 from backend.rag.preparation import PreparedRagDocument, prepare_rag_document
 from config import EMBEDDING_MODEL_SLUG
 
@@ -58,6 +64,7 @@ class _ExistingDocument:
 	chunk_count: int
 	direct_embeddings_complete: bool
 	augmented_generation_complete: bool
+	augmented_embeddings_complete: bool
 
 
 def ingest_rag_documents(
@@ -210,7 +217,7 @@ def _load_existing_documents(tables: RagTableNames) -> tuple[_ExistingDocument, 
 					d.emb_mod_slug,
 					count(dc.dc_id) AS chunk_count,
 					coalesce(
-						bool_and(coalesce(direct_counts.direct_count, 0) = 1)
+						bool_and(coalesce(embedding_counts.direct_count, 0) = 1)
 							FILTER (WHERE dc.dc_id IS NOT NULL),
 						false
 					) AS direct_embeddings_complete,
@@ -218,15 +225,24 @@ def _load_existing_documents(tables: RagTableNames) -> tuple[_ExistingDocument, 
 						bool_and(dc.augmented_generation_completed)
 							FILTER (WHERE dc.dc_id IS NOT NULL),
 						false
-					) AS augmented_generation_complete
+					) AS augmented_generation_complete,
+					coalesce(
+						bool_and(coalesce(embedding_counts.augmented_count, 0) >= 1)
+							FILTER (WHERE dc.dc_id IS NOT NULL),
+						false
+					) AS augmented_embeddings_complete
 				FROM {} d
 				LEFT JOIN {} dc ON dc.source_doc_id = d.doc_id
 				LEFT JOIN (
-					SELECT source_dc_id, count(*) AS direct_count
+					SELECT
+						source_dc_id,
+						count(*) FILTER (WHERE typ = 'direct') AS direct_count,
+						count(*) FILTER (
+							WHERE typ IN ('qa', 'completion')
+						) AS augmented_count
 					FROM {}
-					WHERE typ = 'direct'
 					GROUP BY source_dc_id
-				) direct_counts ON direct_counts.source_dc_id = dc.dc_id
+				) embedding_counts ON embedding_counts.source_dc_id = dc.dc_id
 				WHERE d.deleted_at IS NULL
 				GROUP BY
 					d.doc_id,
@@ -271,6 +287,7 @@ def _source_is_current(
 		and existing_document.chunk_count > 0
 		and existing_document.direct_embeddings_complete
 		and existing_document.augmented_generation_complete
+		and existing_document.augmented_embeddings_complete
 	)
 
 
@@ -289,10 +306,24 @@ def _prepare_changed_source(
 	if preparer is prepare_rag_document:
 		prepared_document = prepare_rag_document(
 			source.entry,
-			augmented_chunk_retry_observer=_make_augmented_chunk_retry_observer(
+			page_ingestion_retry_observer=_make_page_ingestion_retry_observer(
 				source,
 				tables,
 				run_id,
+			),
+			page_ingestion_completion_observer=(
+				_make_page_ingestion_completion_observer(
+					source,
+					tables,
+					run_id,
+				)
+			),
+			augmented_embedding_retry_observer=(
+				_make_augmented_embedding_retry_observer(
+					source,
+					tables,
+					run_id,
+				)
 			),
 		)
 	else:
@@ -313,7 +344,112 @@ def _prepare_changed_source(
 	return prepared_document
 
 
-def _make_augmented_chunk_retry_observer(
+def _make_page_ingestion_retry_observer(
+	source: _ConfiguredSource,
+	tables: RagTableNames,
+	run_id: str,
+) -> Callable[[PageIngestionRequest, int, int, Exception], None]:
+	def observer(
+		request: PageIngestionRequest,
+		attempt: int,
+		attempts: int,
+		exc: Exception,
+	) -> None:
+		is_final_attempt = attempt >= attempts
+		try_write_rag_log(
+			"ERROR" if is_final_attempt else "WARNING",
+			(
+				"ingestion.multimodal_page.failed"
+				if is_final_attempt
+				else "ingestion.multimodal_page.retrying"
+			),
+			{
+				"name": source.entry.name,
+				"filename": source.entry.filename,
+				"page_number": request.page.page_number,
+				"text_chars": len(request.page.text),
+				"text_hash": hashlib.sha3_256(
+					request.page.text.encode("utf-8")
+				).hexdigest(),
+				"image_bytes": len(request.image.data),
+				"image_hash": hashlib.sha3_256(request.image.data).hexdigest(),
+				"image_width": request.image.width,
+				"image_height": request.image.height,
+				"render_scale": request.image.scale,
+				"image_detail": PAGE_INGESTION_IMAGE_DETAIL,
+				"prompt_version": PAGE_INGESTION_PROMPT_VERSION,
+				"attempt": attempt,
+				"max_attempts": attempts,
+				"exception_type": type(exc).__name__,
+				"exception_message": str(exc),
+			},
+			tables=tables,
+			source=__name__,
+			run_id=run_id,
+		)
+
+	return observer
+
+
+def _make_page_ingestion_completion_observer(
+	source: _ConfiguredSource,
+	tables: RagTableNames,
+	run_id: str,
+) -> Callable[[PageIngestionRequest, PageIngestionResult], None]:
+	def observer(
+		request: PageIngestionRequest,
+		result: PageIngestionResult,
+	) -> None:
+		questions = sum(
+			len(snippet.augmentations.questions)
+			for snippet in result.snippets
+		)
+		completions = sum(
+			len(snippet.augmentations.completions)
+			for snippet in result.snippets
+		)
+		details = {
+			"name": source.entry.name,
+			"filename": source.entry.filename,
+			"page_number": request.page.page_number,
+			"text_chars": len(request.page.text),
+			"text_hash": hashlib.sha3_256(
+				request.page.text.encode("utf-8")
+			).hexdigest(),
+			"has_extractable_text": bool(request.page.text),
+			"image_count": 1,
+			"image_bytes": len(request.image.data),
+			"image_hash": hashlib.sha3_256(request.image.data).hexdigest(),
+			"image_mime_type": request.image.mime_type,
+			"image_width": request.image.width,
+			"image_height": request.image.height,
+			"render_scale": request.image.scale,
+			"image_detail": PAGE_INGESTION_IMAGE_DETAIL,
+			"prompt_version": PAGE_INGESTION_PROMPT_VERSION,
+			"snippet_count": len(result.snippets),
+			"snippet_chars": sum(
+				len(snippet.content) for snippet in result.snippets
+			),
+			"question_count": questions,
+			"completion_count": completions,
+			"non_substantive": result.non_substantive,
+			"uncertainties": result.uncertainties,
+		}
+		if result.usage is not None:
+			details["llm_usage"] = result.usage.as_details()
+		try_write_rag_log(
+			"WARNING" if result.uncertainties else "INFO",
+			"ingestion.multimodal_page.finished",
+			details,
+			tables=tables,
+			source=__name__,
+			run_id=run_id,
+		)
+
+	return observer
+
+
+def _make_augmented_embedding_retry_observer(
 	source: _ConfiguredSource,
 	tables: RagTableNames,
 	run_id: str,
@@ -328,9 +464,9 @@ def _make_augmented_chunk_retry_observer(
 		try_write_rag_log(
 			"ERROR" if is_final_attempt else "WARNING",
 			(
-				"ingestion.augmented_chunk_preparation.failed"
+				"ingestion.augmented_embedding.failed"
 				if is_final_attempt
-				else "ingestion.augmented_chunk_preparation.retrying"
+				else "ingestion.augmented_embedding.retrying"
 			),
 			{
 				"name": source.entry.name,

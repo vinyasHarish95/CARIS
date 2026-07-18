@@ -160,6 +160,11 @@ observability row lands in QA-owned schemas, and grading needs the exact
 transcript rather than a hash, so plaintext capture is forced regardless of the
 deployment's own toggle.
 
+Activation also sets `CARIS_OPENAI_SERVICE_TIER=default`. The QA CLI is a
+dedicated offline process, so this keeps real SimpleChat replay turns on
+standard processing without changing the production server's Priority setting.
+The direct QA case generator independently requests the same `default` tier.
+
 ### Shared corpus projection
 
 Bootstrap first validates the configured corpus in `public`. If it is missing

@@ -91,6 +91,11 @@ placement, absence of run-local RAG shadows, and absence of QA-prefixed tables
 in `public`. A fresh run ID is a clean slate. Resetting a run drops only that
 QA-owned schema.
 
+All QA generative workloads use OpenAI's `default` service tier. The case
+generator requests it directly, and activating a QA run pins the dedicated QA
+process to `CARIS_OPENAI_SERVICE_TIER=default` so real SimpleChat replays do not
+inherit the production server's latency-sensitive Priority configuration.
+
 ## CLI
 
 All project commands use `uv run`.
@@ -228,7 +233,7 @@ qa/
   assets/         vendored three.js and the coverage scene app (viz)
   fonts/          vendored OFL font faces embedded by exported PDFs
   tests/          unit and isolated Postgres integration coverage
-  docs/           canonical PDF, corpus builder, and generated JSON
+  docs/           reference PDF checkpoints and hand-maintained corpus JSON
 ```
 
 See `qa/SPEC.md` for the implementation contract and safety invariants.

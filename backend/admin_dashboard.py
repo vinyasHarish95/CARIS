@@ -41,6 +41,7 @@ ALL_ESCALATION_TYPES: tuple[str, ...] = tuple(
 )
 ALL_TOOL_TYPES: tuple[str, ...] = (
 	"rag_query",
+	"rag_text_search",
 	"rag_neighbor",
 	"see_page_containing_chunk",
 	"image_ids_from_page_by_chunk",
@@ -625,6 +626,9 @@ class RetrievalQualityRow:
 	started_at: datetime
 	username: str | None
 	user_id: str | None
+	retrieval_kind: str
+	text_search_mode: str | None
+	case_sensitive: bool | None
 	query_hash: str
 	query_logging_mode: str
 	query_text: str | None
@@ -1950,6 +1954,9 @@ def _load_retrieval_issues(
 				t.started_at,
 				u.username,
 				t.user_id,
+				r.retrieval_kind,
+				r.text_search_mode,
+				r.case_sensitive,
 				r.query_hash,
 				r.query_logging_mode,
 				r.query_text,
@@ -1982,13 +1989,16 @@ def _load_retrieval_issues(
 			started_at=row[1],
 			username=row[2],
 			user_id=row[3],
-			query_hash=row[4],
-			query_logging_mode=row[5],
-			query_text=row[6],
-			returned_count=int(row[7]),
-			score_top=_float_or_none(row[8]),
-			score_lowest=_float_or_none(row[9]),
-			top_source_documents=_json_list(row[10]),
+			retrieval_kind=row[4],
+			text_search_mode=row[5],
+			case_sensitive=row[6],
+			query_hash=row[7],
+			query_logging_mode=row[8],
+			query_text=row[9],
+			returned_count=int(row[10]),
+			score_top=_float_or_none(row[11]),
+			score_lowest=_float_or_none(row[12]),
+			top_source_documents=_json_list(row[13]),
 		)
 		for row in rows
 	)
@@ -2658,6 +2668,9 @@ def _load_turn_retrieval_rows(
 					r.tool_call_id,
 					tc.iteration,
 					tc.sequence_idx,
+					r.retrieval_kind,
+					r.text_search_mode,
+					r.case_sensitive,
 					r.query_hash,
 					r.query_chars,
 					r.query_logging_mode,

@@ -16,6 +16,7 @@ from backend.rag import (
 	RetrievalInputError,
 	connect_rag,
 	drop_rag_schema,
+	find_chunks_by_text,
 	find_similar_chunks,
 	get_neighbor_chunk,
 	hash_text,
@@ -220,6 +221,148 @@ def test_find_similar_chunks_rejects_invalid_query_embedding_shape(
 			tables=TEST_TABLES,
 			embedder=embedder,
 		)
+
+
+def test_find_chunks_by_text_validates_inputs_before_db_lookup() -> None:
+	for pattern, n_res, kwargs in (
+		("", 1, {}),
+		(None, 1, {}),
+		("needle", 0, {}),
+		("needle", True, {}),
+		("needle", "1", {}),
+		("needle", MAX_RAG_RESULTS + 1, {}),
+		("x" * 1_001, 1, {}),
+		("needle\x00suffix", 1, {}),
+		("needle", 1, {"search_mode": "glob"}),
+		("needle", 1, {"search_mode": []}),
+		("needle", 1, {"case_sensitive": "false"}),
+		("needle", 1, {"document_filename": ""}),
+	):
+		with pytest.raises(RetrievalInputError):
+			find_chunks_by_text(
+				pattern,
+				n_res,
+				tables=TEST_TABLES,
+				**kwargs,
+			)
+
+
+def test_find_chunks_by_text_supports_literal_regex_filters_and_counts(
+	live_test_schema,
+) -> None:
+	first_document = _prepared_document(
+		doc_id_int=1,
+		name="First Guide",
+		filename="first-guide.pdf",
+		chunk_id_start=10,
+		embedding_id_start=100,
+		basis_start=0,
+	)
+	second_document = _prepared_document(
+		doc_id_int=2,
+		name="Second Guide",
+		filename="second-guide.pdf",
+		chunk_id_start=20,
+		embedding_id_start=200,
+		basis_start=10,
+	)
+	replace_rag_documents(
+		(first_document, second_document),
+		(
+			(first_document.document.name, first_document.document.filename),
+			(second_document.document.name, second_document.document.filename),
+		),
+		TEST_TABLES,
+	)
+
+	literal = find_chunks_by_text(
+		" guide first chunk",
+		1,
+		tables=TEST_TABLES,
+		case_sensitive=False,
+	)
+	assert literal.matched_chunk_count == 2
+	assert len(literal.results) == 1
+	assert literal.results[0].document.name == "First Guide"
+	assert literal.results[0].chunk.content == "First Guide first chunk"
+	assert literal.db_duration_ms >= 0
+	assert literal.duration_ms >= literal.db_duration_ms
+
+	case_sensitive = find_chunks_by_text(
+		" guide first chunk",
+		2,
+		tables=TEST_TABLES,
+		case_sensitive=True,
+	)
+	assert case_sensitive.results == []
+	assert case_sensitive.matched_chunk_count == 0
+
+	regex = find_chunks_by_text(
+		r"^Second Guide (first|second) chunk$",
+		2,
+		tables=TEST_TABLES,
+		search_mode="regex",
+		case_sensitive=True,
+		document_filename="second-guide.pdf",
+	)
+	assert [result.chunk.chunk_idx for result in regex.results] == [0, 1]
+	assert regex.matched_chunk_count == 2
+
+	# Generated augmentation text is retrieval scaffolding, not canonical source
+	# content, so lexical search must not match it.
+	augmentation_only = find_chunks_by_text(
+		"What does First Guide first chunk say?",
+		2,
+		tables=TEST_TABLES,
+	)
+	assert augmentation_only.results == []
+
+
+def test_find_chunks_by_text_rejects_invalid_regex(live_test_schema) -> None:
+	with pytest.raises(RetrievalInputError, match="valid PostgreSQL"):
+		find_chunks_by_text(
+			"[",
+			1,
+			tables=TEST_TABLES,
+			search_mode="regex",
+		)
+
+
+def test_find_chunks_by_text_ignores_soft_deleted_documents(
+	live_test_schema,
+) -> None:
+	original = _prepared_document(
+		doc_id_int=1,
+		name="Original Guide",
+		filename="shared-guide.pdf",
+		chunk_id_start=10,
+		embedding_id_start=100,
+		basis_start=0,
+	)
+	replacement = _prepared_document(
+		doc_id_int=2,
+		name="Replacement Guide",
+		filename="shared-guide.pdf",
+		chunk_id_start=20,
+		embedding_id_start=200,
+		basis_start=10,
+	)
+	replace_rag_documents(
+		(original,),
+		((original.document.name, original.document.filename),),
+		TEST_TABLES,
+	)
+	replace_rag_documents(
+		(replacement,),
+		((replacement.document.name, replacement.document.filename),),
+		TEST_TABLES,
+	)
+
+	results = find_chunks_by_text("Guide", 4, tables=TEST_TABLES)
+	assert results.results
+	assert {result.document.name for result in results.results} == {
+		"Replacement Guide"
+	}
 
 
 def test_find_similar_chunks_deduplicates_by_best_chunk_embedding(live_test_schema) -> None:

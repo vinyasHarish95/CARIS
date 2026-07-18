@@ -18,6 +18,7 @@ from qa.config import (
 	GENERATOR_REASONING_EFFORT,
 	GENERATOR_TEMPERATURE,
 	GENERATOR_TIMEOUT_SECONDS,
+	QA_OPENAI_SERVICE_TIER,
 )
 from qa.corpus import Corpus, load_corpus, render_full_document
 from qa.models import (
@@ -189,7 +190,7 @@ def generate_case(
 					"verbosity": "medium",
 				},
 				"max_output_tokens": GENERATOR_MAX_OUTPUT_TOKENS,
-				"service_tier": "default",
+				"service_tier": QA_OPENAI_SERVICE_TIER,
 				"store": False,
 			}
 			# The Responses API rejects an explicit `temperature` once reasoning
@@ -278,7 +279,7 @@ def _generator_metadata(
 		"actual_temperature": getattr(response, "temperature", None),
 		"requested_max_output_tokens": GENERATOR_MAX_OUTPUT_TOKENS,
 		"actual_max_output_tokens": getattr(response, "max_output_tokens", None),
-		"requested_service_tier": "default",
+		"requested_service_tier": QA_OPENAI_SERVICE_TIER,
 		"actual_service_tier": getattr(response, "service_tier", None),
 		"requested_store": False,
 		"actual_store": getattr(response, "store", None),

@@ -27,10 +27,6 @@ class UnsupportedPdfSourceError(PdfExtractionError):
 	"""Raised when a RAG source is not a PDF file."""
 
 
-class EmptyPdfTextError(PdfExtractionError):
-	"""Raised when a PDF has no usable extracted text."""
-
-
 @dataclass(frozen=True)
 class PdfPageText:
 	page_number: int
@@ -90,18 +86,24 @@ def extract_pdf_text(source_path: str | Path) -> PdfText:
 			]
 			raw_text = "\n".join(part.strip() for part in text_parts if part.strip())
 			text = normalize_extracted_text(raw_text)
-			if text:
-				pages.append(PdfPageText(page_number=page_idx + 1, text=text))
+			# Keep every page layout pdfminer reports, including an empty text
+			# layer. PDFium later supplies the authoritative physical page set.
+			pages.append(PdfPageText(page_number=page_idx + 1, text=text))
 
 	if not pages:
-		logger.warning("RAG PDF has no usable extracted text: %s", path)
-		raise EmptyPdfTextError(f"PDF has no usable extracted text: {path}")
+		# A zero-layout pdfminer result does not prove that a PDF has no physical
+		# pages. Multimodal preparation aligns this optional layer to PDFium's
+		# authoritative page count and can ingest every page from its rendering.
+		logger.warning("RAG PDF text extraction returned no page layouts: %s", path)
 
 	full_text = "\n\n".join(page.text for page in pages)
+	extractable_page_count = sum(bool(page.text) for page in pages)
 	logger.info(
-		"Extracted RAG PDF text: filename=%s retained_pages=%s chars=%s",
+		"Extracted RAG PDF text: filename=%s reported_page_layouts=%s "
+		"extractable_pages=%s chars=%s",
 		path.name,
 		len(pages),
+		extractable_page_count,
 		len(full_text),
 	)
 	return PdfText(

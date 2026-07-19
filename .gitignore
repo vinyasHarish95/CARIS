@@ -208,6 +208,13 @@ samples.zip
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 
+# The portable RAG page-ingestion cache is a tracked corpus-build artifact.
+# Only SQLite's transient transaction sidecars stay local.
+!cache/rag.sqlite3
+cache/rag.sqlite3-journal
+cache/rag.sqlite3-wal
+cache/rag.sqlite3-shm
+
 # Ruff stuff:
 .ruff_cache/
 

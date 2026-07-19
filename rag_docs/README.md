@@ -8,6 +8,14 @@ screenshot-only, and other image-only PDFs are therefore valid inputs and do
 not require a separate OCR pass. A usable, non-corrupt PDF is still required so
 every page can be rendered.
 
+Validated page-ingestion results are checkpointed in the tracked
+`cache/rag.sqlite3` file. When normal ingestion prepares a new or stale
+document, it grows this cache; commit the grown cache together with document and
+manifest changes so other Postgres deployments can reuse the exact page
+conversions. A Postgres corpus that is already current is not replayed solely
+to warm an empty cache. A missing cache is created automatically when page
+preparation needs it, and existing rows must not be deleted or overwritten.
+
 There are also two additional non-PDF files in this folder:
 
 1. This README.md

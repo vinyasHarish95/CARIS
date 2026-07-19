@@ -23,6 +23,11 @@ from backend.rag.embeddings import (
 	embed_texts,
 )
 from backend.rag.ingestion_contract import DEFAULT_PAGE_RENDER_SCALE
+from backend.rag.ingestion_cache import (
+	PageIngestionCache,
+	PageIngestionCacheError,
+	PageIngestionCacheEventObserver,
+)
 from backend.rag.manifest import ManifestEntry, load_manifest
 from backend.rag.page_ingestion import (
 	PageIngestionRequest,
@@ -84,6 +89,10 @@ def prepare_rag_document(
 	page_ingestion_retry_observer: PageIngestionRetryObserver | None = None,
 	page_ingestion_completion_observer: PageIngestionCompletionObserver | None = None,
 	augmented_embedding_retry_observer: AugmentedEmbeddingRetryObserver | None = None,
+	page_ingestion_cache: PageIngestionCache | None = None,
+	page_ingestion_cache_event_observer: (
+		PageIngestionCacheEventObserver | None
+	) = None,
 ) -> PreparedRagDocument:
 	"""Render and convert every PDF page before building any stored embeddings."""
 	_validate_attempt_count(page_ingestion_attempts, "page_ingestion_attempts")
@@ -93,6 +102,17 @@ def prepare_rag_document(
 	)
 	page_counter = pdf_page_counter or _count_pdf_pages
 	renderer = page_renderer or _render_pdf_page_image
+	effective_page_ingester = page_ingester
+	if page_ingestion_cache is not None:
+
+		def cached_page_ingester(request: PageIngestionRequest) -> PageIngestionResult:
+			return page_ingestion_cache.get_or_generate(
+				request,
+				live_ingester=page_ingester,
+				event_observer=page_ingestion_cache_event_observer,
+			)
+
+		effective_page_ingester = cached_page_ingester
 
 	logger.info(
 		"Preparing full multimodal RAG document: name=%s filename=%s",
@@ -120,7 +140,7 @@ def prepare_rag_document(
 		)
 		result = _generate_page_ingestion_with_retries(
 			request,
-			page_ingester=page_ingester,
+			page_ingester=effective_page_ingester,
 			attempts=page_ingestion_attempts,
 			retry_observer=page_ingestion_retry_observer,
 		)
@@ -193,7 +213,14 @@ def prepare_rag_document(
 
 
 def prepare_rag_documents() -> tuple[PreparedRagDocument, ...]:
-	return tuple(prepare_rag_document(entry) for entry in load_manifest())
+	page_ingestion_cache = PageIngestionCache()
+	return tuple(
+		prepare_rag_document(
+			entry,
+			page_ingestion_cache=page_ingestion_cache,
+		)
+		for entry in load_manifest()
+	)
 
 
 def _generate_page_ingestion_with_retries(
@@ -206,6 +233,24 @@ def _generate_page_ingestion_with_retries(
 	for attempt in range(1, attempts + 1):
 		try:
 			return page_ingester(request)
+		except PageIngestionCacheError as exc:
+			# An unavailable cache must not silently trigger repeated live calls.
+			# Cache failures are non-retryable at this layer because a write
+			# failure may occur only after the provider has already returned.
+			_notify_page_retry_observer(
+				retry_observer,
+				request,
+				attempt,
+				attempt,
+				exc,
+			)
+			logger.exception(
+				"Aborting multimodal RAG page ingestion after cache failure: "
+				"filename=%s page=%s",
+				request.filename,
+				request.page.page_number,
+			)
+			raise
 		except Exception as exc:
 			_notify_page_retry_observer(
 				retry_observer,

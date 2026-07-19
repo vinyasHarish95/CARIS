@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import logging
@@ -20,13 +20,22 @@ from backend.rag.db import (
 	run_rag_transaction,
 )
 from backend.rag.documents import EXTRACTOR_SLUG, hash_bytes
+from backend.rag.ingestion_cache import (
+	DEFAULT_RAG_PAGE_CACHE_PATH,
+	PageIngestionCache,
+	PageIngestionCacheEventObserver,
+)
 from backend.rag.ingestion_contract import (
 	PAGE_INGESTION_IMAGE_DETAIL,
 	PAGE_INGESTION_PROMPT_VERSION,
 )
 from backend.rag.logs import try_write_rag_log
 from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR, ManifestEntry, load_manifest
-from backend.rag.page_ingestion import PageIngestionRequest, PageIngestionResult
+from backend.rag.page_ingestion import (
+	PageIngestionRequest,
+	PageIngestionResult,
+	generate_page_ingestion,
+)
 from backend.rag.preparation import PreparedRagDocument, prepare_rag_document
 from config import EMBEDDING_MODEL_SLUG
 
@@ -71,6 +80,8 @@ def ingest_rag_documents(
 	rag_docs_dir: str | Path = DEFAULT_RAG_DOCS_DIR,
 	tables: RagTableNames = DEFAULT_RAG_TABLES,
 	preparer: RagDocumentPreparer = prepare_rag_document,
+	*,
+	page_ingestion_cache_path: str | Path = DEFAULT_RAG_PAGE_CACHE_PATH,
 ) -> RagIngestionResult:
 	"""
 	Bring database RAG contents into sync with the configured manifest.
@@ -139,8 +150,19 @@ def ingest_rag_documents(
 			source=__name__,
 			run_id=run_id,
 		)
+		page_ingestion_cache = (
+			PageIngestionCache(page_ingestion_cache_path)
+			if sources_to_prepare and preparer is prepare_rag_document
+			else None
+		)
 		prepared_documents = tuple(
-			_prepare_changed_source(source, preparer, tables=tables, run_id=run_id)
+			_prepare_changed_source(
+				source,
+				preparer,
+				tables=tables,
+				run_id=run_id,
+				page_ingestion_cache=page_ingestion_cache,
+			)
 			for source in sources_to_prepare
 		)
 
@@ -297,6 +319,7 @@ def _prepare_changed_source(
 	*,
 	tables: RagTableNames,
 	run_id: str,
+	page_ingestion_cache: PageIngestionCache | None,
 ) -> PreparedRagDocument:
 	logger.info(
 		"Preparing changed RAG source: name=%s filename=%s",
@@ -304,8 +327,13 @@ def _prepare_changed_source(
 		source.entry.filename,
 	)
 	if preparer is prepare_rag_document:
+		if page_ingestion_cache is None:
+			raise IngestionError(
+				"Default RAG preparation requires a page-ingestion cache"
+			)
 		prepared_document = prepare_rag_document(
 			source.entry,
+			page_ingester=generate_page_ingestion,
 			page_ingestion_retry_observer=_make_page_ingestion_retry_observer(
 				source,
 				tables,
@@ -320,6 +348,14 @@ def _prepare_changed_source(
 			),
 			augmented_embedding_retry_observer=(
 				_make_augmented_embedding_retry_observer(
+					source,
+					tables,
+					run_id,
+				)
+			),
+			page_ingestion_cache=page_ingestion_cache,
+			page_ingestion_cache_event_observer=(
+				_make_page_ingestion_cache_event_observer(
 					source,
 					tables,
 					run_id,
@@ -426,6 +462,8 @@ def _make_page_ingestion_completion_observer(
 			"render_scale": request.image.scale,
 			"image_detail": PAGE_INGESTION_IMAGE_DETAIL,
 			"prompt_version": PAGE_INGESTION_PROMPT_VERSION,
+			"result_source": result.result_source,
+			"cache_key": result.cache_key,
 			"snippet_count": len(result.snippets),
 			"snippet_chars": sum(
 				len(snippet.content) for snippet in result.snippets
@@ -440,6 +478,45 @@ def _make_page_ingestion_completion_observer(
 		try_write_rag_log(
 			"WARNING" if result.uncertainties else "INFO",
 			"ingestion.multimodal_page.finished",
+			details,
+			tables=tables,
+			source=__name__,
+			run_id=run_id,
+		)
+
+	return observer
+
+
+def _make_page_ingestion_cache_event_observer(
+	source: _ConfiguredSource,
+	tables: RagTableNames,
+	run_id: str,
+) -> PageIngestionCacheEventObserver:
+	def observer(
+		event: str,
+		request: PageIngestionRequest,
+		event_details: Mapping[str, object],
+	) -> None:
+		details = {
+			"name": source.entry.name,
+			"filename": source.entry.filename,
+			"page_number": request.page.page_number,
+			"text_hash": hashlib.sha3_256(
+				request.page.text.encode("utf-8")
+			).hexdigest(),
+			"image_hash": hashlib.sha3_256(request.image.data).hexdigest(),
+			"prompt_version": PAGE_INGESTION_PROMPT_VERSION,
+			**dict(event_details),
+		}
+		if event == "error":
+			level = "ERROR"
+		elif event == "invalid_entry":
+			level = "WARNING"
+		else:
+			level = "INFO"
+		try_write_rag_log(
+			level,
+			f"ingestion.page_cache.{event}",
 			details,
 			tables=tables,
 			source=__name__,

@@ -31,7 +31,7 @@ Defined in `constants.py`:
 
 ```python
 N_EMBD: int = 3072
-MAX_CHUNK_CHARS: int = 3_000
+MAX_CHUNK_CHARS: int = 16_000
 MAX_RAG_RESULTS: int = 256
 ```
 
@@ -39,7 +39,11 @@ Use OpenAI's `text-embedding-3-large` model:
 
 - Output vector size: `(3072,)`
 - Input context window: 8192 tokens
-- Stored snippet cap: 3000 characters, approximately 450-600 words
+- Stored snippet safety cap: 16,000 characters. This is deliberately generous
+  enough for dense tables and reference-heavy physical pages while remaining
+  comfortably within the embedding context window for the English-language
+  CARIS corpus. Page ingestion still splits at semantic boundaries; the cap is
+  not a target size.
 
 Persist the database embedding model slug as `openai/text-embedding-3-large`.
 
@@ -351,7 +355,7 @@ High-level startup flow:
 5. Outside any DB transaction, fully prepare every configured document that is not already current:
 	1. Count physical pages with PDFium, then extract the optional text layer with `pdfminer.high_level.extract_pages`. PDFium's page set is authoritative; if pdfminer omits one or every page entry, retain each physical page with an empty auxiliary text layer.
 	2. Render every PDFium physical page once as a PNG with `pypdfium2` at scale `2.0`.
-	3. For each page, make one `gpt-5.6-luna` ingestion call with the rendered image at explicit `detail = "high"` and the optional extracted text. The call uses reasoning effort `low`, service tier `default`, strict structured output, and the versioned page-ingestion prompt.
+	3. For each page, check the repository page-ingestion cache using the exact request contract described below. Reuse a valid hit; otherwise make one `gpt-5.6-luna` ingestion call with the rendered image at explicit `detail = "high"` and the optional extracted text, then append the validated result to the cache immediately. The live call uses reasoning effort `low`, service tier `default`, strict structured output, and the versioned page-ingestion prompt.
 	4. Have that call produce faithful, non-overlapping source snippets in page reading order, plus retrieval questions and completion statements for each snippet. Tables, forms, lists, callouts, schedules, and meaningful visual content are converted into explicit text; unresolved visual ambiguity is reported rather than guessed.
 	5. Reject the document if no page produces a substantive snippet.
 	6. Compute `extracted_text_hash` from the complete optional pdfminer text layer. The source-byte hash and extractor slug separately cover visual/source and pipeline changes.
@@ -377,6 +381,69 @@ scale, image detail, model, reasoning effort, service tier, output-token limit,
 snippet-character limit, and augmentation limits. The first startup after a
 contract change therefore treats every older active document as stale and fully
 regenerates the configured corpus before atomically replacing it.
+
+### Repository Page-Ingestion Cache
+
+`cache/rag.sqlite3` is the approved repository-portable cache for the expensive
+multimodal page-conversion result. It is committed to Git so a result generated
+against one Postgres deployment can be reused when a local, temporary, QA
+bootstrap, or production Postgres database needs the same configured corpus.
+The file is created with its current schema when missing.
+
+The cache key is the SHA3-256 digest of canonical JSON that covers:
+
+- the cache-key version and complete persisted `extractor_slug`;
+- document name, filename, and physical page number;
+- SHA3-256 of the optional PDF text layer;
+- rendered PNG SHA3-256, MIME type, dimensions, and render scale;
+- Responses API tier, model, reasoning effort/context, service tier, output
+  storage, strictness, verbosity, streaming, sampling, and truncation settings,
+  maximum output tokens, and image detail;
+- SHA3-256 of the exact ingestion instructions, user input text, and strict
+  output schema, plus the schema name.
+
+This identity is deliberately conservative: a source rename, different page
+rendering, changed text layer, prompt/schema change, model setting change,
+dependency/extractor change, or relevant limit change produces a miss rather
+than risking semantically stale reuse. A source-file byte change that leaves all
+of those model-visible page inputs identical is safe to reuse.
+
+Every row stores the canonical result JSON, its SHA3-256 digest, the canonical
+request descriptor, creation time, and the CARIS version that wrote it. A hit is
+used only when the descriptor and result digest match and the JSON passes the
+current page-ingestion validator. Invalid rows are retained for diagnosis but
+skipped; a later valid live result is appended. Valid rows are never updated or
+deleted, so the cache only grows.
+
+Cache lookup and insertion use short SQLite transactions. A live provider call
+never runs while holding a SQLite transaction. After a cache miss and successful
+validated live response, insertion uses an immediate write transaction and
+rechecks the key, allowing concurrent ingestors to converge on the first valid
+row without duplicate valid inserts. A cache infrastructure/schema failure
+aborts ingestion rather than silently spending through an unavailable cache;
+the failure is not retried at the page layer because it may have happened after
+the provider already returned.
+
+Each successful page is cached immediately, before later pages, embeddings, or
+the final Postgres publication. Therefore a failed document/run can reuse every
+page that already completed on its next attempt, while the existing
+all-or-nothing Postgres corpus publication remains unchanged. Cache hits still
+render the current page and extract its text so the exact key can be verified.
+They also do not cache embeddings: a fresh Postgres database still generates
+and inserts direct and augmented embeddings, but it avoids the much more
+expensive Luna page-conversion calls when all page keys are present.
+
+The cache grows only when ingestion prepares a new, changed, or otherwise stale
+document. If the current Postgres corpus already satisfies the persisted
+ingestion contract, startup reuses that corpus and does not replay pages solely
+to backfill an empty cache. This preserves the existing idempotent startup
+behavior and avoids unexpected provider spend.
+
+The cache contains configured-document-derived source snippets and retrieval
+augmentations only. It must never contain user-specific inputs, secrets, image
+bytes, embedding vectors, or results from other LLM workflows. SQLite
+transaction sidecar files (`-journal`, `-wal`, and `-shm`) are transient and
+Git-ignored; the canonical `cache/rag.sqlite3` file is tracked.
 
 ### PDF Extraction
 

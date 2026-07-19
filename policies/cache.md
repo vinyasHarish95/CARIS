@@ -16,3 +16,15 @@ LLM replay. It is keyed by deterministic asset IDs, stores source FKs with
 cascading hard-delete behavior, and exists to preserve full-fidelity
 conversation history across server restarts without storing base64 image
 payloads inside chat rows. This exception does not permit unrelated caches.
+
+Approved exception: `cache/rag.sqlite3` is allowed as a repository-portable,
+append-only store of validated multimodal page-ingestion LLM results for the
+configured `rag_docs/` corpus. Each lookup key covers the exact rendered page,
+optional text layer, source identity, page number, prompt/schema, model
+settings, and extractor contract. Cached JSON is integrity-checked and
+revalidated under the current result contract before reuse; a miss performs the
+normal live call and immediately appends the successful result. Rows are never
+deleted or overwritten. This exception exists to avoid repeating the same
+expensive corpus-build LLM work when Postgres is replaced or differs between
+environments, and does not permit caching user-specific inputs, embeddings, or
+unrelated model calls. See `design_docs/rag.md`.

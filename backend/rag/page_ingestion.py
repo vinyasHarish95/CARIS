@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import base64
+from collections.abc import Mapping
+from dataclasses import dataclass
 import json
 import logging
 import math
 import re
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from backend.llm import (
 	LLMOutputParseError,
@@ -33,6 +34,7 @@ from constants import MAX_CHUNK_CHARS
 
 
 MAX_PAGE_UNCERTAINTIES: int = 32
+PAGE_INGESTION_SCHEMA_NAME: str = "rag_multimodal_page_ingestion"
 logger = logging.getLogger(__name__)
 
 _PAGE_INGESTION_SCHEMA: dict[str, object] = {
@@ -97,9 +99,24 @@ class PageIngestionRequest:
 
 
 @dataclass(frozen=True)
+class PageIngestionCallSpec:
+	"""Exact page-ingestion request material shared by live calls and caching."""
+
+	instructions: str
+	input_text: str
+	schema: Mapping[str, object]
+	schema_name: str
+	max_output_tokens: int
+	image_detail: str
+
+
+@dataclass(frozen=True)
 class PageIngestionSnippet:
 	content: str
 	augmentations: ChunkAugmentations
+
+
+PageIngestionResultSource = Literal["live", "cache", "cache_race"]
 
 
 @dataclass(frozen=True)
@@ -109,12 +126,13 @@ class PageIngestionResult:
 	non_substantive: bool
 	uncertainties: tuple[str, ...]
 	usage: LLMUsage | None = None
+	result_source: PageIngestionResultSource = "live"
+	cache_key: str | None = None
 
 
 def generate_page_ingestion(request: PageIngestionRequest) -> PageIngestionResult:
 	"""Convert one rendered physical PDF page into page-local RAG material."""
-	_validate_request(request)
-	input_text = _build_page_input_text(request)
+	call_spec = build_page_ingestion_call_spec(request)
 	data_url = _image_data_url(request.image.mime_type, request.image.data)
 	logger.info(
 		"Generating multimodal RAG page: filename=%s page=%s text_chars=%s "
@@ -130,23 +148,23 @@ def generate_page_ingestion(request: PageIngestionRequest) -> PageIngestionResul
 	)
 	llm_response = generate_structured_llm_response(
 		tier="rag_ingestion",
-		instructions=_page_ingestion_instructions(),
+		instructions=call_spec.instructions,
 		input=[
 			{
 				"role": "user",
 				"content": [
-					{"type": "input_text", "text": input_text},
+					{"type": "input_text", "text": call_spec.input_text},
 					{
 						"type": "input_image",
 						"image_url": data_url,
-						"detail": PAGE_INGESTION_IMAGE_DETAIL,
+						"detail": call_spec.image_detail,
 					},
 				],
 			}
 		],
-		schema=_PAGE_INGESTION_SCHEMA,
-		schema_name="rag_multimodal_page_ingestion",
-		max_output_tokens=PAGE_INGESTION_MAX_OUTPUT_TOKENS,
+		schema=call_spec.schema,
+		schema_name=call_spec.schema_name,
+		max_output_tokens=call_spec.max_output_tokens,
 	)
 	result = parse_page_ingestion_json(
 		llm_response.output_text,
@@ -165,6 +183,27 @@ def generate_page_ingestion(request: PageIngestionRequest) -> PageIngestionResul
 		len(result.uncertainties),
 	)
 	return result
+
+
+def build_page_ingestion_call_spec(
+	request: PageIngestionRequest,
+) -> PageIngestionCallSpec:
+	"""
+	Return the exact non-binary material that defines one live page request.
+
+	The cache hashes this same object that the live call consumes, so a prompt,
+	schema, input, image-detail, or output-limit change cannot silently reuse a
+	result generated under different request semantics.
+	"""
+	_validate_request(request)
+	return PageIngestionCallSpec(
+		instructions=_page_ingestion_instructions(),
+		input_text=_build_page_input_text(request),
+		schema=_PAGE_INGESTION_SCHEMA,
+		schema_name=PAGE_INGESTION_SCHEMA_NAME,
+		max_output_tokens=PAGE_INGESTION_MAX_OUTPUT_TOKENS,
+		image_detail=PAGE_INGESTION_IMAGE_DETAIL,
+	)
 
 
 def parse_page_ingestion_json(

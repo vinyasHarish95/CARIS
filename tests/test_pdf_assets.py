@@ -1,4 +1,5 @@
 import hashlib
+import random
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from reportlab.pdfgen import canvas
 
 import backend.rag.pdf_assets as pdf_assets_module
 from backend.rag.pdf_assets import (
@@ -161,6 +163,41 @@ def test_render_pdf_page_image_returns_ingestion_ready_png(
 	assert image.width == 800
 	assert image.height == 1000
 	assert image.scale == 1.5
+
+
+def _write_synthetic_multipage_pdf(path: Path, page_count: int) -> None:
+	pdf_canvas = canvas.Canvas(str(path))
+	for page_number in range(1, page_count + 1):
+		pdf_canvas.drawString(72, 700, f"Determinism fixture page {page_number}")
+		pdf_canvas.rect(50 + page_number, 50 + page_number, 100, 100, fill=1)
+		pdf_canvas.showPage()
+	pdf_canvas.save()
+
+
+def test_render_pdf_page_image_is_identical_across_repeated_renders(
+	tmp_path: Path,
+) -> None:
+	"""Exercises the real pypdfium2 renderer (no monkeypatching) because the
+	repository page-ingestion cache keys on a SHA3-256 hash of the rendered
+	PNG bytes (see backend/rag/ingestion_cache.py) and only reuses a cached
+	LLM result when a freshly rendered page hashes the same way every time.
+	"""
+	page_count = 40
+	sample_size = 20
+	renders_per_page = 100
+
+	source_path = tmp_path / "determinism-fixture.pdf"
+	_write_synthetic_multipage_pdf(source_path, page_count)
+
+	sampled_pages = random.Random(0).sample(range(1, page_count + 1), sample_size)
+
+	for page_number in sampled_pages:
+		reference = render_pdf_page_image(source_path, page_number)
+		for _ in range(renders_per_page - 1):
+			rendered = render_pdf_page_image(source_path, page_number)
+			assert rendered.data == reference.data
+			assert rendered.width == reference.width
+			assert rendered.height == reference.height
 
 
 def test_count_pdf_pages_uses_pdfium_page_count(monkeypatch, tmp_path: Path) -> None:

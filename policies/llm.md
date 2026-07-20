@@ -64,7 +64,7 @@ browser TTS remains non-streaming and continues to use
 | Tier | Model | Reasoning effort | Used for |
 | --- | --- | --- | --- |
 | `rag_ingestion` | `gpt-5.6-luna` | `"low"` | Offline multimodal PDF-page source conversion and retrieval augmentation. |
-| `user_facing` | `gpt-5.6-terra` | `"medium"` | SimpleChat and future user-facing or agentic flows. |
+| `user_facing` | `gpt-5.6-sol` | `"high"` | SimpleChat and future user-facing or agentic flows. |
 | `voice_control` | `gpt-5.6-luna` | `"none"` | Phone-call turn-boundary and consent gating. |
 | `voice_response` | `gpt-5.6-luna` | `"none"` | Phone-ready response adaptation after canonical SimpleChat turns. |
 
@@ -73,7 +73,7 @@ meaningful visual content, and an optional/possibly garbled PDF text layer while
 producing faithful page-local source snippets. Every page call includes one
 rendered PNG through `input_image` at explicit `detail = "high"` and any
 extractable text as a separate `input_text` part. User-facing chat uses GPT-5.6
-Terra with medium reasoning for multi-step tool use.
+Sol with high reasoning for multi-step tool use.
 Phone-call gating, consent classification, and response adaptation are
 strict-schema, bounded transformations around the canonical SimpleChat turn, so
 they use the cheaper Luna tier with no reasoning.
@@ -88,13 +88,13 @@ voice-specific tiers above, are configured in
 `config.py` / `backend/llm.py`, and must be routed through
 `generate_structured_llm_response` with strict schemas.
 
-CARIS uses the published GPT-5.6 capability-tier aliases: `gpt-5.6-terra` for
-user-facing work and `gpt-5.6-luna` for lower-cost ingestion and voice work.
-GPT-5.6 names Sol, Terra, and Luna as durable capability tiers that advance on
-their own cadence, and the model pages publish the tier aliases without separate
-dated identifiers. GPT-5.6 is the second generation built on the GPT-5.5
-pretraining line, addressing the base-model predictability concern that applied
-to the first GPT-5.5 generation.
+CARIS uses the published GPT-5.6 capability-tier aliases: `gpt-5.6-sol` for
+user-facing work and isolated QA generation, and `gpt-5.6-luna` for lower-cost
+ingestion and voice work. GPT-5.6 names Sol, Terra, and Luna as durable
+capability tiers that advance on their own cadence, and the model pages publish
+the tier aliases without separate dated identifiers. GPT-5.6 is the second
+generation built on the GPT-5.5 pretraining line, addressing the base-model
+predictability concern that applied to the first GPT-5.5 generation.
 
 Only latency-sensitive product tiers read OpenAI `service_tier` from
 `CARIS_OPENAI_SERVICE_TIER`: `user_facing`, `voice_control`, and
@@ -227,6 +227,8 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/guides/prompt-guidance>
 - Priority processing:
   <https://developers.openai.com/api/docs/guides/priority-processing>
+- GPT-5.6 Sol model reference:
+  <https://developers.openai.com/api/docs/models/gpt-5.6-sol>
 - GPT-5.6 Terra model reference:
   <https://developers.openai.com/api/docs/models/gpt-5.6-terra>
 - GPT-5.6 Luna model reference:

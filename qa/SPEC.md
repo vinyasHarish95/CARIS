@@ -81,7 +81,7 @@ orchestration and therefore cannot be selected by the single-case harness.
 
 Generation uses a QA-owned OpenAI client and the Responses API:
 
-- model `gpt-5.6-terra`
+- model `gpt-5.6-sol`
 - reasoning effort `high`
 - no explicit `temperature` (the Responses API rejects it once reasoning effort
   is enabled; it is only sent when effort is `none`)

@@ -11,7 +11,7 @@ CORPUS_DIR = QA_ROOT / "docs" / "corpus"
 # QA intentionally owns its model configuration instead of importing backend
 # tier internals. This keeps the evaluation generator independently adjustable
 # while recording the exact requested and actual model in case provenance.
-GENERATOR_MODEL = "gpt-5.6-terra"
+GENERATOR_MODEL = "gpt-5.6-sol"
 GENERATOR_PROMPT_VERSION = "qa_case_generation_v2"
 GENERATOR_REASONING_EFFORT = "high"
 # Only applied when GENERATOR_REASONING_EFFORT == "none": the Responses API

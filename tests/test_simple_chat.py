@@ -683,9 +683,9 @@ def test_generate_simple_chat_llm_response_requests_strict_json_schema(
 	assert text_config["format"]["type"] == "json_schema"
 	assert text_config["format"]["strict"] is True
 	assert text_config["verbosity"] == "medium"
-	# SimpleChat is the user-facing tier: Terra with medium, current-turn-bounded
+	# SimpleChat is the user-facing tier: Sol with high, current-turn-bounded
 	# reasoning reuse across the tool loop.
-	assert calls[0]["reasoning"] == {"effort": "medium", "context": "all_turns"}
+	assert calls[0]["reasoning"] == {"effort": "high", "context": "all_turns"}
 	assert calls[0]["model"] == USER_FACING_LLM_MODEL
 	assert "temperature" not in calls[0]
 	assert calls[0]["store"] is False

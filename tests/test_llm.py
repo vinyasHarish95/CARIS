@@ -210,7 +210,7 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 		},
 		reasoning={
 			"context": "all_turns",
-			"effort": "medium",
+			"effort": "high",
 		},
 		service_tier="default",
 		store=False,
@@ -241,8 +241,8 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.response_id == "resp_123"
 	assert result.usage.response_status == "completed"
 	assert result.usage.incomplete_details is None
-	assert result.usage.reasoning_effort == "medium"
-	assert result.usage.reasoning_effort_actual == "medium"
+	assert result.usage.reasoning_effort == "high"
+	assert result.usage.reasoning_effort_actual == "high"
 	assert result.usage.reasoning_context_actual == "all_turns"
 	assert result.usage.max_output_tokens_requested == 64
 	assert result.usage.max_output_tokens_actual == 64
@@ -262,9 +262,9 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.output_tokens == 20
 	assert result.usage.total_tokens == 120
 	assert result.usage.output_token_details == {"reasoning_tokens": 5}
-	assert result.usage.estimated_cost_usd == pytest.approx(0.0005275)
+	assert result.usage.estimated_cost_usd == pytest.approx(0.001055)
 	assert result.usage.service_tier_cost_multiplier == 1.0
-	assert result.usage.as_details()["reasoning_effort"] == "medium"
+	assert result.usage.as_details()["reasoning_effort"] == "high"
 	assert result.usage.as_details()["temperature_requested"] is None
 	assert result.usage.as_details()["temperature_actual"] == 1.0
 	assert result.usage.as_details()["top_p_actual"] == 0.98
@@ -314,6 +314,9 @@ def test_generate_structured_llm_response_preserves_zero_usage_fields(
 def test_pricing_for_model_prefers_exact_then_longest_prefix(monkeypatch) -> None:
 	from values import OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS
 
+	assert llm_module._pricing_for_model("gpt-5.6-sol") is (
+		OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.6-sol"]
+	)
 	assert llm_module._pricing_for_model("gpt-5.6-terra") is (
 		OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.6-terra"]
 	)
@@ -554,7 +557,7 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 	)
 
 	assert calls[0].get("include") == ["reasoning.encrypted_content"]
-	assert calls[0]["reasoning"] == {"effort": "medium", "context": "all_turns"}
+	assert calls[0]["reasoning"] == {"effort": "high", "context": "all_turns"}
 	assert "temperature" not in calls[0]
 	assert calls[0]["service_tier"] == "priority"
 
@@ -587,7 +590,7 @@ def test_product_llm_tiers_use_latency_appropriate_service_tier(
 		assert calls[0]["reasoning"] == {"effort": "low"}
 	elif tier == "user_facing":
 		assert calls[0]["reasoning"] == {
-			"effort": "medium",
+			"effort": "high",
 			"context": "all_turns",
 		}
 	else:
@@ -621,7 +624,7 @@ def test_user_facing_tier_honors_service_tier_env(monkeypatch) -> None:
 	assert result.usage.service_tier_requested == "priority"
 	assert result.usage.service_tier_actual == "priority"
 	assert result.usage.service_tier_cost_multiplier == 2.0
-	assert result.usage.estimated_cost_usd == pytest.approx(0.000065)
+	assert result.usage.estimated_cost_usd == pytest.approx(0.00013)
 
 
 def test_invalid_service_tier_env_is_rejected(monkeypatch) -> None:

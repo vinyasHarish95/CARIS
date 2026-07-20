@@ -236,13 +236,13 @@ dashboard-consumed payload includes:
 		"calls": [
 			{
 				"tier": "user_facing",
-				"model": "gpt-5.6-terra",
+				"model": "gpt-5.6-sol",
 				"schema_name": "simple_chat_tool",
 				"response_id": "resp_...",
 				"response_status": "completed",
 				"incomplete_details": null,
-				"reasoning_effort": "medium",
-				"reasoning_effort_actual": "medium",
+				"reasoning_effort": "high",
+				"reasoning_effort_actual": "high",
 				"reasoning_context_actual": "all_turns",
 				"max_output_tokens_requested": 8192,
 				"max_output_tokens_actual": 8192,

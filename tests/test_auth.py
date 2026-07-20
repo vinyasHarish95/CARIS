@@ -776,7 +776,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"Avg Agreement (0-100)" in admin_response.data
 		assert b"Avg Latency (s)" in admin_response.data
 		assert b"Images in Responses" in admin_response.data
-		assert f"{USER_FACING_LLM_MODEL} (medium)".encode() in admin_response.data
+		assert f"{USER_FACING_LLM_MODEL} (high)".encode() in admin_response.data
 		assert b'const scoreLabels = ["0-19", "20-39"' in admin_response.data
 		assert b'"N/A", "<.50", ".50-.69", ".70-.84", ".85-1.00"' in admin_response.data
 		assert b"bucketPercents" in admin_response.data

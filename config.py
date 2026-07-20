@@ -5,7 +5,7 @@ Four generative LLM model tiers are used; see `policies/llm.md`:
 - `RAG_INGESTION_LLM_MODEL` powers offline multimodal PDF-page ingestion.
   Uses the Luna tier with reasoning effort `low`.
 - `USER_FACING_LLM_MODEL` powers SimpleChat and any future user-facing /
-  agentic flow. Reasoning effort `medium`.
+  agentic flow. Reasoning effort `high`.
 - `VOICE_CONTROL_LLM_MODEL` powers phone-call turn-boundary decisions.
 - `VOICE_RESPONSE_LLM_MODEL` powers phone-ready response adaptation.
 
@@ -18,7 +18,7 @@ EMBEDDING_MODEL_SLUG: str = f"openai/{EMBEDDING_MODEL}"
 
 RAG_INGESTION_LLM_MODEL: str = "gpt-5.6-luna"
 RAG_INGESTION_SERVICE_TIER: str = "default"
-USER_FACING_LLM_MODEL: str = "gpt-5.6-terra"
+USER_FACING_LLM_MODEL: str = "gpt-5.6-sol"
 VOICE_CONTROL_LLM_MODEL: str = "gpt-5.6-luna"
 VOICE_RESPONSE_LLM_MODEL: str = "gpt-5.6-luna"
 

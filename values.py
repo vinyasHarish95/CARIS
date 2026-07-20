@@ -8,6 +8,12 @@ pricing when models or rates change.
 """
 
 OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS: dict[str, dict[str, float]] = {
+	"gpt-5.6-sol": {
+		"input": 5.00,
+		"cached_input": 0.50,
+		"output": 30.00,
+	},
+	# Retained for historical observability rows and rollback releases.
 	"gpt-5.6-terra": {
 		"input": 2.50,
 		"cached_input": 0.25,

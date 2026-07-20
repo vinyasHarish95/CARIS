@@ -867,11 +867,11 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert dashboard.summary.total_output_tokens == 75
 		assert dashboard.summary.total_tokens == 375
 		assert dashboard.summary.total_estimated_cost_usd == pytest.approx(0.003)
-		assert dashboard.model_usage[0].model == f"{USER_FACING_LLM_MODEL} (medium)"
+		assert dashboard.model_usage[0].model == f"{USER_FACING_LLM_MODEL} (high)"
 		assert dashboard.model_usage[0].call_count == 3
 		assert dashboard.costly_turns[0].total_tokens == 375
 		assert dashboard.costly_turns[0].models == [
-			f"{USER_FACING_LLM_MODEL} (medium)"
+			f"{USER_FACING_LLM_MODEL} (high)"
 		]
 		assert dashboard.charts.model_usage["labels"] == [
 			dashboard.activity_days[0].day.isoformat()

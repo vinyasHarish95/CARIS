@@ -17,7 +17,7 @@ tier with reasoning effort `low` to reconcile rendered page layout with the
 PDF text layer and produce grounded retrieval material.
 
 `"user_facing"`: SimpleChat and any future user-facing or agentic flow.
-Uses GPT-5.6 Terra with reasoning effort `medium` for patient-facing,
+Uses GPT-5.6 Sol with reasoning effort `high` for patient-facing,
 multi-step tool use.
 
 `"voice_control"` and `"voice_response"`: phone-call control/adaptation passes.
@@ -70,7 +70,7 @@ PAGE_INGESTION_MAX_OUTPUT_TOKENS: int = 32_768
 VOICE_GATE_MAX_OUTPUT_TOKENS: int = 512
 VOICE_RESPONSE_MAX_OUTPUT_TOKENS: int = 2048
 RAG_INGESTION_REASONING_EFFORT: str = "low"
-USER_FACING_REASONING_EFFORT: str = "medium"
+USER_FACING_REASONING_EFFORT: str = "high"
 
 
 LLMTier = Literal["rag_ingestion", "user_facing", "voice_control", "voice_response"]

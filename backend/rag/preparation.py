@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -15,7 +16,7 @@ from backend.rag.chunking import (
 	DocumentChunkDraft,
 	build_page_local_chunks,
 )
-from backend.rag.documents import DocumentDraft, build_document_draft
+from backend.rag.documents import DocumentDraft, build_document_draft, hash_bytes
 from backend.rag.embeddings import (
 	DocumentChunkEmbeddingDraft,
 	Embedder,
@@ -56,7 +57,8 @@ AugmentedEmbeddingRetryObserver = Callable[
 	None,
 ]
 PAGE_INGESTION_ATTEMPTS: int = 3
-AUGMENTED_EMBEDDING_ATTEMPTS: int = 3
+AUGMENTED_EMBEDDING_ATTEMPTS: int = 1
+AUGMENTED_EMBEDDING_MAX_WORKERS: int = 32
 logger = logging.getLogger(__name__)
 
 
@@ -80,6 +82,7 @@ def prepare_rag_document(
 	direct_embedder: Embedder = embed_texts,
 	augmentation_embedder: Embedder = embed_texts,
 	*,
+	source_pdf_sha3_256: str | None = None,
 	pdf_text_extractor: PdfTextExtractor = extract_pdf_text,
 	pdf_page_counter: PdfPageCounter | None = None,
 	page_renderer: PageRenderer | None = None,
@@ -100,6 +103,13 @@ def prepare_rag_document(
 		augmented_embedding_attempts,
 		"augmented_embedding_attempts",
 	)
+	current_source_hash = hash_bytes(entry.source_path.read_bytes())
+	if source_pdf_sha3_256 is None:
+		source_pdf_sha3_256 = current_source_hash
+	elif source_pdf_sha3_256 != current_source_hash:
+		raise PreparationError(
+			f"Configured PDF changed before preparation: {entry.filename}"
+		)
 	page_counter = pdf_page_counter or _count_pdf_pages
 	renderer = page_renderer or _render_pdf_page_image
 	effective_page_ingester = page_ingester
@@ -120,7 +130,7 @@ def prepare_rag_document(
 		entry.filename,
 	)
 	physical_page_count = page_counter(entry.source_path)
-	pdf_text = _align_text_layer_to_physical_pages(
+	pdf_text = align_text_layer_to_physical_pages(
 		pdf_text_extractor(entry.source_path),
 		physical_page_count,
 		expected_filename=entry.filename,
@@ -135,6 +145,7 @@ def prepare_rag_document(
 		request = PageIngestionRequest(
 			document_name=entry.name,
 			filename=entry.filename,
+			source_pdf_sha3_256=source_pdf_sha3_256,
 			page=page,
 			image=image,
 		)
@@ -171,33 +182,33 @@ def prepare_rag_document(
 			"Multimodal snippet and augmentation counts do not align"
 		)
 	document = build_document_draft(entry, pdf_text, chunks)
+	if document.content_hash != source_pdf_sha3_256:
+		raise PreparationError(
+			f"Configured PDF changed during preparation: {entry.filename}"
+		)
 	direct_embeddings = build_direct_embedding_drafts(
 		document.chunks,
 		embedder=direct_embedder,
 	)
 
-	augmented_embeddings: list[DocumentChunkEmbeddingDraft] = []
-	augmented_chunk_ids: set[str] = set()
-	for chunk, augmentations in zip(
+	augmented_embeddings_by_chunk = _build_augmented_embeddings_concurrently(
 		document.chunks,
-		chunk_augmentations,
-		strict=True,
-	):
-		augmented_embeddings.extend(
-			_build_augmented_embedding_drafts_with_retries(
-				chunk,
-				augmentations,
-				augmentation_embedder=augmentation_embedder,
-				attempts=augmented_embedding_attempts,
-				retry_observer=augmented_embedding_retry_observer,
-			)
-		)
-		augmented_chunk_ids.add(chunk.dc_id)
+		tuple(chunk_augmentations),
+		augmentation_embedder=augmentation_embedder,
+		attempts=augmented_embedding_attempts,
+		retry_observer=augmented_embedding_retry_observer,
+	)
+	augmented_embeddings = tuple(
+		embedding
+		for chunk_embeddings in augmented_embeddings_by_chunk
+		for embedding in chunk_embeddings
+	)
+	augmented_chunk_ids = {chunk.dc_id for chunk in document.chunks}
 
 	prepared_document = PreparedRagDocument(
 		document=document,
 		direct_embeddings=direct_embeddings,
-		augmented_embeddings=tuple(augmented_embeddings),
+		augmented_embeddings=augmented_embeddings,
 	)
 	validate_prepared_rag_document(prepared_document, augmented_chunk_ids)
 	logger.info(
@@ -210,6 +221,71 @@ def prepare_rag_document(
 		len(augmented_embeddings),
 	)
 	return prepared_document
+
+
+def _build_augmented_embeddings_concurrently(
+	chunks: tuple[DocumentChunkDraft, ...],
+	augmentations: tuple[ChunkAugmentations, ...],
+	*,
+	augmentation_embedder: Embedder,
+	attempts: int,
+	retry_observer: AugmentedEmbeddingRetryObserver | None,
+) -> tuple[tuple[DocumentChunkEmbeddingDraft, ...], ...]:
+	if len(chunks) != len(augmentations):
+		raise PreparationError(
+			"Chunk and augmentation counts do not align for embedding"
+		)
+	if not chunks:
+		return ()
+
+	max_workers = min(AUGMENTED_EMBEDDING_MAX_WORKERS, len(chunks))
+	logger.info(
+		"Building augmented RAG embeddings concurrently: chunks=%s workers=%s",
+		len(chunks),
+		max_workers,
+	)
+	ordered_results: list[
+		tuple[DocumentChunkEmbeddingDraft, ...] | None
+	] = [None] * len(chunks)
+	with ThreadPoolExecutor(
+		max_workers=max_workers,
+		thread_name_prefix="rag-embedding",
+	) as executor:
+		future_to_idx: dict[
+			Future[tuple[DocumentChunkEmbeddingDraft, ...]],
+			int,
+		] = {
+			executor.submit(
+				_build_augmented_embedding_drafts_with_retries,
+				chunk,
+				chunk_augmentation,
+				augmentation_embedder=augmentation_embedder,
+				attempts=attempts,
+				retry_observer=retry_observer,
+			): idx
+			for idx, (chunk, chunk_augmentation) in enumerate(
+				zip(chunks, augmentations, strict=True)
+			)
+		}
+		try:
+			for future in as_completed(future_to_idx):
+				ordered_results[future_to_idx[future]] = future.result()
+		except Exception:
+			for future in future_to_idx:
+				future.cancel()
+			raise
+
+	if any(result is None for result in ordered_results):
+		raise PreparationError("Augmented embedding worker returned no result")
+	logger.info(
+		"Built augmented RAG embeddings concurrently: chunks=%s",
+		len(chunks),
+	)
+	return tuple(
+		result
+		for result in ordered_results
+		if result is not None
+	)
 
 
 def prepare_rag_documents() -> tuple[PreparedRagDocument, ...]:
@@ -399,7 +475,7 @@ def _count_pdf_pages(source_path: str | Path) -> int:
 	return count_pdf_pages(source_path)
 
 
-def _align_text_layer_to_physical_pages(
+def align_text_layer_to_physical_pages(
 	pdf_text: PdfText,
 	physical_page_count: int,
 	*,

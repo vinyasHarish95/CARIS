@@ -184,6 +184,7 @@ def test_generate_page_ingestion_sends_text_and_high_detail_image(monkeypatch) -
 	request = PageIngestionRequest(
 		document_name="Patient Guide",
 		filename="guide.pdf",
+		source_pdf_sha3_256="a" * 64,
 		page=PdfPageText(page_number=1, text="Extracted text layer"),
 		image=_rendered_image(),
 	)
@@ -217,6 +218,7 @@ def test_generate_page_ingestion_rejects_mismatched_page_views() -> None:
 	request = PageIngestionRequest(
 		document_name="Patient Guide",
 		filename="guide.pdf",
+		source_pdf_sha3_256="a" * 64,
 		page=PdfPageText(page_number=2, text="text"),
 		image=_rendered_image(page_number=1),
 	)
@@ -242,6 +244,7 @@ def test_generate_page_ingestion_rejects_invalid_render_contract(
 	request = PageIngestionRequest(
 		document_name="Patient Guide",
 		filename="guide.pdf",
+		source_pdf_sha3_256="a" * 64,
 		page=PdfPageText(page_number=1, text="text"),
 		image=image,
 	)
@@ -261,7 +264,13 @@ def test_generate_page_ingestion_live_luna_sees_image_only_page() -> None:
 	image = render_pdf_page_image(entry.source_path, page.page_number)
 
 	result = generate_page_ingestion(
-		PageIngestionRequest(entry.name, entry.filename, page, image)
+		PageIngestionRequest(
+			entry.name,
+			entry.filename,
+			"a" * 64,
+			page,
+			image,
+		)
 	)
 
 	assert result.snippets
@@ -281,7 +290,13 @@ def test_generate_page_ingestion_live_luna_reconciles_text_rich_page() -> None:
 	image = render_pdf_page_image(entry.source_path, page.page_number)
 
 	result = generate_page_ingestion(
-		PageIngestionRequest(entry.name, entry.filename, page, image)
+		PageIngestionRequest(
+			entry.name,
+			entry.filename,
+			"a" * 64,
+			page,
+			image,
+		)
 	)
 
 	assert result.snippets

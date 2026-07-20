@@ -15,6 +15,11 @@ manifest changes so other Postgres deployments can reuse the exact page
 conversions. A Postgres corpus that is already current is not replayed solely
 to warm an empty cache. A missing cache is created automatically when page
 preparation needs it, and existing rows must not be deleted or overwritten.
+The canonical cache is keyed by source PDF hash, physical page number, and the
+semantic ingestion contract rather than platform-specific rendered PNG bytes.
+When upgrading a legacy cache, run
+`uv run python -m backend.rag.cache_migration`; it performs an offline,
+all-or-nothing promotion and never calls OpenAI.
 
 There are also two additional non-PDF files in this folder:
 

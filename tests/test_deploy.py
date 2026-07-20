@@ -7,7 +7,11 @@ import pytest
 import utils.deploy as deploy
 
 
-def _deploy_zip_bytes(*, include_supervisor: bool) -> bytes:
+def _deploy_zip_bytes(
+	*,
+	include_supervisor: bool,
+	include_rag_cache: bool = True,
+) -> bytes:
 	buffer = io.BytesIO()
 	with ZipFile(buffer, "w") as archive:
 		archive.writestr("pyproject.toml", "[project]\nname='caris'\n")
@@ -15,6 +19,8 @@ def _deploy_zip_bytes(*, include_supervisor: bool) -> bytes:
 		archive.writestr("backend/voice_media_gateway.py", "")
 		if include_supervisor:
 			archive.writestr("utils/process_supervisor.py", "")
+		if include_rag_cache:
+			archive.writestr("cache/rag.sqlite3", b"SQLite format 3\0")
 		archive.writestr("rag_docs/manifest.json", json.dumps([]))
 	return buffer.getvalue()
 
@@ -43,6 +49,22 @@ def test_deploy_zip_accepts_all_supervised_runtime_files(monkeypatch) -> None:
 	)
 
 	assert deploy.validate_deploy_zip("unused.zip") is True
+
+
+def test_deploy_zip_requires_repository_rag_cache(monkeypatch) -> None:
+	archive_bytes = _deploy_zip_bytes(
+		include_supervisor=True,
+		include_rag_cache=False,
+	)
+	real_zip_file = ZipFile
+
+	monkeypatch.setattr(
+		deploy.zipfile,
+		"ZipFile",
+		lambda _path: real_zip_file(io.BytesIO(archive_bytes)),
+	)
+
+	assert deploy.validate_deploy_zip("unused.zip") is False
 
 
 def test_start_server_uses_supervisor_for_current_release(monkeypatch) -> None:

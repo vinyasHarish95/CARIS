@@ -19,9 +19,10 @@ payloads inside chat rows. This exception does not permit unrelated caches.
 
 Approved exception: `cache/rag.sqlite3` is allowed as a repository-portable,
 append-only store of validated multimodal page-ingestion LLM results for the
-configured `rag_docs/` corpus. Each lookup key covers the exact rendered page,
-optional text layer, source identity, page number, prompt/schema, model
-settings, and extractor contract. Cached JSON is integrity-checked and
+configured `rag_docs/` corpus. Each canonical lookup key covers the source PDF
+SHA3-256, physical page number, and semantic prompt/schema/model/extractor
+contract. Rendered images and extracted text are downstream derivations and
+must not be key inputs. Cached JSON is integrity-checked and
 revalidated under the current result contract before reuse; a miss performs the
 normal live call and immediately appends the successful result. Rows are never
 deleted or overwritten. This exception exists to avoid repeating the same

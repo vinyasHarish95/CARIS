@@ -103,6 +103,7 @@ class RenderedPageImage(Protocol):
 class PageIngestionRequest:
 	document_name: str
 	filename: str
+	source_pdf_sha3_256: str
 	page: PdfPageText
 	image: RenderedPageImage
 
@@ -198,11 +199,12 @@ def build_page_ingestion_call_spec(
 	request: PageIngestionRequest,
 ) -> PageIngestionCallSpec:
 	"""
-	Return the exact non-binary material that defines one live page request.
+	Return the exact non-binary material used by one live page request.
 
-	The cache hashes this same object that the live call consumes, so a prompt,
-	schema, input, image-detail, or output-limit change cannot silently reuse a
-	result generated under different request semantics.
+	The cache's semantic contract hashes the shared prompt, schema, image-detail,
+	and output settings from this object. The source PDF hash and physical page
+	number identify page-specific content, while the separately versioned input
+	template covers changes to how derived text and metadata are presented.
 	"""
 	_validate_request(request)
 	return PageIngestionCallSpec(
@@ -406,6 +408,13 @@ def _validate_request(request: PageIngestionRequest) -> None:
 		raise PageIngestionValidationError("document_name must be non-empty")
 	if not isinstance(request.filename, str) or not request.filename.strip():
 		raise PageIngestionValidationError("filename must be non-empty")
+	if (
+		not isinstance(request.source_pdf_sha3_256, str)
+		or re.fullmatch(r"[0-9a-f]{64}", request.source_pdf_sha3_256) is None
+	):
+		raise PageIngestionValidationError(
+			"source_pdf_sha3_256 must be a lowercase SHA3-256 digest"
+		)
 	if not isinstance(request.page, PdfPageText):
 		raise PageIngestionValidationError("page must be PdfPageText")
 	if not isinstance(request.page.text, str):

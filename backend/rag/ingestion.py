@@ -150,11 +150,27 @@ def ingest_rag_documents(
 			source=__name__,
 			run_id=run_id,
 		)
-		page_ingestion_cache = (
-			PageIngestionCache(page_ingestion_cache_path)
-			if sources_to_prepare and preparer is prepare_rag_document
-			else None
-		)
+		page_ingestion_cache = None
+		if sources_to_prepare and preparer is prepare_rag_document:
+			page_ingestion_cache = PageIngestionCache(page_ingestion_cache_path)
+			cache_stats = page_ingestion_cache.statistics()
+			logger.info(
+				"Opened RAG page cache: path=%s schema=%s legacy_entries=%s "
+				"canonical_entries=%s bytes=%s",
+				cache_stats["cache_path"],
+				cache_stats["schema_version"],
+				cache_stats["legacy_entry_count"],
+				cache_stats["canonical_entry_count"],
+				cache_stats["file_bytes"],
+			)
+			try_write_rag_log(
+				"INFO",
+				"ingestion.page_cache.opened",
+				cache_stats,
+				tables=tables,
+				source=__name__,
+				run_id=run_id,
+			)
 		prepared_documents = tuple(
 			_prepare_changed_source(
 				source,
@@ -333,6 +349,7 @@ def _prepare_changed_source(
 			)
 		prepared_document = prepare_rag_document(
 			source.entry,
+			source_pdf_sha3_256=source.content_hash,
 			page_ingester=generate_page_ingestion,
 			page_ingestion_retry_observer=_make_page_ingestion_retry_observer(
 				source,

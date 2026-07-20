@@ -5,6 +5,7 @@ from backend.llm import (
 from backend.rag import (
 	EXTRACTOR_SLUG,
 	PAGE_INGESTION_IMAGE_DETAIL,
+	PAGE_INGESTION_INPUT_TEMPLATE_VERSION,
 	PAGE_INGESTION_PROMPT_VERSION,
 	PdfPageText,
 	PdfText,
@@ -59,6 +60,10 @@ def test_build_document_draft_uses_multimodal_chunks_and_source_hash() -> None:
 
 def test_extractor_slug_captures_full_multimodal_rebuild_contract() -> None:
 	assert EXTRACTOR_SLUG.startswith(PAGE_INGESTION_PROMPT_VERSION + ";")
+	assert (
+		f"input_template={PAGE_INGESTION_INPUT_TEMPLATE_VERSION}"
+		in EXTRACTOR_SLUG
+	)
 	assert "pdfminer.six==" in EXTRACTOR_SLUG
 	assert "pypdfium2==" in EXTRACTOR_SLUG
 	assert "physical_page_count=pypdfium2" in EXTRACTOR_SLUG

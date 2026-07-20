@@ -299,7 +299,10 @@ supervisor is stopped and the release is treated as failed so the deploy helper
 can restore the prior release. New deployment archives must contain the
 supervisor and both managed child entry points; the legacy direct-launch path
 exists only so a rollback to a release from before the supervisor remains
-recoverable.
+recoverable. The selected archive must also contain the tracked
+`cache/rag.sqlite3` repository cache. Archive validation fails before upload
+when it is absent so a production bootstrap cannot silently discard completed
+page-ingestion work.
 
 Full deploys also synchronize `/etc/nginx/conf.d/caris_limits.conf` with the
 30 MiB request-body limit used by Flask/Waitress. The update is atomic and

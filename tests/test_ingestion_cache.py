@@ -1,6 +1,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import hashlib
 import json
 import sqlite3
 import threading
@@ -9,7 +10,9 @@ import pytest
 
 from backend.rag import (
 	ChunkAugmentations,
+	EXTRACTOR_SLUG,
 	ManifestEntry,
+	PAGE_INGESTION_INPUT_TEMPLATE_VERSION,
 	PageIngestionCache,
 	PageIngestionCacheError,
 	PageIngestionCacheSchemaError,
@@ -19,6 +22,7 @@ from backend.rag import (
 	PdfPageText,
 	PdfText,
 	RenderedPdfPageImage,
+	build_legacy_page_ingestion_cache_descriptor_json,
 	build_page_ingestion_cache_descriptor_json,
 	build_page_ingestion_cache_key,
 	prepare_rag_document,
@@ -46,10 +50,12 @@ def _request(
 	*,
 	text: str = "Extracted page text",
 	image_data: bytes | None = None,
+	source_pdf_hash: str = "a" * 64,
 ) -> PageIngestionRequest:
 	return PageIngestionRequest(
 		document_name="Synthetic Guide",
 		filename="synthetic.pdf",
+		source_pdf_sha3_256=source_pdf_hash,
 		page=PdfPageText(page_number=page_number, text=text),
 		image=_image(page_number, data=image_data),
 	)
@@ -73,10 +79,13 @@ def _result(page_number: int = 1, *, label: str = "source") -> PageIngestionResu
 	)
 
 
-def _entry_count(cache_path) -> int:
+def _entry_count(
+	cache_path,
+	table_name: str = "page_ingestion_results_v2",
+) -> int:
 	with sqlite3.connect(cache_path) as conn:
 		row = conn.execute(
-			"SELECT count(*) FROM page_ingestion_results"
+			f"SELECT count(*) FROM {table_name}"
 		).fetchone()
 	assert row is not None
 	return int(row[0])
@@ -84,6 +93,49 @@ def _entry_count(cache_path) -> int:
 
 def _embedding_batch(texts):
 	return tuple((float(idx),) * N_EMBD for idx, _text in enumerate(texts))
+
+
+def _insert_legacy_result(cache_path, request, result) -> None:
+	descriptor_json = build_legacy_page_ingestion_cache_descriptor_json(request)
+	result_json = json.dumps(
+		{
+			"snippets": [
+				{
+					"content": snippet.content,
+					"questions": list(snippet.augmentations.questions),
+					"completions": list(snippet.augmentations.completions),
+				}
+				for snippet in result.snippets
+			],
+			"non_substantive": result.non_substantive,
+			"uncertainties": list(result.uncertainties),
+		},
+		ensure_ascii=False,
+		sort_keys=True,
+		separators=(",", ":"),
+	)
+	with sqlite3.connect(cache_path) as conn:
+		conn.execute(
+			"""
+			INSERT INTO page_ingestion_results (
+				request_key,
+				result_hash,
+				request_descriptor_json,
+				result_json,
+				created_at,
+				caris_version
+			)
+			VALUES (?, ?, ?, ?, ?, ?)
+			""",
+			(
+				hashlib.sha3_256(descriptor_json.encode()).hexdigest(),
+				hashlib.sha3_256(result_json.encode()).hexdigest(),
+				descriptor_json,
+				result_json,
+				"2026-07-20T00:00:00+00:00",
+				"test",
+			),
+		)
 
 
 def test_page_cache_creates_file_and_reuses_valid_result_without_live_call(
@@ -126,35 +178,50 @@ def test_page_cache_creates_file_and_reuses_valid_result_without_live_call(
 	assert [event for event, _details in events] == ["miss", "stored", "hit"]
 
 
-def test_page_cache_key_changes_with_every_model_visible_page_input() -> None:
+def test_page_cache_key_uses_source_page_and_semantic_contract_only() -> None:
 	base = _request()
-	changed_requests = (
+	equivalent_requests = (
 		replace(base, document_name="Other Guide"),
 		replace(base, filename="other.pdf"),
 		replace(base, page=replace(base.page, text="Different text")),
 		replace(base, image=replace(base.image, data=b"different image")),
 		replace(base, image=replace(base.image, width=999)),
 		replace(base, image=replace(base.image, height=1399)),
-		replace(base, image=replace(base.image, scale=1.5)),
-		_request(page_number=2),
 	)
-
-	keys = {build_page_ingestion_cache_key(base)}
-	keys.update(build_page_ingestion_cache_key(request) for request in changed_requests)
-
-	assert len(keys) == 1 + len(changed_requests)
+	assert {
+		build_page_ingestion_cache_key(request)
+		for request in (base,) + equivalent_requests
+	} == {build_page_ingestion_cache_key(base)}
+	assert build_page_ingestion_cache_key(
+		replace(base, image=replace(base.image, scale=1.5))
+	) != build_page_ingestion_cache_key(base)
+	assert build_page_ingestion_cache_key(_request(page_number=2)) != (
+		build_page_ingestion_cache_key(base)
+	)
+	assert build_page_ingestion_cache_key(
+		replace(base, source_pdf_sha3_256="b" * 64)
+	) != build_page_ingestion_cache_key(base)
 	descriptor = json.loads(build_page_ingestion_cache_descriptor_json(base))
-	assert descriptor["cache_key_version"] == 1
-	assert descriptor["extractor_slug"]
-	assert descriptor["llm_call"]["model"]
-	assert descriptor["llm_call"]["stream"] is False
-	assert descriptor["llm_call"]["text_format_strict"] is True
-	assert descriptor["llm_call"]["temperature"] is None
-	assert descriptor["llm_call"]["top_p"] is None
-	assert descriptor["llm_call"]["truncation"] is None
-	assert descriptor["llm_call"]["instructions_sha3_256"]
-	assert descriptor["llm_call"]["schema_sha3_256"]
-	assert descriptor["llm_call"]["input_text_sha3_256"]
+	assert descriptor["cache_key_version"] == 2
+	assert descriptor["source_pdf_sha3_256"] == "a" * 64
+	assert descriptor["physical_page_number"] == 1
+	assert len(descriptor["semantic_contract_sha3_256"]) == 64
+	assert set(descriptor) == {
+		"cache_key_version",
+		"source_pdf_sha3_256",
+		"physical_page_number",
+		"semantic_contract_sha3_256",
+	}
+	legacy_descriptor = json.loads(
+		build_legacy_page_ingestion_cache_descriptor_json(base)
+	)
+	assert legacy_descriptor["cache_key_version"] == 1
+	assert (
+		f"input_template={PAGE_INGESTION_INPUT_TEMPLATE_VERSION}"
+		in EXTRACTOR_SLUG
+	)
+	assert "input_template=" not in legacy_descriptor["extractor_slug"]
+	assert legacy_descriptor["page"]["rendered_image"]["sha3_256"]
 
 
 def test_page_cache_never_stores_failed_live_result(tmp_path) -> None:
@@ -176,6 +243,51 @@ def test_page_cache_never_stores_failed_live_result(tmp_path) -> None:
 	)
 	assert result.result_source == "live"
 	assert _entry_count(cache_path) == 1
+
+
+def test_exact_legacy_result_promotes_to_portable_key_and_cross_render_reuses(
+	tmp_path,
+) -> None:
+	cache_path = tmp_path / "rag.sqlite3"
+	cache = PageIngestionCache(cache_path)
+	request = _request()
+	_insert_legacy_result(cache_path, request, _result())
+
+	promoted = cache.promote_legacy_request(request)
+	assert promoted is not None
+	assert promoted.result.cache_key == build_page_ingestion_cache_key(request)
+
+	platform_variant = replace(
+		request,
+		document_name="Renamed Guide",
+		filename="renamed.pdf",
+		page=replace(request.page, text="Platform-varied extracted text"),
+		image=replace(
+			request.image,
+			data=b"platform-varied png",
+			width=1001,
+			height=1401,
+		),
+	)
+	reused = cache.get_or_generate(
+		platform_variant,
+		live_ingester=lambda _request: pytest.fail("unexpected live call"),
+	)
+
+	assert reused.result_source == "cache"
+	assert reused.snippets == _result().snippets
+	changed_source = cache.get_or_generate(
+		replace(
+			request,
+			source_pdf_sha3_256="b" * 64,
+			image=replace(request.image, data=b"changed source image"),
+		),
+		live_ingester=lambda _request: _result(label="changed source"),
+	)
+	assert changed_source.result_source == "live"
+	assert changed_source.snippets == _result(label="changed source").snippets
+	assert _entry_count(cache_path, "page_ingestion_results") == 1
+	assert _entry_count(cache_path) == 2
 
 
 def test_concurrent_page_cache_misses_converge_on_one_valid_row(tmp_path) -> None:
@@ -238,7 +350,7 @@ def test_page_cache_appends_recovery_after_invalid_entry_without_deleting_it(
 	with sqlite3.connect(cache_path) as conn:
 		conn.execute(
 			"""
-			UPDATE page_ingestion_results
+			UPDATE page_ingestion_results_v2
 			SET result_json = '{}'
 			WHERE entry_id = 1
 			"""

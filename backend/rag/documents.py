@@ -16,6 +16,7 @@ from backend.rag.chunking import DocumentChunkDraft, hash_text, new_rag_id
 from backend.rag.ingestion_contract import (
 	DEFAULT_PAGE_RENDER_SCALE,
 	PAGE_INGESTION_IMAGE_DETAIL,
+	PAGE_INGESTION_INPUT_TEMPLATE_VERSION,
 	PAGE_INGESTION_PROMPT_VERSION,
 	PAGE_INGESTION_SERVICE_TIER,
 )
@@ -33,6 +34,7 @@ RENDERER_PACKAGE: str = "pypdfium2"
 EXTRACTOR_SLUG: str = ";".join(
 	(
 		PAGE_INGESTION_PROMPT_VERSION,
+		f"input_template={PAGE_INGESTION_INPUT_TEMPLATE_VERSION}",
 		f"{EXTRACTOR_PACKAGE}=={metadata.version(EXTRACTOR_PACKAGE)}",
 		f"{RENDERER_PACKAGE}=={metadata.version(RENDERER_PACKAGE)}",
 		f"physical_page_count={RENDERER_PACKAGE}",

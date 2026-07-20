@@ -45,6 +45,7 @@ REQUIRED_DEPLOY_PATHS = (
     "backend/entrypoint.py",
     "backend/voice_media_gateway.py",
     "utils/process_supervisor.py",
+    "cache/rag.sqlite3",
     "rag_docs/manifest.json",
 )
 UV_INSTALL_URL = "https://astral.sh/uv/install.sh"

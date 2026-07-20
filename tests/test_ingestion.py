@@ -6,6 +6,7 @@ import shutil
 from psycopg import sql
 import pytest
 
+import backend.rag.ingestion as ingestion_module
 from backend.entrypoint import (
 	RagDatabaseSanityCheckError,
 	sanity_check_rag_database,
@@ -156,6 +157,54 @@ def _write_rag_docs(
 		json.dumps(manifest_entries),
 		encoding="utf-8",
 	)
+
+
+def test_default_preparer_receives_precomputed_source_hash(
+	tmp_path,
+	monkeypatch,
+) -> None:
+	source_path = tmp_path / "guide.pdf"
+	source_path.write_bytes(b"source bytes")
+	entry = ingestion_module.ManifestEntry(
+		name="Guide",
+		filename=source_path.name,
+		source_path=source_path,
+	)
+	source_hash = hash_bytes(source_path.read_bytes())
+	source = ingestion_module._ConfiguredSource(
+		entry=entry,
+		content_hash=source_hash,
+	)
+	prepared = _prepared_document(entry, 1)
+	page_cache = object()
+	captured = {}
+
+	def fake_default_preparer(received_entry, **kwargs):
+		captured["entry"] = received_entry
+		captured["source_hash"] = kwargs["source_pdf_sha3_256"]
+		captured["page_cache"] = kwargs["page_ingestion_cache"]
+		return prepared
+
+	monkeypatch.setattr(
+		ingestion_module,
+		"prepare_rag_document",
+		fake_default_preparer,
+	)
+
+	result = ingestion_module._prepare_changed_source(
+		source,
+		fake_default_preparer,
+		tables=TEST_TABLES,
+		run_id="a" * 64,
+		page_ingestion_cache=page_cache,
+	)
+
+	assert result is prepared
+	assert captured == {
+		"entry": entry,
+		"source_hash": source_hash,
+		"page_cache": page_cache,
+	}
 
 
 def _document_rows() -> list[tuple[str, str, str]]:

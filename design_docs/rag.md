@@ -380,12 +380,13 @@ Soft-delete events should be written to `rag_logs` with a structured list of the
 affected document IDs, names, filenames, and deletion reasons. As with all
 persistent logs, the details payload includes `caris_version`.
 
-The persisted `extractor_slug` includes the page-ingestion prompt version,
-pdfminer and PDFium versions, PDFium's physical-page-count authority, render
-scale, image detail, model, reasoning effort, service tier, output-token limit,
-snippet-character limit, and augmentation generation targets. The first startup
-after a contract change therefore treats every older active document as stale
-and fully regenerates the configured corpus before atomically replacing it.
+The persisted `extractor_slug` includes the page-ingestion prompt and input-
+template versions, pdfminer and PDFium versions, PDFium's physical-page-count
+authority, render scale, image detail, model, reasoning effort, service tier,
+output-token limit, snippet-character limit, and augmentation generation
+targets. The first startup after a contract change therefore treats every older
+active document as stale and fully regenerates the configured corpus before
+atomically replacing it.
 
 ### Repository Page-Ingestion Cache
 
@@ -395,32 +396,45 @@ against one Postgres deployment can be reused when a local, temporary, QA
 bootstrap, or production Postgres database needs the same configured corpus.
 The file is created with its current schema when missing.
 
-The cache key is the SHA3-256 digest of canonical JSON that covers:
+The canonical v2 cache key is the SHA3-256 digest of a minimal source-and-
+contract tuple:
 
-- the cache-key version and complete persisted `extractor_slug`;
-- document name, filename, and physical page number;
-- SHA3-256 of the optional PDF text layer;
-- rendered PNG SHA3-256, MIME type, dimensions, and render scale;
-- Responses API tier, model, reasoning effort/context, service tier, output
-  storage, strictness, verbosity, streaming, sampling, and truncation settings,
-  maximum output tokens, and image detail;
-- SHA3-256 of the exact ingestion instructions, user input text, and strict
-  output schema, plus the schema name.
+- cache-key version;
+- SHA3-256 of the complete source PDF bytes;
+- 1-indexed physical page number;
+- SHA3-256 of the semantic page-conversion contract.
 
-This identity is deliberately conservative: a source rename, different page
-rendering, changed text layer, prompt/schema change, model setting change,
-dependency/extractor change, or model-facing limit change produces a miss rather
-than risking semantically stale reuse. A purely looser local validation ceiling
-does not change the request identity; cached JSON is revalidated under the
-current validator. A source-file byte change that leaves all of those
-model-visible page inputs identical is safe to reuse.
+The semantic contract covers the prompt and input-template versions, exact
+instructions and output schema, model and reasoning settings, output limit,
+sampling/verbosity/truncation settings, image detail, render scale, and PDFium
+and pdfminer versions. It deliberately excludes rendered PNG bytes and
+dimensions, extracted text, document labels and filenames, service tier,
+timeouts/retries, request IDs, timestamps, and other transport or downstream
+values. The PDF bytes and page number identify the source material; rendering
+and text extraction are derivations governed by the semantic contract.
+Consequently, harmless platform differences in PNG encoding or rasterization
+do not fragment a cache intended to move between Windows and Linux.
 
-Every row stores the canonical result JSON, its SHA3-256 digest, the canonical
-request descriptor, creation time, and the CARIS version that wrote it. A hit is
-used only when the descriptor and result digest match and the JSON passes the
-current page-ingestion validator. Invalid rows are retained for diagnosis but
-skipped; a later valid live result is appended. Valid rows are never updated or
-deleted, so the cache only grows.
+A source-byte, physical-page, prompt/schema, model, or semantic derivation
+change produces a miss. Pure validation-ceiling or transport changes do not;
+cached JSON is always revalidated under the current validator.
+
+Every v2 row stores the source PDF hash, page number, semantic-contract hash,
+canonical result JSON, its SHA3-256 digest, the canonical request descriptor,
+optional legacy provenance, creation time, and the CARIS version that wrote it.
+A hit is used only when the descriptor and result digest match and the JSON
+passes the current page-ingestion validator. Invalid rows are retained for
+diagnosis but skipped; a later valid live result is appended. Valid rows are
+never updated or deleted, so the cache only grows.
+
+The original platform-sensitive `page_ingestion_results` table is retained
+unchanged for provenance. `page_ingestion_results_v2` is canonical. The offline
+`uv run python -m backend.rag.cache_migration` command promotes only exact
+legacy hits for the current local source/render contract into a temporary copy,
+verifies complete manifest coverage and SQLite integrity, then atomically
+replaces the repository cache. It has no provider fallback. Runtime may also
+promote an exact same-platform legacy hit opportunistically before making a
+live call.
 
 Cache lookup and insertion use short SQLite transactions. A live provider call
 never runs while holding a SQLite transaction. After a cache miss and successful
@@ -435,10 +449,16 @@ Each successful page is cached immediately, before later pages, embeddings, or
 the final Postgres publication. Therefore a failed document/run can reuse every
 page that already completed on its next attempt, while the existing
 all-or-nothing Postgres corpus publication remains unchanged. Cache hits still
-render the current page and extract its text so the exact key can be verified.
-They also do not cache embeddings: a fresh Postgres database still generates
-and inserts direct and augmented embeddings, but it avoids the much more
-expensive Luna page-conversion calls when all page keys are present.
+occur after the normal renderer and optional text extractor construct the page
+request, but those derived values do not participate in the canonical key.
+The cache also does not store embeddings: a fresh Postgres database still
+generates and inserts direct and augmented embeddings, but it avoids the much
+more expensive Luna page-conversion calls when all page keys are present. Direct
+texts remain one provider batch per document. Each snippet's generated
+questions/completions remain one provider batch, with up to 32 such independent
+batches running concurrently. Embedding requests use an embedding-specific
+five-retry SDK budget for transient connection, 408, 409, 429, and 5xx errors;
+the document layer does not multiply those provider retries.
 
 The cache grows only when ingestion prepares a new, changed, or otherwise stale
 document. If the current Postgres corpus already satisfies the persisted
@@ -540,10 +560,10 @@ Initial policy:
 - Can be less if there genuinely is not enough information in the snippet, but
   every substantive snippet must produce at least one question or completion.
 - Page ingestion is attempted up to 3 times without rerendering the page.
-  Augmented embedding is attempted up to 3 times without repeating page
-  ingestion. If the LLM call, output validation, or embedding call still fails
-  after its attempts, abort the startup ingestion run and leave existing
-  database contents unchanged.
+  Augmented embedding batches run with up to 32 workers and use the embedding
+  client's transient retry/backoff policy. If the LLM call, output validation,
+  or embedding call still fails, abort the startup ingestion run and leave
+  existing database contents unchanged.
 - A non-substantive page produces no stored snippet. Zero QA/completion strings
   for a stored snippet is invalid rather than a swallowed generation failure.
 

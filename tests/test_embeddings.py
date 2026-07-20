@@ -1,5 +1,8 @@
+from types import SimpleNamespace
+
 import pytest
 
+import backend.rag.embeddings as embeddings_module
 from backend.rag import (
 	DocumentChunkDraft,
 	EmbeddingCountError,
@@ -9,6 +12,7 @@ from backend.rag import (
 	embed_texts,
 	hash_text,
 )
+from backend.rag.embeddings import EMBEDDING_MAX_RETRIES
 from constants import N_EMBD
 
 
@@ -74,6 +78,36 @@ def test_embed_texts_rejects_empty_text_before_openai_call() -> None:
 def test_embed_texts_rejects_invalid_batch_items_before_openai_call(texts) -> None:
 	with pytest.raises(EmptyEmbeddingTextError):
 		embed_texts(texts)
+
+
+def test_embed_texts_uses_embedding_specific_transient_retry_budget(
+	monkeypatch,
+) -> None:
+	seen = {}
+
+	class FakeEmbeddings:
+		def create(self, **kwargs):
+			seen["create"] = kwargs
+			return SimpleNamespace(
+				data=[SimpleNamespace(embedding=[0.0] * N_EMBD)]
+			)
+
+	class FakeClient:
+		def with_options(self, **kwargs):
+			seen["options"] = kwargs
+			return SimpleNamespace(embeddings=FakeEmbeddings())
+
+	monkeypatch.setattr(
+		embeddings_module,
+		"get_openai_client",
+		lambda: FakeClient(),
+	)
+
+	result = embed_texts(["retry-safe embedding"])
+
+	assert len(result) == 1
+	assert seen["options"] == {"max_retries": EMBEDDING_MAX_RETRIES}
+	assert seen["create"]["input"] == ["retry-safe embedding"]
 
 
 def test_embed_texts_live_openai_smoke() -> None:

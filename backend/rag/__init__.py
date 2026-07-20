@@ -63,6 +63,7 @@ from backend.rag.ingestion import (
 	RagIngestionResult,
 	ingest_rag_documents,
 )
+from backend.rag.ingestion_contract import PAGE_INGESTION_INPUT_TEMPLATE_VERSION
 from backend.rag.ingestion_cache import (
 	CACHE_KEY_VERSION,
 	CACHE_SCHEMA_VERSION,
@@ -71,8 +72,11 @@ from backend.rag.ingestion_cache import (
 	PageIngestionCacheError,
 	PageIngestionCacheEventObserver,
 	PageIngestionCacheSchemaError,
+	build_legacy_page_ingestion_cache_descriptor_json,
 	build_page_ingestion_cache_descriptor_json,
 	build_page_ingestion_cache_key,
+	build_page_ingestion_semantic_contract_descriptor_json,
+	build_page_ingestion_semantic_contract_hash,
 )
 from backend.rag.logs import (
 	RAG_LOG_USER_INPUTS_PLAINTEXT_ENV,
@@ -248,6 +252,7 @@ __all__ = [
 	"PageRenderer",
 	"PAGE_INGESTION_ATTEMPTS",
 	"PAGE_INGESTION_IMAGE_DETAIL",
+	"PAGE_INGESTION_INPUT_TEMPLATE_VERSION",
 	"PAGE_INGESTION_PROMPT_VERSION",
 	"PAGE_INGESTION_SCHEMA_NAME",
 	"PreparationError",
@@ -273,9 +278,12 @@ __all__ = [
 	"build_augmented_embedding_drafts",
 	"build_document_draft",
 	"build_direct_embedding_drafts",
+	"build_legacy_page_ingestion_cache_descriptor_json",
 	"build_page_local_chunks",
 	"build_page_ingestion_cache_descriptor_json",
 	"build_page_ingestion_cache_key",
+	"build_page_ingestion_semantic_contract_descriptor_json",
+	"build_page_ingestion_semantic_contract_hash",
 	"build_page_ingestion_call_spec",
 	"build_pdf_visual_asset",
 	"configure_rag_connection",

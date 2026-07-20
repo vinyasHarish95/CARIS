@@ -16,6 +16,11 @@ first.
 All embedding calls must go through `backend.rag.embeddings.embed_texts`. Do not
 call `client.embeddings.create` directly elsewhere.
 
+Offline RAG preparation may run up to 32 independent augmented-embedding
+batches concurrently. Embedding calls use a dedicated five-retry SDK budget for
+transient connection, 408, 409, 429, and 5xx failures; callers must not stack a
+second production retry loop around that provider policy.
+
 All speech-to-text transcription calls must go through
 `backend.transcription.transcribe_audio`. Transcription uses the OpenAI audio
 transcriptions endpoint (`/v1/audio/transcriptions`) with the configured

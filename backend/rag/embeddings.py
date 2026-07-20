@@ -15,6 +15,7 @@ from constants import N_EMBD
 
 EmbeddingType = Literal["direct", "qa", "completion"]
 Embedder = Callable[[Sequence[str]], tuple[tuple[float, ...], ...]]
+EMBEDDING_MAX_RETRIES: int = 5
 logger = logging.getLogger(__name__)
 
 
@@ -51,7 +52,16 @@ def embed_texts(texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
 
 	logger.info("Embedding RAG text batch: count=%s model=%s", len(clean_texts), EMBEDDING_MODEL)
 	client = get_openai_client()
-	response = client.embeddings.create(model=EMBEDDING_MODEL, input=list(clean_texts))
+	# Embedding ingestion is offline and highly parallel. Give each independent
+	# batch enough room to honor provider Retry-After guidance and recover from
+	# transient connection, 408, 409, 429, and 5xx failures without multiplying
+	# retries again at the document-preparation layer.
+	response = client.with_options(
+		max_retries=EMBEDDING_MAX_RETRIES
+	).embeddings.create(
+		model=EMBEDDING_MODEL,
+		input=list(clean_texts),
+	)
 	embeddings = tuple(
 		_validate_embedding_vector(item.embedding)
 		for item in response.data

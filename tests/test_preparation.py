@@ -1,4 +1,6 @@
 from dataclasses import replace
+import threading
+import time
 
 import pytest
 
@@ -13,6 +15,7 @@ from backend.rag import (
 	PdfText,
 	PreparationError,
 	RenderedPdfPageImage,
+	hash_bytes,
 	prepare_rag_document,
 	validate_prepared_rag_document,
 )
@@ -113,7 +116,12 @@ def test_prepare_rag_document_processes_every_page_once_and_builds_embeddings(
 
 	def ingester(request):
 		ingestion_calls.append(
-			(request.page.page_number, request.page.text, request.image.data)
+			(
+				request.page.page_number,
+				request.page.text,
+				request.image.data,
+				request.source_pdf_sha3_256,
+			)
 		)
 		return _page_result(request.page.page_number)
 
@@ -122,14 +130,15 @@ def test_prepare_rag_document_processes_every_page_once_and_builds_embeddings(
 		page_renderer=renderer,
 		page_ingester=ingester,
 	)
+	expected_source_hash = hash_bytes(b"synthetic pdf bytes")
 
 	assert render_calls == [
 		(entry.source_path, 1, 2.0),
 		(entry.source_path, 2, 2.0),
 	]
 	assert ingestion_calls == [
-		(1, "Extracted page one", b"page-1"),
-		(2, "", b"page-2"),
+		(1, "Extracted page one", b"page-1", expected_source_hash),
+		(2, "", b"page-2", expected_source_hash),
 	]
 	assert [chunk.page_start for chunk in prepared.document.chunks] == [1, 1, 2]
 	assert len(prepared.direct_embeddings) == 3
@@ -139,6 +148,40 @@ def test_prepare_rag_document_processes_every_page_once_and_builds_embeddings(
 		"qa",
 		"completion",
 	}
+
+
+def test_prepare_rag_document_rejects_supplied_source_hash_mismatch(
+	tmp_path,
+) -> None:
+	entry = _entry(tmp_path)
+
+	with pytest.raises(PreparationError, match="changed before preparation"):
+		_prepare(
+			entry,
+			source_pdf_sha3_256="0" * 64,
+			pdf_page_counter=lambda _path: pytest.fail(
+				"page work must not begin after a source-hash mismatch"
+			),
+		)
+
+
+def test_prepare_rag_document_rejects_source_mutation_before_embeddings(
+	tmp_path,
+) -> None:
+	entry = _entry(tmp_path)
+
+	def mutating_ingester(request):
+		entry.source_path.write_bytes(b"changed during preparation")
+		return _page_result(request.page.page_number)
+
+	with pytest.raises(PreparationError, match="changed during preparation"):
+		_prepare(
+			entry,
+			page_ingester=mutating_ingester,
+			direct_embedder=lambda _texts: pytest.fail(
+				"embedding must not begin for mixed source revisions"
+			),
+		)
 
 
 def test_prepare_rag_document_ingests_pdfium_pages_missing_from_text_layer(
@@ -308,6 +351,7 @@ def test_augmented_embedding_retry_does_not_repeat_page_llm(tmp_path) -> None:
 		pdf_page_counter=lambda _path: 1,
 		page_ingester=ingester,
 		augmentation_embedder=flaky_embedder,
+		augmented_embedding_attempts=3,
 		augmented_embedding_retry_observer=(
 			lambda _chunk, attempt, attempts, exc: retry_events.append(
 				(attempt, attempts, type(exc).__name__)
@@ -321,6 +365,68 @@ def test_augmented_embedding_retry_does_not_repeat_page_llm(tmp_path) -> None:
 	assert retry_events == [
 		(1, 3, "RuntimeError"),
 		(2, 3, "RuntimeError"),
+	]
+
+
+def test_augmented_embedding_batches_run_with_bounded_concurrency(tmp_path) -> None:
+	entry = _entry(tmp_path)
+	lock = threading.Lock()
+	active_calls = 0
+	max_active_calls = 0
+
+	def one_page_text(_path):
+		return PdfText(
+			filename=entry.filename,
+			pages=(PdfPageText(page_number=1, text="text"),),
+			full_text="text",
+		)
+
+	def many_snippets(_request):
+		return PageIngestionResult(
+			page_number=1,
+			snippets=tuple(
+				PageIngestionSnippet(
+					f"source {idx}",
+					_augmentations(f"source {idx}"),
+				)
+				for idx in range(40)
+			),
+			non_substantive=False,
+			uncertainties=(),
+		)
+
+	def concurrent_embedder(texts):
+		nonlocal active_calls, max_active_calls
+		with lock:
+			active_calls += 1
+			max_active_calls = max(max_active_calls, active_calls)
+		try:
+			time.sleep(0.05)
+			return _augmentation_embedder(texts)
+		finally:
+			with lock:
+				active_calls -= 1
+
+	prepared = _prepare(
+		entry,
+		pdf_text_extractor=one_page_text,
+		pdf_page_counter=lambda _path: 1,
+		page_ingester=many_snippets,
+		augmentation_embedder=concurrent_embedder,
+	)
+
+	assert len(prepared.document.chunks) == 40
+	assert 1 < max_active_calls <= 32
+	assert [
+		embedding.embedded_text
+		for embedding in prepared.augmented_embeddings
+	] == [
+		text
+		for idx in range(40)
+		for text in (
+			f"What does source {idx} say?",
+			f"source {idx} says",
+		)
 	]
 
 

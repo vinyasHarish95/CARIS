@@ -1,7 +1,6 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-import hashlib
 import json
 import sqlite3
 import threading
@@ -10,9 +9,7 @@ import pytest
 
 from backend.rag import (
 	ChunkAugmentations,
-	EXTRACTOR_SLUG,
 	ManifestEntry,
-	PAGE_INGESTION_INPUT_TEMPLATE_VERSION,
 	PageIngestionCache,
 	PageIngestionCacheError,
 	PageIngestionCacheSchemaError,
@@ -22,7 +19,6 @@ from backend.rag import (
 	PdfPageText,
 	PdfText,
 	RenderedPdfPageImage,
-	build_legacy_page_ingestion_cache_descriptor_json,
 	build_page_ingestion_cache_descriptor_json,
 	build_page_ingestion_cache_key,
 	prepare_rag_document,
@@ -79,13 +75,10 @@ def _result(page_number: int = 1, *, label: str = "source") -> PageIngestionResu
 	)
 
 
-def _entry_count(
-	cache_path,
-	table_name: str = "page_ingestion_results_v2",
-) -> int:
+def _entry_count(cache_path) -> int:
 	with sqlite3.connect(cache_path) as conn:
 		row = conn.execute(
-			f"SELECT count(*) FROM {table_name}"
+			"SELECT count(*) FROM page_ingestion_results_v2"
 		).fetchone()
 	assert row is not None
 	return int(row[0])
@@ -93,49 +86,6 @@ def _entry_count(
 
 def _embedding_batch(texts):
 	return tuple((float(idx),) * N_EMBD for idx, _text in enumerate(texts))
-
-
-def _insert_legacy_result(cache_path, request, result) -> None:
-	descriptor_json = build_legacy_page_ingestion_cache_descriptor_json(request)
-	result_json = json.dumps(
-		{
-			"snippets": [
-				{
-					"content": snippet.content,
-					"questions": list(snippet.augmentations.questions),
-					"completions": list(snippet.augmentations.completions),
-				}
-				for snippet in result.snippets
-			],
-			"non_substantive": result.non_substantive,
-			"uncertainties": list(result.uncertainties),
-		},
-		ensure_ascii=False,
-		sort_keys=True,
-		separators=(",", ":"),
-	)
-	with sqlite3.connect(cache_path) as conn:
-		conn.execute(
-			"""
-			INSERT INTO page_ingestion_results (
-				request_key,
-				result_hash,
-				request_descriptor_json,
-				result_json,
-				created_at,
-				caris_version
-			)
-			VALUES (?, ?, ?, ?, ?, ?)
-			""",
-			(
-				hashlib.sha3_256(descriptor_json.encode()).hexdigest(),
-				hashlib.sha3_256(result_json.encode()).hexdigest(),
-				descriptor_json,
-				result_json,
-				"2026-07-20T00:00:00+00:00",
-				"test",
-			),
-		)
 
 
 def test_page_cache_creates_file_and_reuses_valid_result_without_live_call(
@@ -176,6 +126,7 @@ def test_page_cache_creates_file_and_reuses_valid_result_without_live_call(
 	assert first.snippets == second.snippets
 	assert _entry_count(cache_path) == 1
 	assert [event for event, _details in events] == ["miss", "stored", "hit"]
+	assert cache.statistics()["entry_count"] == 1
 
 
 def test_page_cache_key_uses_source_page_and_semantic_contract_only() -> None:
@@ -212,16 +163,52 @@ def test_page_cache_key_uses_source_page_and_semantic_contract_only() -> None:
 		"physical_page_number",
 		"semantic_contract_sha3_256",
 	}
-	legacy_descriptor = json.loads(
-		build_legacy_page_ingestion_cache_descriptor_json(base)
+
+
+def test_page_cache_uses_one_canonical_table_and_schema(tmp_path) -> None:
+	cache_path = tmp_path / "rag.sqlite3"
+	PageIngestionCache(cache_path)
+
+	with sqlite3.connect(cache_path) as conn:
+		tables = {
+			str(row[0])
+			for row in conn.execute(
+				"""
+				SELECT name
+				FROM sqlite_master
+				WHERE type = 'table'
+					AND name NOT LIKE 'sqlite_%'
+				"""
+			).fetchall()
+		}
+		columns = tuple(
+			str(row[1])
+			for row in conn.execute(
+				"PRAGMA table_info(page_ingestion_results_v2)"
+			).fetchall()
+		)
+		schema_version = conn.execute(
+			"""
+			SELECT value
+			FROM rag_cache_metadata
+			WHERE key = 'schema_version'
+			"""
+		).fetchone()
+
+	assert tables == {"rag_cache_metadata", "page_ingestion_results_v2"}
+	assert schema_version == ("2",)
+	assert columns == (
+		"entry_id",
+		"request_key",
+		"source_pdf_hash",
+		"physical_page_number",
+		"contract_hash",
+		"result_hash",
+		"request_descriptor_json",
+		"result_json",
+		"created_at",
+		"caris_version",
 	)
-	assert legacy_descriptor["cache_key_version"] == 1
-	assert (
-		f"input_template={PAGE_INGESTION_INPUT_TEMPLATE_VERSION}"
-		in EXTRACTOR_SLUG
-	)
-	assert "input_template=" not in legacy_descriptor["extractor_slug"]
-	assert legacy_descriptor["page"]["rendered_image"]["sha3_256"]
 
 
 def test_page_cache_never_stores_failed_live_result(tmp_path) -> None:
@@ -243,51 +230,6 @@ def test_page_cache_never_stores_failed_live_result(tmp_path) -> None:
 	)
 	assert result.result_source == "live"
 	assert _entry_count(cache_path) == 1
-
-
-def test_exact_legacy_result_promotes_to_portable_key_and_cross_render_reuses(
-	tmp_path,
-) -> None:
-	cache_path = tmp_path / "rag.sqlite3"
-	cache = PageIngestionCache(cache_path)
-	request = _request()
-	_insert_legacy_result(cache_path, request, _result())
-
-	promoted = cache.promote_legacy_request(request)
-	assert promoted is not None
-	assert promoted.result.cache_key == build_page_ingestion_cache_key(request)
-
-	platform_variant = replace(
-		request,
-		document_name="Renamed Guide",
-		filename="renamed.pdf",
-		page=replace(request.page, text="Platform-varied extracted text"),
-		image=replace(
-			request.image,
-			data=b"platform-varied png",
-			width=1001,
-			height=1401,
-		),
-	)
-	reused = cache.get_or_generate(
-		platform_variant,
-		live_ingester=lambda _request: pytest.fail("unexpected live call"),
-	)
-
-	assert reused.result_source == "cache"
-	assert reused.snippets == _result().snippets
-	changed_source = cache.get_or_generate(
-		replace(
-			request,
-			source_pdf_sha3_256="b" * 64,
-			image=replace(request.image, data=b"changed source image"),
-		),
-		live_ingester=lambda _request: _result(label="changed source"),
-	)
-	assert changed_source.result_source == "live"
-	assert changed_source.snippets == _result(label="changed source").snippets
-	assert _entry_count(cache_path, "page_ingestion_results") == 1
-	assert _entry_count(cache_path) == 2
 
 
 def test_concurrent_page_cache_misses_converge_on_one_valid_row(tmp_path) -> None:
@@ -398,6 +340,19 @@ def test_page_cache_rejects_incompatible_schema_version(tmp_path) -> None:
 	with pytest.raises(
 		PageIngestionCacheSchemaError,
 		match="schema version is not supported",
+	):
+		PageIngestionCache(cache_path)
+
+
+def test_page_cache_rejects_noncanonical_extra_table(tmp_path) -> None:
+	cache_path = tmp_path / "rag.sqlite3"
+	PageIngestionCache(cache_path)
+	with sqlite3.connect(cache_path) as conn:
+		conn.execute("CREATE TABLE obsolete_cache_rows (entry_id INTEGER)")
+
+	with pytest.raises(
+		PageIngestionCacheSchemaError,
+		match="noncanonical table set",
 	):
 		PageIngestionCache(cache_path)
 

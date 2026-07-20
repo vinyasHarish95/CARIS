@@ -419,22 +419,19 @@ A source-byte, physical-page, prompt/schema, model, or semantic derivation
 change produces a miss. Pure validation-ceiling or transport changes do not;
 cached JSON is always revalidated under the current validator.
 
-Every v2 row stores the source PDF hash, page number, semantic-contract hash,
+Every row stores the source PDF hash, page number, semantic-contract hash,
 canonical result JSON, its SHA3-256 digest, the canonical request descriptor,
-optional legacy provenance, creation time, and the CARIS version that wrote it.
+creation time, and the CARIS version that wrote it.
 A hit is used only when the descriptor and result digest match and the JSON
 passes the current page-ingestion validator. Invalid rows are retained for
 diagnosis but skipped; a later valid live result is appended. Valid rows are
 never updated or deleted, so the cache only grows.
 
-The original platform-sensitive `page_ingestion_results` table is retained
-unchanged for provenance. `page_ingestion_results_v2` is canonical. The offline
-`uv run python -m backend.rag.cache_migration` command promotes only exact
-legacy hits for the current local source/render contract into a temporary copy,
-verifies complete manifest coverage and SQLite integrity, then atomically
-replaces the repository cache. It has no provider fallback. Runtime may also
-promote an exact same-platform legacy hit opportunistically before making a
-live call.
+The SQLite schema contains one result table,
+`page_ingestion_results_v2`, plus `rag_cache_metadata`. This v2 schema is the
+only supported cache format. Startup rejects additional tables, missing
+columns, or incompatible metadata rather than running a compatibility or
+promotion path; the tracked canonical cache must be deployed as one artifact.
 
 Cache lookup and insertion use short SQLite transactions. A live provider call
 never runs while holding a SQLite transaction. After a cache miss and successful

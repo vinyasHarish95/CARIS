@@ -155,12 +155,10 @@ def ingest_rag_documents(
 			page_ingestion_cache = PageIngestionCache(page_ingestion_cache_path)
 			cache_stats = page_ingestion_cache.statistics()
 			logger.info(
-				"Opened RAG page cache: path=%s schema=%s legacy_entries=%s "
-				"canonical_entries=%s bytes=%s",
+				"Opened RAG page cache: path=%s schema=%s entries=%s bytes=%s",
 				cache_stats["cache_path"],
 				cache_stats["schema_version"],
-				cache_stats["legacy_entry_count"],
-				cache_stats["canonical_entry_count"],
+				cache_stats["entry_count"],
 				cache_stats["file_bytes"],
 			)
 			try_write_rag_log(

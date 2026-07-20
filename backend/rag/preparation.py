@@ -130,7 +130,7 @@ def prepare_rag_document(
 		entry.filename,
 	)
 	physical_page_count = page_counter(entry.source_path)
-	pdf_text = align_text_layer_to_physical_pages(
+	pdf_text = _align_text_layer_to_physical_pages(
 		pdf_text_extractor(entry.source_path),
 		physical_page_count,
 		expected_filename=entry.filename,
@@ -475,7 +475,7 @@ def _count_pdf_pages(source_path: str | Path) -> int:
 	return count_pdf_pages(source_path)
 
 
-def align_text_layer_to_physical_pages(
+def _align_text_layer_to_physical_pages(
 	pdf_text: PdfText,
 	physical_page_count: int,
 	*,

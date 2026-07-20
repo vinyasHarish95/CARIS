@@ -107,9 +107,8 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 		include_encrypted_reasoning=True,
 		# A SimpleChat product turn is a multi-call tool loop that replays this
 		# turn's reasoning items. `all_turns` lets later loop iterations reuse
-		# that plan instead of deriving it again; live GPT-5.6 testing on
-		# 2026-07-17 reduced reused-step reasoning to approximately zero tokens.
-		# SimpleChat prunes reasoning items before each new user turn, so this
+		# that plan instead of deriving it again, reducing repeated reasoning-token
+		# use. SimpleChat prunes reasoning items before each new user turn, so this
 		# reuse remains bounded to one product turn by construction.
 		reasoning_context="all_turns",
 	),

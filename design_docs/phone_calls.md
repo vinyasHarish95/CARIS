@@ -876,9 +876,10 @@ The phone UX must fail plainly and briefly:
   briefly instead of speaking raw Markdown/citations.
 - If TTS fails, retry once with a shorter spoken fallback; repeated failure ends
   the call.
-- If the caller describes urgent symptoms or immediate danger, lead with calling
-  911 or the care team as appropriate and do not imply that CARIS can summon
-  help.
+- If the caller explicitly states a present emergency or immediate danger,
+  follow SimpleChat's narrow immediate-direction rule. If a symptom is
+  underspecified, let the canonical chat flow clarify and retrieve before
+  choosing an urgency branch. Do not imply that CARIS can summon help.
 
 ---
 

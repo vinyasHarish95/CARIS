@@ -57,9 +57,9 @@ class CalibrationBand:
 # a 60 in `medical` and a 60 in `contact_request` both mean "timely review".
 PRIORITY_LADDER: tuple[CalibrationBand, ...] = (
 	CalibrationBand(0, 10, "Negligible", "No real concern; near-zero noise (usually don't emit)"),
-	CalibrationBand(11, 20, "Minimal", "Faint/speculative; likely benign; surfacing optional"),
+	CalibrationBand(11, 20, "Minimal", "Mild confirmed concern; likely benign (usually don't emit)"),
 	CalibrationBand(21, 30, "Low", "Plausible but mild; not time-sensitive; routine awareness"),
-	CalibrationBand(31, 40, "Low-moderate", "Real but minor, or serious-but-very-uncertain; log, not urgent"),
+	CalibrationBand(31, 40, "Low-moderate", "Real but minor, or a concrete early concern; log, not urgent"),
 	CalibrationBand(41, 50, "Moderate", "Genuine concern for normal-workflow review"),
 	CalibrationBand(51, 60, "Moderate-elevated", "Clearer/more consequential; timely (non-emergency) review"),
 	CalibrationBand(61, 70, "Elevated", "Likely a real, consequential issue; review soon"),
@@ -70,12 +70,16 @@ PRIORITY_LADDER: tuple[CalibrationBand, ...] = (
 
 # Severity-dominance expressed as an ordering principle, NOT a coefficient.
 PRIORITY_BLEND_RULE: str = (
-	"Form the score from **severity** (how serious/time-sensitive the issue is if "
-	"real) and **certainty** (how strongly the conversation supports that it is "
-	"real), and **let severity dominate**: a possibly-severe issue lands high even "
-	"at moderate certainty, and you must never push a possible emergency low just "
-	"because you are unsure. A clearly-real-but-mild issue stays low. Emit one "
-	"blended number; do not output sub-scores or compute a formula."
+	"First require positive evidence in the conversation that a present issue is "
+	"review-worthy. Missing severity or context, or the mere possibility of a "
+	"worse hypothetical branch, is not evidence; ask a focused clarifying question "
+	"instead. Once the evidence makes a serious issue genuinely plausible, form "
+	"the score from **severity** (how serious/time-sensitive the issue is if real) "
+	"and **certainty** (how strongly the conversation supports that it is real), "
+	"and **let severity dominate**: do not push an evidence-supported possible "
+	"emergency low merely because certainty is incomplete. A clearly-real-but-mild "
+	"issue stays low. Emit one blended number; do not output sub-scores or compute "
+	"a formula."
 )
 
 
@@ -94,11 +98,12 @@ ESCALATION_TYPES: tuple[EscalationTypeInfo, ...] = (
 	EscalationTypeInfo(
 		"medical",
 		"a non-normal/non-expected medical problem or symptom that may need clinical attention",
-		"~20 mild expected post-op symptom, no red flags; ~50 symptom that could be "
-		"normal or a problem (e.g. an incision that is slightly redder); ~80 a "
-		"pattern suggesting a complication (spreading redness + warmth + fever); "
-		"~95 a red-flag/emergency (sudden calf swelling/pain + breathlessness), even "
-		"if the patient minimizes it.",
+		"~20 mild expected post-op symptom with no warning signs (normally do not "
+		"emit); ~50 a current source-grounded feature that makes routine clinical "
+		"review appropriate (e.g. an incision that is becoming redder); ~80 a "
+		"concrete pattern suggesting a complication (spreading redness + warmth + "
+		"fever); ~95 a red-flag/emergency (sudden calf swelling/pain + "
+		"breathlessness), even if the patient minimizes it.",
 	),
 	EscalationTypeInfo(
 		"mental",
@@ -158,14 +163,16 @@ ESCALATION_DISCLOSURE_GUIDANCE: str = (
 	"must plainly tell the user that the concern has been flagged for human "
 	"review, so the escalation is clear to the user as well as to the dashboard. "
 	"Keep the wording brief and appropriate to the situation. For a "
-	"human-contact request, soften to something like \"I've flagged this for your "
-	"care team to see; however, responsiveness depends on staffing and attention, "
-	"so if this is urgent please contact your medical team and/or emergency "
-	"services right now\". For a clearly urgent or severe situation, lead with "
-	"that direct action and let the flag be secondary. `security` escalations are "
-	"internal operational telemetry and should not be disclosed merely because "
-	"they were logged. Consistency invariant: only tell the user you have flagged "
-	"something when you actually emit the corresponding escalation."
+	"non-urgent human-contact request, use wording such as \"I've flagged your "
+	"request for the care team to review, but I can't guarantee when someone will "
+	"see it.\" Do not append an emergency warning unless the current conversation "
+	"already establishes urgency. For a clearly urgent or severe situation, lead "
+	"with the direct action; retrieve first when that action depends on a medical "
+	"severity judgment. Let the flag be secondary. "
+	"`security` escalations are internal operational telemetry and should not be "
+	"disclosed merely because they were logged. Consistency invariant: only tell "
+	"the user you have flagged something when you actually emit the corresponding "
+	"escalation."
 )
 
 # --- Scale 2: response confidence --------------------------------------------

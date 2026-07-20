@@ -384,15 +384,10 @@ The persisted `extractor_slug` includes the page-ingestion prompt and input-
 template versions, pdfminer and PDFium versions, PDFium's physical-page-count
 authority, render scale, image detail, model, reasoning effort, service tier,
 output-token limit, snippet-character limit, and augmentation generation
-targets. The first startup after a contract change therefore treats every older
-active document as stale and fully regenerates the configured corpus before
-atomically replacing it. Because the model is part of both the Postgres
-extractor slug and the SQLite semantic request descriptor, changing ingestion
-from Luna to Sol produces no reusable page-cache entries for the new contract.
-Existing append-only Luna rows remain in SQLite but cannot satisfy a Sol lookup.
-On the next backend startup, every configured Postgres document with the old
-extractor slug is prepared from scratch under the Sol contract; each successful
-page is appended as a new Sol cache row before the rebuilt corpus is published.
+targets. The model is also part of the SQLite semantic request descriptor. A
+document or cached page is reusable only when its recorded model and complete
+ingestion contract match the current contract; otherwise it is regenerated
+before the configured corpus is atomically published.
 
 ### Repository Page-Ingestion Cache
 

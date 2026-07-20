@@ -339,12 +339,6 @@ def test_pricing_for_model_prefers_exact_then_longest_prefix(monkeypatch) -> Non
 	assert llm_module._pricing_for_model("gpt-5.6-sol") is (
 		OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.6-sol"]
 	)
-	assert llm_module._pricing_for_model("gpt-5.6-terra") is (
-		OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.6-terra"]
-	)
-	assert llm_module._pricing_for_model("gpt-5.6-luna") is (
-		OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS["gpt-5.6-luna"]
-	)
 
 	base_pricing = {"input": 2.0, "cached_input": 0.2, "output": 12.0}
 	small_pricing = {"input": 1.0, "cached_input": 0.1, "output": 6.0}

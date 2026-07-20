@@ -257,7 +257,7 @@ def _manifest_entry(filename: str):
 	return next(entry for entry in load_manifest() if entry.filename == filename)
 
 
-def test_generate_page_ingestion_live_luna_sees_image_only_page() -> None:
+def test_generate_page_ingestion_live_sol_sees_image_only_page() -> None:
 	entry = _manifest_entry("wch-surgeonTeam-nd.pdf")
 	page = extract_pdf_text(entry.source_path).pages[0]
 	assert page.text == ""
@@ -282,7 +282,7 @@ def test_generate_page_ingestion_live_luna_sees_image_only_page() -> None:
 	)
 
 
-def test_generate_page_ingestion_live_luna_reconciles_text_rich_page() -> None:
+def test_generate_page_ingestion_live_sol_reconciles_text_rich_page() -> None:
 	entry = _manifest_entry("wch-frequentlyAskedQuestions-2026.pdf")
 	pdf_text = extract_pdf_text(entry.source_path)
 	page = max(pdf_text.pages, key=lambda candidate: len(candidate.text))

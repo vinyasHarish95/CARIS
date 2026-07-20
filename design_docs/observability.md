@@ -71,8 +71,11 @@ but the schema is defined around the single-turn unit.
    - `contact_request`: the patient explicitly asks for human contact or to speak to a real person (explicit user intent, not model inference)
    - `other`: a review-worthy issue genuinely outside the named categories
 
-   The escalation score is `priority`: a severity-dominant 0-100 review
-   urgency score. The three live self-scored scales (priority, response
+   The escalation score is `priority`: a 0-100 review urgency score that
+   requires positive evidence of a present review-worthy issue before
+   severity-dominant scoring applies. Missing context and hypothetical worse
+   branches are recorded as open questions, not escalations. The three live
+   self-scored scales (priority, response
    confidence, source agreement) share anchored ladders from
    `backend/calibration.py`, rendered into both the SimpleChat prompt and the
    admin dashboard calibration guide. See

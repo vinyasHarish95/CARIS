@@ -426,8 +426,16 @@ def test_parse_assistant_json_tolerates_multi_fenced_duplicates() -> None:
 def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "## Grounding And Response Decision" in SYSTEM_PROMPT
 	assert "ordinary conversation such as a greeting" in SYSTEM_PROMPT
+	assert "explicitly state a present emergency or immediate danger" in SYSTEM_PROMPT
 	assert "For a mixed request" in SYSTEM_PROMPT
 	assert "A cautious tone, refusal, disclaimer" in SYSTEM_PROMPT
+	assert "## Clarify Before Branching" in SYSTEM_PROMPT
+	assert "Ask the single highest-value clarifying question and stop" in SYSTEM_PROMPT
+	assert "A question-only response is valid and preferred" in SYSTEM_PROMPT
+	assert "current severity from 0 to 10" in SYSTEM_PROMPT
+	assert "Missing severity or context is not evidence of danger" in SYSTEM_PROMPT
+	assert "conditional \"call 911 if...\"" in SYSTEM_PROMPT
+	assert "Do not infer danger from a missing detail" in SYSTEM_PROMPT
 	assert "## Tool-Action Truthfulness" in SYSTEM_PROMPT
 	assert "is the sole record that a tool ran" in SYSTEM_PROMPT
 	assert "If no matching tool-result message exists" in SYSTEM_PROMPT
@@ -565,13 +573,17 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "If no retrieval occurred, do not describe what sources contain" in SYSTEM_PROMPT
 	assert "at the very end of your response" in SYSTEM_PROMPT
 	assert "Ask at most one question per response" in SYSTEM_PROMPT
+	assert "response may consist solely of that question" in SYSTEM_PROMPT
 	assert "do not end with a filler question out of habit" in SYSTEM_PROMPT
-	assert "Lead with the direct answer" in SYSTEM_PROMPT
+	assert "lead with the direct answer" in SYSTEM_PROMPT
+	assert "lead with the focused clarification" in SYSTEM_PROMPT
 	assert "Concise does not mean cold" in SYSTEM_PROMPT
 	assert "Do not re-explain an earlier answer" in SYSTEM_PROMPT
 	assert "offering visuals the user did not ask for" in SYSTEM_PROMPT
 	assert "Never pad responses with visuals" in SYSTEM_PROMPT
 	assert "primary authority for institution-specific details" in SYSTEM_PROMPT
+	assert "An escalation requires positive evidence" in SYSTEM_PROMPT
+	assert "as a defensive \"just in case.\"" in SYSTEM_PROMPT
 
 
 def test_system_prompt_keeps_volatile_context_in_a_final_suffix() -> None:

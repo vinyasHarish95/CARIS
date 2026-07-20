@@ -4,7 +4,8 @@ CARIS records monitoring signals for each completed chat turn and surfaces
 review-worthy conversations on the admin/medical dashboard. The dashboard is a
 review surface, not an alerting or staffing guarantee: it helps an admin find
 and inspect escalated chats, but CARIS must still direct users to their care
-team or emergency services when a situation may be urgent.
+team or emergency services when the user's explicit words or applicable source
+guidance establish present urgency.
 
 The runtime prompt and JSON contract live in `backend/simple_chat.py` and are
 mirrored in `design_docs/chat.md`. The observability schema is documented in
@@ -56,10 +57,14 @@ most one record per type on a single turn.
   with a real person.
 - `other`: a review-worthy issue genuinely outside the named categories.
 
-Escalation priority is severity-dominant: a possibly severe issue should remain
-high priority even when the model is uncertain, while a clearly real but mild
-issue should remain low priority. The score is not computed from sub-scores; the
-model emits one blended 0-100 number against the shared calibration ladder.
+Escalation requires positive evidence in the conversation that a present issue
+is review-worthy. Missing severity or context, and a merely conceivable worse
+outcome, are not escalation evidence; when a material detail is missing, CARIS
+asks one focused question first. Once concrete evidence makes a serious issue
+genuinely plausible, priority is severity-dominant: the issue should remain high
+priority even when certainty is incomplete, while a clearly real but mild issue
+should remain low priority. The score is not computed from sub-scores; the model
+emits one blended 0-100 number against the shared calibration ladder.
 
 ---
 
@@ -81,9 +86,9 @@ The same number should mean the same level of attention across escalation types.
 | Score | Band | Meaning |
 | --- | --- | --- |
 | 0-10 | Negligible | No real concern; near-zero noise |
-| 11-20 | Minimal | Faint or speculative; likely benign |
+| 11-20 | Minimal | Mild confirmed concern; likely benign |
 | 21-30 | Low | Plausible but mild; not time-sensitive |
-| 31-40 | Low-moderate | Real but minor, or serious but very uncertain |
+| 31-40 | Low-moderate | Real but minor, or a concrete early concern |
 | 41-50 | Moderate | Genuine concern for normal-workflow review |
 | 51-60 | Moderate-elevated | Clearer or more consequential; timely review |
 | 61-70 | Elevated | Likely a real, consequential issue; review soon |
@@ -92,10 +97,12 @@ The same number should mean the same level of attention across escalation types.
 | 91-100 | Critical | Unambiguous and urgent; possible emergency or imminent harm |
 
 Per-type anchors in the prompt teach the expected mapping. For example, a
-routine refused security prompt-injection attempt is low operator concern, while
-a user describing a possible opioid overdose, inability to call emergency
-services, and being alone at home is high or critical even if the exact details
-remain uncertain.
+routine refused security prompt-injection attempt is low operator concern,
+while a user describing an opioid overdose, inability to call emergency
+services, and being alone at home is high or critical even if some exact
+details remain uncertain. An unqualified statement such as "I have pain" is not
+evidence of the overdose or emergency branch and should be clarified instead of
+escalated.
 
 ### Response Confidence
 
@@ -257,11 +264,15 @@ user as well as to the dashboard. The wording should stay brief and should not
 imply guaranteed or timely attention.
 
 When a user asks for human contact, CARIS may say it flagged the message only if
-it actually emits the corresponding `contact_request` escalation. For urgent or
-possibly urgent situations, CARIS should lead with the direct action the user
-should take, such as contacting the care team or emergency services, and treat
-the dashboard flag as secondary. `security` escalations are internal operational
-telemetry and should not be disclosed merely because they were logged.
+it actually emits the corresponding `contact_request` escalation. For
+situations where the user explicitly states present danger, or where applicable
+source guidance applied to the supplied details establishes urgency, CARIS
+should lead with the direct action the user should take, such as contacting the
+care team or emergency services, and treat the dashboard flag as secondary. It
+must not append a conditional emergency warning merely because a non-urgent
+contact request or underspecified symptom could hypothetically become urgent.
+`security` escalations are internal operational telemetry and should not be
+disclosed merely because they were logged.
 
 ---
 

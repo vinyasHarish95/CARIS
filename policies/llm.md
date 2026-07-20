@@ -81,10 +81,9 @@ they use Sol with no reasoning.
 Sol is the only configured model for CARIS generative Responses calls. Using
 one instruction-following tier avoids assigning source conversion or
 safety-adjacent phone control to a weaker capability tier solely to reduce
-cost. Terra and Luna pricing remains in `values.py` only for historical
-observability and rollback records. Embedding, transcription, realtime
-transcription, and speech-synthesis models remain specialized endpoint models;
-they are not generative Responses calls and Sol does not replace them.
+cost. Embedding, transcription, realtime transcription, and speech-synthesis
+models remain specialized endpoint models; they are not generative Responses
+calls and Sol does not replace them.
 
 Every configured CARIS and QA Responses call uses reasoning effort `"low"` or
 `"none"`; `"medium"` and `"high"` are not permitted runtime settings.
@@ -99,10 +98,8 @@ voice-specific tiers above, are configured in
 `config.py` / `backend/llm.py`, and must be routed through
 `generate_structured_llm_response` with strict schemas.
 
-CARIS uses the published durable `gpt-5.6-sol` capability-tier alias for product
-generation and isolated QA generation. GPT-5.6 names Sol, Terra, and Luna as
-durable capability tiers that advance on their own cadence, and the model pages
-publish the tier aliases without separate dated identifiers.
+CARIS uses the published durable `gpt-5.6-sol` alias for product generation and
+isolated QA generation.
 
 Every configured product tier requests OpenAI `service_tier = "default"`.
 Service tier is fixed in code rather than environment-overridable so a
@@ -278,10 +275,6 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/guides/priority-processing>
 - GPT-5.6 Sol model reference:
   <https://developers.openai.com/api/docs/models/gpt-5.6-sol>
-- GPT-5.6 Terra model reference:
-  <https://developers.openai.com/api/docs/models/gpt-5.6-terra>
-- GPT-5.6 Luna model reference:
-  <https://developers.openai.com/api/docs/models/gpt-5.6-luna>
 - gpt-4o-transcribe model reference:
   <https://developers.openai.com/api/docs/models/gpt-4o-transcribe>
 - Speech-to-text guide (transcription endpoint, formats, size cap):

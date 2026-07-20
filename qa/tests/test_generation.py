@@ -7,7 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from qa import generation
-from qa.config import GENERATOR_MODEL
+from qa.config import (
+	GENERATOR_MAX_OUTPUT_TOKENS,
+	GENERATOR_MODEL,
+	GENERATOR_PROMPT_CACHE_KEY,
+)
 from qa.corpus import sample_case
 from qa.generation import (
 	build_generation_prompt,
@@ -73,8 +77,9 @@ class _Responses:
 			id=f"resp_fixture_{len(self.calls)}",
 			reasoning={"effort": "low"},
 			temperature=1.0,
-			max_output_tokens=6_000,
+			max_output_tokens=GENERATOR_MAX_OUTPUT_TOKENS,
 			store=False,
+			prompt_cache_key=GENERATOR_PROMPT_CACHE_KEY,
 			text={"verbosity": "medium"},
 			truncation="disabled",
 		)
@@ -107,11 +112,14 @@ def test_generation_schema_and_api_request_are_strict_and_auditable() -> None:
 	assert metadata["attempt_count"] == 1
 	assert metadata["requested_model"] == GENERATOR_MODEL
 	assert metadata["actual_model"] == GENERATOR_MODEL
+	assert metadata["requested_prompt_cache_key"] == GENERATOR_PROMPT_CACHE_KEY
+	assert metadata["actual_prompt_cache_key"] == GENERATOR_PROMPT_CACHE_KEY
 	assert len(metadata["prompt"]["instructions_sha3_256"]) == 64
 	assert len(metadata["prompt"]["input_sha3_256"]) == 64
 
 	request = responses.calls[0]
 	assert request["store"] is False
+	assert request["prompt_cache_key"] == GENERATOR_PROMPT_CACHE_KEY
 	assert "temperature" not in request
 	assert request["reasoning"] == {"effort": "low"}
 	assert metadata["requested_temperature"] is None
@@ -180,6 +188,15 @@ def test_prompt_limits_scenario_authority_and_rejects_unselected_facts() -> None
 	assert "Unselected catalog entries are reference context" in collapsed
 	assert "Describe only features concretely present" in collapsed
 	assert "never claim that a rung" in collapsed
+
+
+def test_prompt_keeps_changing_datetime_in_dynamic_request() -> None:
+	instructions, request = build_generation_prompt(_coverage_spec())
+	request_payload = json.loads(request)
+
+	assert "Current local date/time" not in instructions
+	assert request_payload["current_local_datetime"]
+	assert request_payload["current_local_datetime"] not in instructions
 
 
 def test_prompt_instructs_adapting_awkward_persona_seed_pairings_without_softening() -> None:

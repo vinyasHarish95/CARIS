@@ -1191,10 +1191,40 @@ def test_unlinked_consent_classifier_uses_voice_llm_gate(monkeypatch) -> None:
 
 	monkeypatch.setattr(phone_calls, "generate_structured_llm_response", fake_generate)
 
-	assert phone_calls.classify_unlinked_consent("no problem, go ahead") == "accept"
+	safety_identifier = "safety-id"
+	assert (
+		phone_calls.classify_unlinked_consent(
+			"no problem, go ahead",
+			safety_identifier=safety_identifier,
+		)
+		== "accept"
+	)
 	assert calls[0]["tier"] == "voice_control"
 	assert calls[0]["schema_name"] == "voice_unlinked_consent_gate"
+	assert calls[0]["safety_identifier"] == safety_identifier
 	assert json.loads(calls[0]["input"])["caller_transcript"] == "no problem, go ahead"
+
+
+def test_voice_media_session_uses_account_or_call_safety_identifier() -> None:
+	service = SimpleNamespace()
+	websocket = SimpleNamespace()
+	unlinked = phone_calls.VoiceMediaSession(service, websocket, _voice_session())
+	linked = phone_calls.VoiceMediaSession(
+		service,
+		websocket,
+		_voice_session(
+			link_status="linked",
+			consent_status="account",
+			user_id="u" * 64,
+		),
+	)
+
+	assert unlinked._openai_safety_identifier() == (  # noqa: SLF001
+		phone_calls.hashed_safety_identifier("voice_call", "a" * 64)
+	)
+	assert linked._openai_safety_identifier() == (  # noqa: SLF001
+		phone_calls.hashed_safety_identifier("user", "u" * 64)
+	)
 
 
 def test_phone_event_console_summary_excludes_sensitive_details(
@@ -1696,6 +1726,9 @@ def test_final_transcript_adapter_failure_persists_spoken_fallback(monkeypatch) 
 
 	assert simple_chat_call["kwargs"]["via_stt"] is False
 	assert simple_chat_call["kwargs"]["deadline_at"] > time.time()
+	assert simple_chat_call["kwargs"]["safety_identifier"] == (
+		phone_calls.hashed_safety_identifier("voice_call", "a" * 64)
+	)
 	assert (
 		phone_calls.PHONE_USER_MESSAGE_CAVEAT
 		in simple_chat_call["kwargs"]["model_context_prefix"]
@@ -1858,7 +1891,9 @@ def test_realtime_transcription_session_configures_phone_pcm(monkeypatch) -> Non
 	)
 
 	async def run_session():
-		async with OpenAIRealtimeTranscriptionSession() as session:
+		async with OpenAIRealtimeTranscriptionSession(
+			safety_identifier="hashed-safety-id"
+		) as session:
 			await session.send_audio(b"\x01\x02")
 			await session.commit_audio()
 			delta = await session.receive_delta()
@@ -1867,7 +1902,10 @@ def test_realtime_transcription_session_configures_phone_pcm(monkeypatch) -> Non
 
 	delta = asyncio.run(run_session())
 
-	assert fake_realtime.connect_kwargs == {"extra_query": {"intent": "transcription"}}
+	assert fake_realtime.connect_kwargs == {
+		"extra_query": {"intent": "transcription"},
+		"extra_headers": {"OpenAI-Safety-Identifier": "hashed-safety-id"},
+	}
 	assert sent_payloads[0] == {
 		"type": "session.update",
 		"session": {
@@ -1922,10 +1960,14 @@ def test_realtime_parser_preserves_committed_item_order() -> None:
 
 def test_realtime_connection_open_overlaps_initial_greeting(monkeypatch) -> None:
 	events = []
+	safety_identifiers = []
 	open_started = asyncio.Event()
 	allow_open_to_finish = asyncio.Event()
 
 	class FakeRealtimeSession:
+		def __init__(self, *, safety_identifier):
+			safety_identifiers.append(safety_identifier)
+
 		async def __aenter__(self):
 			events.append("realtime_open_started")
 			open_started.set()
@@ -1981,6 +2023,9 @@ def test_realtime_connection_open_overlaps_initial_greeting(monkeypatch) -> None
 		"greeting_finished",
 		"realtime_open_finished",
 		"realtime_closed",
+	]
+	assert safety_identifiers == [
+		phone_calls.hashed_safety_identifier("voice_call", "a" * 64)
 	]
 	assert media_session.mandatory_prompt_in_progress is False
 
@@ -4336,7 +4381,12 @@ def test_response_playback_skips_when_caller_speaks_during_generation(monkeypatc
 
 	async def fake_to_thread(func, *args, **kwargs):
 		result = func(*args, **kwargs)
-		if getattr(func, "__name__", "") == "handle_user_message":
+		target = (
+			args[0]
+			if func is phone_calls._call_with_optional_safety_identifier and args
+			else func
+		)
+		if getattr(target, "__name__", "") == "handle_user_message":
 			media_session.received_speech_sequence += 1
 		return result
 

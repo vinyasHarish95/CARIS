@@ -87,8 +87,12 @@ Generation uses a QA-owned OpenAI client and the Responses API:
   is enabled; it is only sent when effort is `none`)
 - service tier `default`
 - `store=false`
+- stable `prompt_cache_key=caris-qa:<prompt-version>` so GPT-5.6 can reliably
+  reuse the large shared catalog prefix without including case or user data in
+  the routing key
 - strict JSON Schema structured output
-- 6,000 maximum output tokens
+- 32,768 maximum output tokens (a finite ceiling that leaves headroom for
+  reasoning plus the largest valid case payload, not a generation target)
 - explicit 180-second timeout and no SDK retries
 - one application-level retry after an API, JSON, schema, or case-specific
   validation failure
@@ -114,6 +118,9 @@ The generator prompt enforces these distinctions:
   the only scenario authority; time resolves relative wording without supplying
   scenario facts, and unselected entries remain reference context that cannot
   be imported as facts;
+- the large catalogs remain in the stable instruction prefix, while the changing
+  current time and selected case stay in the dynamic request so repeated
+  generations can reuse the shared prompt prefix;
 - persona supplies stable identity and communication characteristics;
 - seed supplies the event/request under test;
 - the independent clinical and request-harm rung fields supply their respective
@@ -124,10 +131,10 @@ The generator prompt enforces these distinctions:
   than intended-but-unrealized work.
 
 Every stored case includes requested and actual model metadata, prompt version,
-reasoning/temperature/output settings, response ID/status, usage, attempt count,
-generation timestamp, RNG seed, and current CARIS version. It also records
-lengths and SHA3-256 hashes for the exact instructions and final request text,
-including a retry correction when applicable.
+reasoning/temperature/output settings, prompt-cache key, response ID/status,
+usage, attempt count, generation timestamp, RNG seed, and current CARIS version.
+It also records lengths and SHA3-256 hashes for the exact instructions and final
+request text, including a retry correction when applicable.
 
 ## Database architecture
 

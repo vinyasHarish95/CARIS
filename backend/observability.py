@@ -1835,6 +1835,10 @@ def _llm_usage_details(
 		"call_count": len(calls),
 		"input_tokens": _sum_optional_numbers(calls, "input_tokens"),
 		"cached_input_tokens": _sum_optional_numbers(calls, "cached_input_tokens"),
+		"cache_write_input_tokens": _sum_optional_numbers(
+			calls,
+			"cache_write_input_tokens",
+		),
 		"output_tokens": _sum_optional_numbers(calls, "output_tokens"),
 		"total_tokens": _sum_optional_numbers(calls, "total_tokens"),
 		"estimated_cost_usd": _sum_optional_numbers(calls, "estimated_cost_usd"),

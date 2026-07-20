@@ -265,6 +265,12 @@ OpenAI realtime-transcription connection setup begins concurrently with the
 initial greeting. Caller audio remains in the local ACS queue until the greeting
 and disclosure finish, so the overlap removes setup delay without sending
 pre-disclosure speech to OpenAI.
+The Realtime WebSocket sends the same stable, privacy-preserving OpenAI safety
+identifier used by the call's Responses requests in the
+`OpenAI-Safety-Identifier` header. Realtime sessions do not inherit metadata
+from separate Responses calls, so linked callers use the account-namespaced
+digest and unlinked callers use the voice-call-namespaced digest explicitly on
+that connection.
 Mandatory control prompts are not barge-in interruptible: the opening greeting
 and disclosure must finish before any queued caller speech is processed, and an
 accepted-consent acknowledgement must finish before the anonymous conversation
@@ -484,9 +490,8 @@ Default behavior:
   and asks the caller to repeat, so the buffer stays bounded per capped window.
 
 The completion gate is a generative LLM call and must go through
-`backend.llm.generate_structured_llm_response` with a strict JSON schema. It uses
-the configured GPT-5.6 Luna voice-control tier so frequent gate checks do not
-use the full patient-facing model.
+`backend.llm.generate_structured_llm_response` with a strict JSON schema. It
+uses the configured GPT-5.6 Sol voice-control tier with no reasoning.
 
 ---
 
@@ -597,8 +602,7 @@ Adapter rules:
 
 This is a generative LLM call and must go through
 `backend.llm.generate_structured_llm_response` with a strict schema. It uses the
-configured GPT-5.6 Luna voice-response tier unless evaluation shows the full
-user-facing model is needed.
+configured GPT-5.6 Sol voice-response tier with no reasoning.
 
 ---
 

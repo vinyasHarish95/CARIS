@@ -12,17 +12,17 @@ carved out explicitly in `policies/llm.md`.
 Tiers
 =====
 
-`"rag_ingestion"`: offline multimodal page ingestion. Uses the GPT-5.6 Luna
-tier with reasoning effort `low` to reconcile rendered page layout with the
-PDF text layer and produce grounded retrieval material.
+`"rag_ingestion"`: offline multimodal page ingestion. Uses GPT-5.6 Sol with
+reasoning effort `low` to reconcile rendered page layout with the PDF text
+layer and produce grounded retrieval material.
 
 `"user_facing"`: SimpleChat and any future user-facing or agentic flow.
 Uses GPT-5.6 Sol with reasoning effort `low` for patient-facing,
 multi-step tool use.
 
 `"voice_control"` and `"voice_response"`: phone-call control/adaptation passes.
-Both use GPT-5.6 Luna with no reasoning because they are frequent, strict-schema,
-bounded transformations around a canonical SimpleChat turn.
+Both use GPT-5.6 Sol with no reasoning because they are strict-schema, bounded
+transformations around a canonical SimpleChat turn.
 
 Callers supply the parts that vary: tier, instructions, input messages or
 text, the JSON schema, the schema name, and the per-call
@@ -59,10 +59,17 @@ from values import (
 VERBOSITY: str = "medium"
 TEMPERATURE: float = 0.0
 STORE_OUTPUTS_SERVER_SIDE: bool = False
+# GPT-5.6 uses this stable routing key for reliable prefix-cache matching. Keep
+# it free of user data and version the namespace if the key semantics change.
+PROMPT_CACHE_KEY_NAMESPACE: str = "caris-v1"
 
 # Recommended `max_output_tokens` per call site. Callers must pass an
 # explicit value; these are documented here as the single source of truth.
-SIMPLE_CHAT_MAX_OUTPUT_TOKENS: int = 8192
+# Reasoning tokens count against this ceiling and can exhaust it before any
+# visible JSON is produced. OpenAI recommends at least 25K of initial headroom
+# for reasoning-model workloads; 32K is a finite ceiling, not a generation
+# target or reservation, and does not increase cost when the model stops sooner.
+SIMPLE_CHAT_MAX_OUTPUT_TOKENS: int = 32_768
 PAGE_INGESTION_MAX_OUTPUT_TOKENS: int = 32_768
 VOICE_GATE_MAX_OUTPUT_TOKENS: int = 512
 VOICE_RESPONSE_MAX_OUTPUT_TOKENS: int = 2048
@@ -84,10 +91,9 @@ class _LLMTierConfig:
 	service_tier_default: str = OPENAI_SERVICE_TIER_DEFAULT
 
 
-# Per OpenAI's reasoning guide: when `store=False` and the tier actually
-# produces reasoning items (effort != "none"),
-# `include=["reasoning.encrypted_content"]` is required to get reasoning items
-# that can be passed along with future conversation turns.
+# With `store=False`, GPT-5.6 returns encrypted reasoning content by default.
+# Request it explicitly for the only tier that replays reasoning so the
+# continuation contract remains unambiguous across provider/SDK changes.
 _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 	"rag_ingestion": _LLMTierConfig(
 		model=RAG_INGESTION_LLM_MODEL,
@@ -146,8 +152,11 @@ class LLMUsage:
 	truncation_actual: str | None = None
 	store_requested: bool | None = None
 	store_actual: bool | None = None
+	prompt_cache_key_requested: str | None = None
+	prompt_cache_key_actual: str | None = None
 	input_tokens: int | None = None
 	cached_input_tokens: int | None = None
+	cache_write_input_tokens: int | None = None
 	output_tokens: int | None = None
 	total_tokens: int | None = None
 	estimated_cost_usd: float | None = None
@@ -181,8 +190,11 @@ class LLMUsage:
 			"truncation_actual": self.truncation_actual,
 			"store_requested": self.store_requested,
 			"store_actual": self.store_actual,
+			"prompt_cache_key_requested": self.prompt_cache_key_requested,
+			"prompt_cache_key_actual": self.prompt_cache_key_actual,
 			"input_tokens": self.input_tokens,
 			"cached_input_tokens": self.cached_input_tokens,
+			"cache_write_input_tokens": self.cache_write_input_tokens,
 			"output_tokens": self.output_tokens,
 			"total_tokens": self.total_tokens,
 			"estimated_cost_usd": self.estimated_cost_usd,
@@ -322,6 +334,7 @@ def generate_structured_llm_response(
 	schema: Mapping[str, Any],
 	schema_name: str,
 	max_output_tokens: int,
+	safety_identifier: str | None = None,
 	on_output_text_delta: Callable[[str], None] | None = None,
 ) -> LLMStructuredResponse:
 	"""Run a structured-output Responses API call subject to LLM policy."""
@@ -335,10 +348,18 @@ def generate_structured_llm_response(
 		raise ValueError("schema must be a mapping")
 	if not isinstance(max_output_tokens, int) or max_output_tokens <= 0:
 		raise ValueError("max_output_tokens must be a positive integer")
+	if safety_identifier is not None:
+		if not isinstance(safety_identifier, str) or not safety_identifier.strip():
+			raise ValueError(
+				"safety_identifier must be a non-empty string when provided"
+			)
+		if len(safety_identifier.strip()) > 64:
+			raise ValueError("safety_identifier must be at most 64 characters")
 
 	tier_config = _TIER_CONFIGS[tier]
 	client = get_openai_client()
 	service_tier = tier_config.service_tier_default
+	prompt_cache_key = _prompt_cache_key(tier, schema_name)
 	logger.debug(
 		"LLM structured call: tier=%s model=%s effort=%s service_tier=%s schema=%s max_output_tokens=%s",
 		tier,
@@ -365,6 +386,7 @@ def generate_structured_llm_response(
 		"max_output_tokens": max_output_tokens,
 		"service_tier": service_tier,
 		"store": STORE_OUTPUTS_SERVER_SIDE,
+		"prompt_cache_key": prompt_cache_key,
 	}
 	if tier_config.reasoning_context is not None:
 		create_kwargs["reasoning"]["context"] = tier_config.reasoning_context
@@ -372,6 +394,8 @@ def generate_structured_llm_response(
 		create_kwargs["temperature"] = TEMPERATURE
 	if tier_config.include_encrypted_reasoning:
 		create_kwargs["include"] = ["reasoning.encrypted_content"]
+	if safety_identifier is not None:
+		create_kwargs["safety_identifier"] = safety_identifier.strip()
 	try:
 		if on_output_text_delta is None:
 			response = client.responses.create(**create_kwargs)
@@ -420,12 +444,35 @@ def generate_structured_llm_response(
 		text_verbosity_requested=VERBOSITY,
 		text_format_type_requested="json_schema",
 		store_requested=STORE_OUTPUTS_SERVER_SIDE,
+		prompt_cache_key_requested=prompt_cache_key,
 	)
 	return LLMStructuredResponse(
 		output_text=output_text,
 		output_items=output_items,
 		usage=usage,
 	)
+
+
+def hashed_safety_identifier(namespace: str, stable_id: str) -> str:
+	"""Return a stable, privacy-preserving OpenAI safety identifier.
+
+	Namespaces keep identifiers from distinct CARIS identity domains separate;
+	the digest prevents the underlying account/chat/call identifier from leaving
+	CARIS in this provider metadata field.
+	"""
+	if not isinstance(namespace, str) or not namespace.strip():
+		raise ValueError("namespace must be a non-empty string")
+	if not isinstance(stable_id, str) or not stable_id.strip():
+		raise ValueError("stable_id must be a non-empty string")
+	material = f"{namespace.strip()}:{stable_id.strip()}".encode("utf-8")
+	return hashlib.sha3_256(material).hexdigest()
+
+
+def _prompt_cache_key(tier: LLMTier, schema_name: str) -> str:
+	"""Return a stable, bounded cache-routing key with no user-specific data."""
+	material = f"{tier}:{schema_name.strip()}".encode("utf-8")
+	family_digest = hashlib.sha3_256(material).hexdigest()[:16]
+	return f"{PROMPT_CACHE_KEY_NAMESPACE}:{tier}:{family_digest}"
 
 
 def _stream_responses_create(
@@ -549,10 +596,9 @@ def _sensitive_text_details(text: str) -> dict[str, Any]:
 def _supports_temperature(tier_config: _LLMTierConfig) -> bool:
 	"""Return whether the Responses request may include `temperature`.
 
-	Live calls against GPT-5.4's 2026-03 snapshots and GPT-5.6 Terra/Luna on
-	2026-07-17 accepted `temperature` only with reasoning effort `none` and
-	returned HTTP 400 for enabled reasoning. The contract is therefore keyed to
-	effort rather than a model-family name.
+	The Responses API accepts explicit sampling controls for these configured
+	workloads only when reasoning is disabled. The contract is therefore keyed
+	to effort rather than a model-family name.
 	"""
 	return tier_config.reasoning_effort == "none"
 
@@ -613,6 +659,7 @@ def _extract_usage(
 	text_verbosity_requested: str | None,
 	text_format_type_requested: str | None,
 	store_requested: bool | None,
+	prompt_cache_key_requested: str | None,
 ) -> LLMUsage | None:
 	usage_obj = getattr(response, "usage", None)
 	if usage_obj is None:
@@ -653,6 +700,14 @@ def _extract_usage(
 			"cache_read_input_tokens",
 		)
 	)
+	cache_write_input_tokens = _optional_int(
+		_first_present(
+			input_details,
+			"cache_write_tokens",
+			"cache_write_input_tokens",
+			"cache_creation_input_tokens",
+		)
+	)
 	service_tier_actual = _optional_str(getattr(response, "service_tier", None))
 	service_tier_for_cost = service_tier_actual or service_tier_requested
 	service_tier_cost_multiplier = _service_tier_cost_multiplier(service_tier_for_cost)
@@ -660,6 +715,7 @@ def _extract_usage(
 		model=model,
 		input_tokens=input_tokens,
 		cached_input_tokens=cached_input_tokens,
+		cache_write_input_tokens=cache_write_input_tokens,
 		output_tokens=output_tokens,
 		service_tier=service_tier_for_cost,
 	)
@@ -688,8 +744,13 @@ def _extract_usage(
 		truncation_actual=_optional_str(getattr(response, "truncation", None)),
 		store_requested=store_requested,
 		store_actual=_optional_bool(getattr(response, "store", None)),
+		prompt_cache_key_requested=prompt_cache_key_requested,
+		prompt_cache_key_actual=_optional_str(
+			getattr(response, "prompt_cache_key", None)
+		),
 		input_tokens=input_tokens,
 		cached_input_tokens=cached_input_tokens,
+		cache_write_input_tokens=cache_write_input_tokens,
 		output_tokens=output_tokens,
 		total_tokens=total_tokens,
 		estimated_cost_usd=estimated_cost_usd,
@@ -762,6 +823,7 @@ def _estimate_usage_cost_usd(
 	model: str,
 	input_tokens: int | None,
 	cached_input_tokens: int | None,
+	cache_write_input_tokens: int | None,
 	output_tokens: int | None,
 	service_tier: str | None,
 ) -> float | None:
@@ -770,10 +832,20 @@ def _estimate_usage_cost_usd(
 		return None
 	estimated = 0.0
 	if input_tokens is not None:
-		cached = max(0, cached_input_tokens or 0)
-		regular_input = max(0, input_tokens - cached)
+		bounded_input = max(0, input_tokens)
+		cached = min(bounded_input, max(0, cached_input_tokens or 0))
+		cache_write = min(
+			bounded_input - cached,
+			max(0, cache_write_input_tokens or 0),
+		)
+		regular_input = bounded_input - cached - cache_write
 		estimated += regular_input * pricing["input"] / 1_000_000
 		estimated += cached * pricing.get("cached_input", pricing["input"]) / 1_000_000
+		estimated += (
+			cache_write
+			* pricing.get("cache_write_input", pricing["input"])
+			/ 1_000_000
+		)
 	if output_tokens is not None:
 		estimated += output_tokens * pricing["output"] / 1_000_000
 	return round(estimated * _service_tier_cost_multiplier(service_tier), 8)
@@ -809,8 +881,8 @@ def reasoning_effort_for_model(model: str) -> str | None:
 		if model == tier_config.model
 	}
 	if len(efforts) != 1:
-		# Luna serves RAG and voice tiers with different efforts. Guessing from
-		# the model name alone would mislabel historical observability rows.
+		# A model may serve tiers with different efforts. Guessing from the model
+		# name alone would mislabel historical observability rows.
 		return None
 	return next(iter(efforts))
 
@@ -858,14 +930,12 @@ def items_for_next_input(response: LLMStructuredResponse) -> list[dict[str, Any]
 
 	- **Reasoning items** must be passed back with their full usable shape
 	  (`type`, `id`, `summary`, `encrypted_content`). `id` is required on input
-	  reasoning items; stripping it produces a `400 "Missing ..."` error. The
-	  `encrypted_content` field only appears if
-	  `include=["reasoning.encrypted_content"]` was set on the create call
-	  (the `user_facing` tier sets this). In stateless mode, reasoning items
-	  without encrypted content are not replayable, so this helper drops them
-	  instead of constructing input that the API may reject. Reasoning items
-	  must be followed by a non-reasoning item, so trailing reasoning-only
-	  fragments are also dropped defensively.
+	  reasoning items; stripping it produces a `400 "Missing ..."` error. CARIS
+	  explicitly requests `reasoning.encrypted_content` for the `user_facing`
+	  tier. In stateless mode, reasoning items without encrypted content are not
+	  replayable, so this helper drops them instead of constructing input that
+	  the API may reject. Reasoning items must be followed by a non-reasoning
+	  item, so trailing reasoning-only fragments are also dropped defensively.
 
 	- **Assistant messages** (`phase: "commentary"` and `phase: "final_answer"`)
 	  must be round-tripped with their `phase` value preserved. The docs state

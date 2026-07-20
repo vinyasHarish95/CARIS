@@ -339,6 +339,7 @@
 									<th>Calls</th>
 									<th>Input</th>
 									<th>Cached</th>
+									<th>Cache writes</th>
 									<th>Output</th>
 									<th>Cost</th>
 								</tr>
@@ -350,6 +351,7 @@
 										<td>{{ row.call_count }}</td>
 										<td>{{ row.input_tokens }}</td>
 										<td>{{ row.cached_input_tokens }}</td>
+										<td>{{ row.cache_write_input_tokens }}</td>
 										<td>{{ row.output_tokens }}</td>
 										<td>${{ "%.4f"|format(row.estimated_cost_usd) if row.estimated_cost_usd is not none else "n/a" }}</td>
 									</tr>

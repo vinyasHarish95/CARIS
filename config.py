@@ -1,26 +1,27 @@
 """Project configuration constants.
 
-Four generative LLM model tiers are used; see `policies/llm.md`:
+Four generative LLM workload tiers are used; see `policies/llm.md`:
 
 - `RAG_INGESTION_LLM_MODEL` powers offline multimodal PDF-page ingestion.
-  Uses the Luna tier with reasoning effort `low`.
-- `USER_FACING_LLM_MODEL` powers SimpleChat and any future user-facing /
-  agentic flow. Reasoning effort `low`.
-- `VOICE_CONTROL_LLM_MODEL` powers phone-call turn-boundary decisions.
+- `USER_FACING_LLM_MODEL` powers SimpleChat and future user-facing / agentic
+  flows.
+- `VOICE_CONTROL_LLM_MODEL` powers phone-call turn-boundary and consent
+  decisions.
 - `VOICE_RESPONSE_LLM_MODEL` powers phone-ready response adaptation.
 
-CARIS uses GPT-5.6 capability-tier aliases; see `policies/llm.md` for the
-alias-over-snapshot rationale.
+All four use GPT-5.6 Sol so source conversion, patient-facing answers, and
+phone-control transformations share the same instruction-following capability.
+The workload-specific reasoning settings remain separate in `backend/llm.py`.
 """
 
 EMBEDDING_MODEL: str = "text-embedding-3-large"
 EMBEDDING_MODEL_SLUG: str = f"openai/{EMBEDDING_MODEL}"
 
-RAG_INGESTION_LLM_MODEL: str = "gpt-5.6-luna"
+RAG_INGESTION_LLM_MODEL: str = "gpt-5.6-sol"
 RAG_INGESTION_SERVICE_TIER: str = "default"
 USER_FACING_LLM_MODEL: str = "gpt-5.6-sol"
-VOICE_CONTROL_LLM_MODEL: str = "gpt-5.6-luna"
-VOICE_RESPONSE_LLM_MODEL: str = "gpt-5.6-luna"
+VOICE_CONTROL_LLM_MODEL: str = "gpt-5.6-sol"
+VOICE_RESPONSE_LLM_MODEL: str = "gpt-5.6-sol"
 
 # Speech-to-text transcription model for chat voice input. Transcription is not
 # a generative completion call; see policies/llm.md and design_docs/stt.md.

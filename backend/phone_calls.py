@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import hashlib
 import hmac
+import inspect
 import io
 import json
 import logging
@@ -46,6 +47,7 @@ from backend.llm import (
 	VOICE_GATE_MAX_OUTPUT_TOKENS,
 	VOICE_RESPONSE_MAX_OUTPUT_TOKENS,
 	generate_structured_llm_response,
+	hashed_safety_identifier,
 	parse_strict_json_output,
 )
 from backend.rag import (
@@ -682,6 +684,7 @@ def judge_voice_turn_completion(
 	partial_transcript: str,
 	pause_duration_seconds: float,
 	utterance_duration_seconds: float,
+	safety_identifier: str | None = None,
 ) -> VoiceTurnCompletionDecision:
 	# A caller pressing `#` forces completion without consulting this gate, so
 	# the gate input only ever describes an open-ended pause.
@@ -702,6 +705,7 @@ def judge_voice_turn_completion(
 		schema=_VOICE_GATE_SCHEMA,
 		schema_name="voice_turn_completion_gate",
 		max_output_tokens=VOICE_GATE_MAX_OUTPUT_TOKENS,
+		safety_identifier=safety_identifier,
 	)
 	payload = parse_strict_json_output(response.output_text, context="voice gate")
 	state = payload.get("state")
@@ -714,7 +718,11 @@ def judge_voice_turn_completion(
 	)
 
 
-def classify_unlinked_consent(transcript: str) -> VoiceConsentDecision:
+def classify_unlinked_consent(
+	transcript: str,
+	*,
+	safety_identifier: str | None = None,
+) -> VoiceConsentDecision:
 	if not isinstance(transcript, str) or not transcript.strip():
 		return "unknown"
 	response = generate_structured_llm_response(
@@ -736,6 +744,7 @@ def classify_unlinked_consent(transcript: str) -> VoiceConsentDecision:
 		schema=_VOICE_CONSENT_SCHEMA,
 		schema_name="voice_unlinked_consent_gate",
 		max_output_tokens=VOICE_GATE_MAX_OUTPUT_TOKENS,
+		safety_identifier=safety_identifier,
 	)
 	payload = parse_strict_json_output(response.output_text, context="voice consent")
 	decision = payload.get("decision")
@@ -750,6 +759,7 @@ def adapt_spoken_response(
 	final_user_transcript: str,
 	escalation_count: int = 0,
 	citation_count: int = 0,
+	safety_identifier: str | None = None,
 ) -> SpokenResponseAdaptation:
 	response = generate_structured_llm_response(
 		tier="voice_response",
@@ -766,6 +776,7 @@ def adapt_spoken_response(
 		schema=_VOICE_RESPONSE_SCHEMA,
 		schema_name="voice_spoken_response_adapter",
 		max_output_tokens=VOICE_RESPONSE_MAX_OUTPUT_TOKENS,
+		safety_identifier=safety_identifier,
 	)
 	payload = parse_strict_json_output(response.output_text, context="voice response")
 	spoken_text = str(payload.get("spoken_text") or "").strip()
@@ -781,6 +792,25 @@ def adapt_spoken_response(
 		needs_followup_prompt=bool(payload.get("needs_followup_prompt")),
 		usage=_usage_details(response),
 	)
+
+
+def _call_with_optional_safety_identifier(
+	callback: Callable[..., Any],
+	*args: Any,
+	safety_identifier: str,
+	**kwargs: Any,
+) -> Any:
+	"""Pass identity to callbacks that accept it, including injected test doubles."""
+	try:
+		parameters = inspect.signature(callback).parameters
+	except (TypeError, ValueError):
+		parameters = {}
+	if "safety_identifier" in parameters or any(
+		parameter.kind == inspect.Parameter.VAR_KEYWORD
+		for parameter in parameters.values()
+	):
+		kwargs["safety_identifier"] = safety_identifier
+	return callback(*args, **kwargs)
 
 
 class PhoneCallService:
@@ -1495,6 +1525,11 @@ class VoiceMediaSession:
 		# both misleading and observability-lossy.
 		self.background_turn_speculation_tasks: set[asyncio.Task[None]] = set()
 
+	def _openai_safety_identifier(self) -> str:
+		if self.session.user_id is not None:
+			return hashed_safety_identifier("user", self.session.user_id)
+		return hashed_safety_identifier("voice_call", self.session.voice_call_id)
+
 	async def run(self) -> None:
 		await asyncio.to_thread(
 			self.service.update_voice_call_session,
@@ -1621,7 +1656,11 @@ class VoiceMediaSession:
 		stack: contextlib.AsyncExitStack,
 	) -> OpenAIRealtimeTranscriptionSession | None:
 		try:
-			session = await stack.enter_async_context(OpenAIRealtimeTranscriptionSession())
+			session = await stack.enter_async_context(
+				OpenAIRealtimeTranscriptionSession(
+					safety_identifier=self._openai_safety_identifier()
+				)
+			)
 		except RealtimeTranscriptionError as exc:
 			_log_phone_event(
 				"WARNING",
@@ -2367,10 +2406,12 @@ class VoiceMediaSession:
 				gate_started = time.perf_counter()
 				try:
 					decision = await asyncio.to_thread(
+						_call_with_optional_safety_identifier,
 						judge_voice_turn_completion,
 						partial_transcript=transcript_for_gate,
 						pause_duration_seconds=pause_duration,
 						utterance_duration_seconds=utterance_elapsed,
+						safety_identifier=self._openai_safety_identifier(),
 					)
 				except Exception as exc:
 					if self._defer_turn_decision_if_new_speech(
@@ -2694,10 +2735,12 @@ class VoiceMediaSession:
 			started = time.perf_counter()
 			try:
 				gate_decision = await asyncio.to_thread(
+					_call_with_optional_safety_identifier,
 					judge_voice_turn_completion,
 					partial_transcript=transcript_for_gate,
 					pause_duration_seconds=pause_duration,
 					utterance_duration_seconds=utterance_elapsed,
+					safety_identifier=self._openai_safety_identifier(),
 				)
 			except Exception as exc:
 				return None, (time.perf_counter() - started) * 1000.0, exc
@@ -2719,10 +2762,12 @@ class VoiceMediaSession:
 				self.gate_check_count += 1
 				try:
 					decision = await asyncio.to_thread(
+						_call_with_optional_safety_identifier,
 						judge_voice_turn_completion,
 						partial_transcript=transcript_for_gate,
 						pause_duration_seconds=pause_duration,
 						utterance_duration_seconds=utterance_elapsed,
+						safety_identifier=self._openai_safety_identifier(),
 					)
 				except Exception as exc:
 					gate_error = exc
@@ -3029,9 +3074,11 @@ class VoiceMediaSession:
 		simple_chat_started = time.perf_counter()
 		try:
 			result = await asyncio.to_thread(
+				_call_with_optional_safety_identifier,
 				self.service.simple_chat_service.handle_user_message,
 				self.session.chat_id,
 				clean_transcript,
+				safety_identifier=self._openai_safety_identifier(),
 				user_id=self.session.user_id,
 				via_stt=False,
 				deadline_at=time.time() + _voice_simple_chat_timeout_seconds(),
@@ -3085,11 +3132,13 @@ class VoiceMediaSession:
 		adapter_started = time.perf_counter()
 		try:
 			adapted = await asyncio.to_thread(
+				_call_with_optional_safety_identifier,
 				adapt_spoken_response,
 				canonical_response=result.response,
 				final_user_transcript=clean_transcript,
 				escalation_count=result.escalation_count,
 				citation_count=result.citation_count,
+				safety_identifier=self._openai_safety_identifier(),
 			)
 			spoken_text = adapted.spoken_text
 			adapter_usage = adapted.usage
@@ -3501,7 +3550,12 @@ class VoiceMediaSession:
 		response_generation_speech_sequence: int | None = None,
 	) -> None:
 		try:
-			decision = await asyncio.to_thread(classify_unlinked_consent, transcript)
+			decision = await asyncio.to_thread(
+				_call_with_optional_safety_identifier,
+				classify_unlinked_consent,
+				transcript,
+				safety_identifier=self._openai_safety_identifier(),
+			)
 		except Exception as exc:
 			_log_phone_event(
 				"ERROR",
@@ -3616,7 +3670,12 @@ class VoiceMediaSession:
 			self.consent_repeat_ignore_through_speech_sequence = None
 			return False
 		try:
-			decision = await asyncio.to_thread(classify_unlinked_consent, transcript)
+			decision = await asyncio.to_thread(
+				_call_with_optional_safety_identifier,
+				classify_unlinked_consent,
+				transcript,
+				safety_identifier=self._openai_safety_identifier(),
+			)
 		except Exception as exc:
 			_log_phone_event(
 				"WARNING",

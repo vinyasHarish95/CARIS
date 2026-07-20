@@ -12,11 +12,17 @@ from backend.llm import (
 	LLMStructuredResponse,
 	decode_concatenated_json_objects,
 	generate_structured_llm_response,
+	hashed_safety_identifier,
 	items_for_next_input,
 	parse_strict_json_output,
 	strip_json_fences,
 )
-from config import RAG_INGESTION_LLM_MODEL, USER_FACING_LLM_MODEL
+from config import (
+	RAG_INGESTION_LLM_MODEL,
+	USER_FACING_LLM_MODEL,
+	VOICE_CONTROL_LLM_MODEL,
+	VOICE_RESPONSE_LLM_MODEL,
+)
 
 
 def _fake_response(
@@ -193,6 +199,10 @@ def test_generate_structured_llm_response_falls_back_to_output_text(monkeypatch)
 def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	monkeypatch,
 ) -> None:
+	prompt_cache_key = (
+		"caris-v1:user_facing:"
+		+ hashlib.sha3_256(b"user_facing:t").hexdigest()[:16]
+	)
 	response = _fake_response(
 		output_text='{"type":"z"}',
 		id="resp_123",
@@ -214,12 +224,16 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 		},
 		service_tier="default",
 		store=False,
+		prompt_cache_key=prompt_cache_key,
 		truncation="disabled",
 		usage={
 			"input_tokens": 100,
 			"output_tokens": 20,
 			"total_tokens": 120,
-			"input_tokens_details": {"cached_tokens": 10},
+			"input_tokens_details": {
+				"cached_tokens": 10,
+				"cache_write_tokens": 20,
+			},
 			"output_tokens_details": {"reasoning_tokens": 5},
 		},
 	)
@@ -257,12 +271,15 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.truncation_actual == "disabled"
 	assert result.usage.store_requested is False
 	assert result.usage.store_actual is False
+	assert result.usage.prompt_cache_key_requested == prompt_cache_key
+	assert result.usage.prompt_cache_key_actual == prompt_cache_key
 	assert result.usage.input_tokens == 100
 	assert result.usage.cached_input_tokens == 10
+	assert result.usage.cache_write_input_tokens == 20
 	assert result.usage.output_tokens == 20
 	assert result.usage.total_tokens == 120
 	assert result.usage.output_token_details == {"reasoning_tokens": 5}
-	assert result.usage.estimated_cost_usd == pytest.approx(0.001055)
+	assert result.usage.estimated_cost_usd == pytest.approx(0.00108)
 	assert result.usage.service_tier_cost_multiplier == 1.0
 	assert result.usage.as_details()["reasoning_effort"] == "low"
 	assert result.usage.as_details()["temperature_requested"] is None
@@ -273,6 +290,8 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.as_details()["service_tier_cost_multiplier"] == 1.0
 	assert result.usage.as_details()["service_tier_requested"] == "default"
 	assert result.usage.as_details()["service_tier_actual"] == "default"
+	assert result.usage.as_details()["prompt_cache_key_requested"] == prompt_cache_key
+	assert result.usage.as_details()["prompt_cache_key_actual"] == prompt_cache_key
 
 
 def test_generate_structured_llm_response_preserves_zero_usage_fields(
@@ -289,6 +308,8 @@ def test_generate_structured_llm_response_preserves_zero_usage_fields(
 			"input_tokens_details": {
 				"cached_tokens": 0,
 				"cached_input_tokens": 999,
+				"cache_write_tokens": 0,
+				"cache_write_input_tokens": 999,
 			},
 		},
 	)
@@ -306,6 +327,7 @@ def test_generate_structured_llm_response_preserves_zero_usage_fields(
 	assert result.usage is not None
 	assert result.usage.input_tokens == 0
 	assert result.usage.cached_input_tokens == 0
+	assert result.usage.cache_write_input_tokens == 0
 	assert result.usage.output_tokens == 0
 	assert result.usage.total_tokens == 0
 	assert result.usage.estimated_cost_usd == 0.0
@@ -562,13 +584,57 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 	assert calls[0]["service_tier"] == "default"
 
 
+def test_safety_identifier_is_hashed_and_forwarded(monkeypatch) -> None:
+	response = _fake_response(output_text='{"type":"z"}')
+	calls = _install_fake_client(monkeypatch, response)
+	safety_identifier = hashed_safety_identifier("user", "user-123")
+
+	generate_structured_llm_response(
+		tier="user_facing",
+		instructions="sys",
+		input="hi",
+		schema={"type": "object"},
+		schema_name="t",
+		max_output_tokens=64,
+		safety_identifier=safety_identifier,
+	)
+
+	assert safety_identifier == hashlib.sha3_256(b"user:user-123").hexdigest()
+	assert calls[0]["safety_identifier"] == safety_identifier
+	assert "user-123" not in safety_identifier
+
+
+def test_safety_identifier_rejects_values_over_api_limit(monkeypatch) -> None:
+	monkeypatch.setattr(
+		"backend.llm.get_openai_client",
+		lambda: pytest.fail("invalid input must fail before creating a client"),
+	)
+
+	with pytest.raises(ValueError, match="at most 64 characters"):
+		generate_structured_llm_response(
+			tier="user_facing",
+			instructions="sys",
+			input="hi",
+			schema={"type": "object"},
+			schema_name="t",
+			max_output_tokens=64,
+			safety_identifier="x" * 65,
+		)
+
+
 @pytest.mark.parametrize(
-	"tier",
-	("rag_ingestion", "user_facing", "voice_control", "voice_response"),
+	("tier", "model"),
+	(
+		("rag_ingestion", RAG_INGESTION_LLM_MODEL),
+		("user_facing", USER_FACING_LLM_MODEL),
+		("voice_control", VOICE_CONTROL_LLM_MODEL),
+		("voice_response", VOICE_RESPONSE_LLM_MODEL),
+	),
 )
 def test_product_llm_tiers_use_only_low_or_no_reasoning_and_default_service_tier(
 	monkeypatch,
 	tier,
+	model,
 ) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
 	calls = _install_fake_client(monkeypatch, response)
@@ -582,7 +648,11 @@ def test_product_llm_tiers_use_only_low_or_no_reasoning_and_default_service_tier
 		max_output_tokens=64,
 	)
 
+	assert model == USER_FACING_LLM_MODEL
+	assert calls[0]["model"] == USER_FACING_LLM_MODEL
 	assert calls[0]["service_tier"] == "default"
+	assert calls[0]["prompt_cache_key"].startswith(f"caris-v1:{tier}:")
+	assert len(calls[0]["prompt_cache_key"]) <= 64
 	if tier == "rag_ingestion":
 		assert calls[0]["reasoning"] == {"effort": "low"}
 	elif tier == "user_facing":
@@ -758,7 +828,7 @@ def test_rag_ingestion_tier_does_not_request_encrypted_reasoning(monkeypatch) ->
 	assert result.usage.reasoning_effort_actual == "low"
 
 
-def test_generate_structured_llm_response_rag_ingestion_uses_luna_low_and_default(
+def test_generate_structured_llm_response_rag_ingestion_uses_sol_low_and_default(
 	monkeypatch,
 ) -> None:
 	response = _fake_response(output_text='{"type":"z"}')

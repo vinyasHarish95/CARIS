@@ -33,12 +33,12 @@ from config import RAG_INGESTION_LLM_MODEL
 from constants import MAX_CHUNK_CHARS
 
 
-# Luna may exceed a requested list size despite otherwise producing a valid,
-# useful page conversion. Keep local validation bounded without discarding an
-# expensive response for modest over-generation. The 32-item augmentation
-# target remains in the prompt and extractor/cache identity; these acceptance
-# ceilings only loosen validation and therefore deliberately do not invalidate
-# existing cached pages. A fourfold ceiling gives generous headroom while still
+# A capable model may exceed a requested list size despite otherwise producing
+# a valid, useful page conversion. Keep local validation bounded without
+# discarding an expensive response for modest over-generation. The 32-item
+# augmentation target remains in the prompt and extractor/cache identity; these
+# acceptance ceilings only loosen validation and therefore do not invalidate
+# existing cached pages. A fourfold ceiling gives generous headroom while
 # bounding pathological output; the same page-local list ceiling applies to
 # uncertainties for consistency.
 MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE: int = 128

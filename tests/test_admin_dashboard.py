@@ -146,17 +146,18 @@ def test_compute_effective_filters_ignores_type_outside_view_lens() -> None:
 
 def test_model_usage_rows_aggregate_equivalent_model_effort_labels() -> None:
 	rows = [
-		(USER_FACING_LLM_MODEL, None, 1, 10, 2, 3, 13, Decimal("0.010")),
-		(USER_FACING_LLM_MODEL, "high", 2, 20, 4, 6, 26, Decimal("0.025")),
-		("unknown-model", None, 5, 1, 0, 1, 2, None),
+		(USER_FACING_LLM_MODEL, "low", 1, 10, 2, 1, 3, 13, Decimal("0.010")),
+		(USER_FACING_LLM_MODEL, " low ", 2, 20, 4, 2, 6, 26, Decimal("0.025")),
+		("unknown-model", None, 5, 1, 0, 0, 1, 2, None),
 	]
 
 	usage_rows = _model_usage_rows_from_raw(rows)
 
-	assert usage_rows[0].model == f"{USER_FACING_LLM_MODEL} (high)"
+	assert usage_rows[0].model == f"{USER_FACING_LLM_MODEL} (low)"
 	assert usage_rows[0].call_count == 3
 	assert usage_rows[0].input_tokens == 30
 	assert usage_rows[0].cached_input_tokens == 6
+	assert usage_rows[0].cache_write_input_tokens == 3
 	assert usage_rows[0].output_tokens == 9
 	assert usage_rows[0].total_tokens == 39
 	assert usage_rows[0].estimated_cost_usd == 0.04
@@ -165,11 +166,9 @@ def test_model_usage_rows_aggregate_equivalent_model_effort_labels() -> None:
 
 
 def test_model_label_infers_reasoning_effort_for_configured_models() -> None:
-	# Luna is shared by low-reasoning ingestion and no-reasoning voice tiers,
+	# Sol is shared by low-reasoning ingestion/chat and no-reasoning voice tiers,
 	# so a model-only historical row cannot safely infer one effort.
 	assert _model_label(RAG_INGESTION_LLM_MODEL, None) == RAG_INGESTION_LLM_MODEL
-	assert _model_label(USER_FACING_LLM_MODEL, None) == (
-		f"{USER_FACING_LLM_MODEL} (high)"
-	)
+	assert _model_label(USER_FACING_LLM_MODEL, None) == USER_FACING_LLM_MODEL
 	assert _model_label("custom-model", "  high ") == "custom-model (high)"
 	assert _model_label("", None) == "unknown"

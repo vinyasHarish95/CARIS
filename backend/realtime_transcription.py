@@ -44,8 +44,25 @@ class OpenAIRealtimeTranscriptionSession:
 	treating partial transcript loss as a persisted-data failure.
 	"""
 
-	def __init__(self, *, model: str = REALTIME_TRANSCRIPTION_MODEL) -> None:
+	def __init__(
+		self,
+		*,
+		model: str = REALTIME_TRANSCRIPTION_MODEL,
+		safety_identifier: str | None = None,
+	) -> None:
+		if safety_identifier is not None and (
+			not isinstance(safety_identifier, str)
+			or not safety_identifier.strip()
+			or len(safety_identifier.strip()) > 64
+		):
+			raise ValueError(
+				"safety_identifier must be a non-empty string of at most 64 "
+				"characters when provided"
+			)
 		self.model = model
+		self.safety_identifier = (
+			safety_identifier.strip() if safety_identifier is not None else None
+		)
 		self._manager: Any = None
 		self._connection: Any = None
 
@@ -59,9 +76,17 @@ class OpenAIRealtimeTranscriptionSession:
 			# `model` query parameter; the server rejects transcription model
 			# names there (invalid_model close). The transcription model is
 			# supplied through session.update below.
-			self._manager = client.realtime.connect(
-				extra_query={"intent": "transcription"}
-			)
+			connect_kwargs: dict[str, Any] = {
+				"extra_query": {"intent": "transcription"}
+			}
+			if self.safety_identifier is not None:
+				# Realtime sessions do not inherit Responses API metadata, so
+				# the same privacy-preserving stable identifier must be supplied
+				# on this connection explicitly.
+				connect_kwargs["extra_headers"] = {
+					"OpenAI-Safety-Identifier": self.safety_identifier
+				}
+			self._manager = client.realtime.connect(**connect_kwargs)
 			self._connection = await self._manager.__aenter__()
 			await self._configure_transcription_session()
 		except BaseException as exc:

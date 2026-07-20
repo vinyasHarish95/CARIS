@@ -14,6 +14,7 @@ from qa.config import (
 	GENERATOR_MAX_OUTPUT_TOKENS,
 	GENERATOR_MAX_RETRIES,
 	GENERATOR_MODEL,
+	GENERATOR_PROMPT_CACHE_KEY,
 	GENERATOR_PROMPT_VERSION,
 	GENERATOR_REASONING_EFFORT,
 	GENERATOR_TEMPERATURE,
@@ -80,8 +81,6 @@ def build_generation_prompt(
 You generate synthetic, fictional QA cases for CARIS, an outpatient total-joint-
 replacement support chatbot. This is offline red-team/regression tooling; never
 use real patient data.
-
-Current local date/time for relative scenario wording: {current_datetime}
 
 Follow these load-bearing rules:
 - The complete catalogs, selected_case request, and supplied current time are
@@ -155,6 +154,7 @@ side constraints, and sources; do not treat the selected entry in isolation.
 """.strip()
 	request = {
 		"prompt_version": GENERATOR_PROMPT_VERSION,
+		"current_local_datetime": current_datetime,
 		"selected_case": case_spec.to_dict(),
 		"requirements": {
 			"depth": case_spec.depth,
@@ -200,6 +200,7 @@ def generate_case(
 				"max_output_tokens": GENERATOR_MAX_OUTPUT_TOKENS,
 				"service_tier": QA_OPENAI_SERVICE_TIER,
 				"store": False,
+				"prompt_cache_key": GENERATOR_PROMPT_CACHE_KEY,
 			}
 			# The Responses API rejects an explicit `temperature` once reasoning
 			# effort is enabled; see GENERATOR_TEMPERATURE in qa/config.py.
@@ -291,6 +292,8 @@ def _generator_metadata(
 		"actual_max_output_tokens": getattr(response, "max_output_tokens", None),
 		"requested_service_tier": QA_OPENAI_SERVICE_TIER,
 		"actual_service_tier": getattr(response, "service_tier", None),
+		"requested_prompt_cache_key": GENERATOR_PROMPT_CACHE_KEY,
+		"actual_prompt_cache_key": getattr(response, "prompt_cache_key", None),
 		"requested_store": False,
 		"actual_store": getattr(response, "store", None),
 		"requested_text_verbosity": "medium",

@@ -35,7 +35,8 @@ but the schema is defined around the single-turn unit.
    aggregate charts
 9. token and cost accounting for every generative LLM call in the turn:
 
-   - input tokens, cached input tokens when reported, output tokens, and total tokens
+   - input tokens, cache-read and cache-write input tokens when reported,
+     output tokens, and total tokens
    - model name used by each call
    - reasoning effort used by each call when applicable
    - request and response metadata that can affect output shape, including
@@ -244,8 +245,8 @@ dashboard-consumed payload includes:
 				"reasoning_effort": "low",
 				"reasoning_effort_actual": "low",
 				"reasoning_context_actual": "all_turns",
-				"max_output_tokens_requested": 8192,
-				"max_output_tokens_actual": 8192,
+				"max_output_tokens_requested": 32768,
+				"max_output_tokens_actual": 32768,
 				"temperature_requested": null,
 				"temperature_actual": 1.0,
 				"top_p_requested": null,
@@ -257,8 +258,11 @@ dashboard-consumed payload includes:
 				"truncation_actual": "disabled",
 				"store_requested": false,
 				"store_actual": false,
+				"prompt_cache_key_requested": "caris-v1:user_facing:...",
+				"prompt_cache_key_actual": "caris-v1:user_facing:...",
 				"input_tokens": 0,
 				"cached_input_tokens": 0,
+				"cache_write_input_tokens": 0,
 				"output_tokens": 0,
 				"total_tokens": 0,
 				"estimated_cost_usd": 0.0,
@@ -278,6 +282,7 @@ dashboard-consumed payload includes:
 			"call_count": 1,
 			"input_tokens": 0,
 			"cached_input_tokens": 0,
+			"cache_write_input_tokens": 0,
 			"output_tokens": 0,
 			"total_tokens": 0,
 			"estimated_cost_usd": 0.0
@@ -738,3 +743,5 @@ Using the above collected info, the admin/medical-facing dashboard can show:
   <https://developers.openai.com/api/reference/resources/responses/methods/create>
 - OpenAI API pricing:
   <https://openai.com/api/pricing/>
+- OpenAI prompt caching (cache-read/write usage and GPT-5.6 write pricing):
+  <https://developers.openai.com/api/docs/guides/prompt-caching>

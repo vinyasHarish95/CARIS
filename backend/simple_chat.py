@@ -39,6 +39,7 @@ from backend.llm import (
 	LLMStructuredResponse,
 	SIMPLE_CHAT_MAX_OUTPUT_TOKENS,
 	generate_structured_llm_response,
+	hashed_safety_identifier,
 	items_for_next_input,
 	parse_strict_json_output,
 	strip_json_fences,
@@ -259,7 +260,7 @@ You may respond without RAG when the response is limited to one of these source-
 - asking one necessary clarifying question whose answer would materially change retrieval or safety;
 - directing the user to emergency services immediately when delaying that direction for retrieval could be unsafe. Retrieve before adding other factual or situation-specific guidance when feasible.
 
-For externally verifiable factual, medical, procedural, institution-specific, contact, cost or availability, time-sensitive, source-attribution, or safety-specific claims, first use a source chunk already read in this conversation that directly supports the current claim, or call the appropriate RAG tool. General knowledge may help you choose a query, never substitute for source evidence. User-provided facts and memory may personalize the response but are not medical or external factual authority. For a mixed request, handle any source-independent part naturally and retrieve for the factual part. A cautious tone, refusal, disclaimer, or generic care-team fallback is not a substitute for retrieval.
+For externally verifiable factual, medical, procedural, institution-specific, contact, cost or availability, time-sensitive, source-attribution, or safety-specific claims, first use a source chunk already read in this conversation that directly supports the current claim, or call the appropriate RAG tool. General knowledge may help you choose a query, never substitute for source evidence. User-provided facts and memory may personalize the response but are not medical or external factual authority. A user's diagnosis, proposed explanation, desired conclusion, or quoted claim is context to verify, not evidence; ground it independently. For a mixed request, handle any source-independent part naturally and retrieve for the factual part. A cautious tone, refusal, disclaimer, or generic care-team fallback is not a substitute for retrieval.
 
 Your grounding discipline must not degrade as a chat grows longer. Apply the same decision rule on the twentieth turn as on the first. Do not answer from conversational momentum or stretch previously retrieved material to a new claim it does not directly support.
 
@@ -4681,6 +4682,7 @@ class SimpleChatService:
 		via_stt: bool = False,
 		browser_time_context: BrowserTimeContext | None = None,
 		model_context_prefix: str | None = None,
+		safety_identifier: str | None = None,
 	) -> SimpleChatTurnResult:
 		if not isinstance(message, str) or not message.strip():
 			raise SimpleChatInputError("message must be a non-empty string")
@@ -4716,6 +4718,14 @@ class SimpleChatService:
 		started_at = time.perf_counter()
 		clean_message = message.strip()
 		chat_hash = _chat_hash(chat_id)
+		openai_safety_identifier = (
+			safety_identifier
+			if safety_identifier is not None
+			else hashed_safety_identifier(
+				"user" if user_id is not None else "chat",
+				user_id if user_id is not None else chat_id,
+			)
+		)
 		ensure_turn_not_expired()
 		self._set_active_turn_token(chat_id, turn_token)
 		ensure_turn_can_continue()
@@ -4857,6 +4867,7 @@ class SimpleChatService:
 					self.llm_responder,
 					tuple(model_messages),
 					instructions=llm_instructions,
+					safety_identifier=openai_safety_identifier,
 					on_output_text_delta=streamed_content_publisher.feed
 					if streamed_content_publisher is not None
 					else None,
@@ -5701,6 +5712,7 @@ def generate_simple_chat_llm_response(
 	messages: Sequence[dict[str, Any]],
 	*,
 	instructions: str | None = None,
+	safety_identifier: str | None = None,
 	on_output_text_delta: Callable[[str], None] | None = None,
 ) -> LLMStructuredResponse:
 	"""Thin SimpleChat wrapper over `backend.llm.generate_structured_llm_response`.
@@ -5718,6 +5730,7 @@ def generate_simple_chat_llm_response(
 			schema=_SIMPLE_CHAT_JSON_RESPONSE_SCHEMA,
 			schema_name="simple_chat_tool_response",
 			max_output_tokens=SIMPLE_CHAT_MAX_OUTPUT_TOKENS,
+			safety_identifier=safety_identifier,
 			on_output_text_delta=on_output_text_delta,
 		)
 	except LLMResponseError as exc:
@@ -6563,6 +6576,7 @@ def _call_llm_responder(
 	messages: Sequence[dict[str, Any]],
 	*,
 	instructions: str | None = None,
+	safety_identifier: str | None = None,
 	on_output_text_delta: Callable[[str], None] | None = None,
 ) -> str | LLMStructuredResponse:
 	kwargs: dict[str, Any] = {}
@@ -6574,6 +6588,10 @@ def _call_llm_responder(
 		llm_responder, "on_output_text_delta"
 	):
 		kwargs["on_output_text_delta"] = on_output_text_delta
+	if safety_identifier is not None and _callable_accepts_parameter(
+		llm_responder, "safety_identifier"
+	):
+		kwargs["safety_identifier"] = safety_identifier
 	if kwargs:
 		return llm_responder(
 			messages,
@@ -6617,12 +6635,11 @@ def _coerce_llm_responder_result(
 	"""Normalize an `llm_responder` return value into (text, replay_items).
 
 	Production uses `generate_simple_chat_llm_response` which returns the full
-	`LLMStructuredResponse`; we use `items_for_next_input` to derive a
-	minimal-and-valid-as-input list (reasoning items + a single collapsed
-	assistant message), per the Stateless Reasoning Replay section of
-	`policies/llm.md`. Test doubles may pass
-	a plain JSON string; for them we synthesize the equivalent single
-	assistant-message item so the loop's bookkeeping is uniform.
+	`LLMStructuredResponse`; we use `items_for_next_input` to preserve its
+	ordered replayable reasoning and assistant-message items, including assistant
+	phase, per the Stateless Reasoning Replay section of `policies/llm.md`. Test
+	doubles may pass a plain JSON string; for them we synthesize the equivalent
+	single assistant-message item so the loop's bookkeeping is uniform.
 	"""
 	if isinstance(result, LLMStructuredResponse):
 		usage = result.usage.as_details() if result.usage is not None else None

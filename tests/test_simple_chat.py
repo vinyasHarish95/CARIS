@@ -599,9 +599,11 @@ def test_system_prompt_keeps_volatile_context_in_a_final_suffix() -> None:
 
 def test_simple_chat_injects_browser_local_and_utc_time_into_llm_instructions() -> None:
 	instructions_seen: list[str | None] = []
+	safety_identifiers_seen: list[str | None] = []
 
-	def responder(messages, *, instructions=None):
+	def responder(messages, *, instructions=None, safety_identifier=None):
 		instructions_seen.append(instructions)
+		safety_identifiers_seen.append(safety_identifier)
 		return _response_to_user_json("Hello.")
 
 	service = SimpleChatService(llm_responder=responder)
@@ -619,6 +621,26 @@ def test_simple_chat_injects_browser_local_and_utc_time_into_llm_instructions() 
 	assert "User browser-local time:" in instructions_seen[0]
 	assert "UTC time:" in instructions_seen[0]
 	assert "browser time zone America/Toronto" in instructions_seen[0]
+	assert safety_identifiers_seen == [
+		simple_chat_module.hashed_safety_identifier("chat", "time-chat")
+	]
+
+
+def test_simple_chat_forwards_explicit_safety_identifier() -> None:
+	safety_identifiers_seen: list[str | None] = []
+
+	def responder(messages, *, instructions=None, safety_identifier=None):
+		safety_identifiers_seen.append(safety_identifier)
+		return _response_to_user_json("Hello.")
+
+	service = SimpleChatService(llm_responder=responder)
+	service.handle_user_message(
+		"phone-chat",
+		"Hi",
+		safety_identifier="v" * 64,
+	)
+
+	assert safety_identifiers_seen == ["v" * 64]
 
 
 def test_generate_simple_chat_llm_response_requests_strict_json_schema(

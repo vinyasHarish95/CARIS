@@ -755,8 +755,10 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 				output_text=next(responses),
 				usage=LLMUsage(
 					model=USER_FACING_LLM_MODEL,
+					reasoning_effort="low",
 					input_tokens=100,
 					cached_input_tokens=10,
+					cache_write_input_tokens=5,
 					output_tokens=25,
 					total_tokens=125,
 					estimated_cost_usd=0.001,
@@ -867,11 +869,12 @@ def test_simple_chat_writes_turn_observation_live_tables(monkeypatch) -> None:
 		assert dashboard.summary.total_output_tokens == 75
 		assert dashboard.summary.total_tokens == 375
 		assert dashboard.summary.total_estimated_cost_usd == pytest.approx(0.003)
-		assert dashboard.model_usage[0].model == f"{USER_FACING_LLM_MODEL} (high)"
+		assert dashboard.model_usage[0].model == f"{USER_FACING_LLM_MODEL} (low)"
 		assert dashboard.model_usage[0].call_count == 3
+		assert dashboard.model_usage[0].cache_write_input_tokens == 15
 		assert dashboard.costly_turns[0].total_tokens == 375
 		assert dashboard.costly_turns[0].models == [
-			f"{USER_FACING_LLM_MODEL} (high)"
+			f"{USER_FACING_LLM_MODEL} (low)"
 		]
 		assert dashboard.charts.model_usage["labels"] == [
 			dashboard.activity_days[0].day.isoformat()

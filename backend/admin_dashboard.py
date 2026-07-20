@@ -589,6 +589,7 @@ class ModelUsageRow:
 	call_count: int
 	input_tokens: int
 	cached_input_tokens: int
+	cache_write_input_tokens: int
 	output_tokens: int
 	total_tokens: int
 	estimated_cost_usd: float | None
@@ -2241,6 +2242,8 @@ def _load_model_usage(
 					AS input_tokens,
 				coalesce(sum((NULLIF(call ->> 'cached_input_tokens', ''))::numeric), 0)
 					AS cached_input_tokens,
+				coalesce(sum((NULLIF(call ->> 'cache_write_input_tokens', ''))::numeric), 0)
+					AS cache_write_input_tokens,
 				coalesce(sum((NULLIF(call ->> 'output_tokens', ''))::numeric), 0)
 					AS output_tokens,
 				coalesce(sum((NULLIF(call ->> 'total_tokens', ''))::numeric), 0)
@@ -2312,6 +2315,7 @@ def _model_usage_rows_from_raw(rows) -> tuple[ModelUsageRow, ...]:
 				"call_count": 0,
 				"input_tokens": 0,
 				"cached_input_tokens": 0,
+				"cache_write_input_tokens": 0,
 				"output_tokens": 0,
 				"total_tokens": 0,
 				"estimated_cost_usd": None,
@@ -2322,9 +2326,12 @@ def _model_usage_rows_from_raw(rows) -> tuple[ModelUsageRow, ...]:
 		entry["cached_input_tokens"] = int(entry["cached_input_tokens"] or 0) + int(
 			row[4]
 		)
-		entry["output_tokens"] = int(entry["output_tokens"] or 0) + int(row[5])
-		entry["total_tokens"] = int(entry["total_tokens"] or 0) + int(row[6])
-		cost = _float_or_none(row[7])
+		entry["cache_write_input_tokens"] = int(
+			entry["cache_write_input_tokens"] or 0
+		) + int(row[5])
+		entry["output_tokens"] = int(entry["output_tokens"] or 0) + int(row[6])
+		entry["total_tokens"] = int(entry["total_tokens"] or 0) + int(row[7])
+		cost = _float_or_none(row[8])
 		if cost is not None:
 			entry["estimated_cost_usd"] = float(entry["estimated_cost_usd"] or 0.0) + cost
 	rows_out = [
@@ -2333,6 +2340,9 @@ def _model_usage_rows_from_raw(rows) -> tuple[ModelUsageRow, ...]:
 			call_count=int(entry["call_count"] or 0),
 			input_tokens=int(entry["input_tokens"] or 0),
 			cached_input_tokens=int(entry["cached_input_tokens"] or 0),
+			cache_write_input_tokens=int(
+				entry["cache_write_input_tokens"] or 0
+			),
 			output_tokens=int(entry["output_tokens"] or 0),
 			total_tokens=int(entry["total_tokens"] or 0),
 			estimated_cost_usd=_round_or_none(

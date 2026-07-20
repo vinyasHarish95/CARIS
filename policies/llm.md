@@ -63,12 +63,12 @@ browser TTS remains non-streaming and continues to use
 
 | Tier | Model | Reasoning effort | Used for |
 | --- | --- | --- | --- |
-| `rag_ingestion` | `gpt-5.6-luna` | `"low"` | Offline multimodal PDF-page source conversion and retrieval augmentation. |
+| `rag_ingestion` | `gpt-5.6-sol` | `"low"` | Offline multimodal PDF-page source conversion and retrieval augmentation. |
 | `user_facing` | `gpt-5.6-sol` | `"low"` | SimpleChat and future user-facing or agentic flows. |
-| `voice_control` | `gpt-5.6-luna` | `"none"` | Phone-call turn-boundary and consent gating. |
-| `voice_response` | `gpt-5.6-luna` | `"none"` | Phone-ready response adaptation after canonical SimpleChat turns. |
+| `voice_control` | `gpt-5.6-sol` | `"none"` | Phone-call turn-boundary and consent gating. |
+| `voice_response` | `gpt-5.6-sol` | `"none"` | Phone-ready response adaptation after canonical SimpleChat turns. |
 
-RAG ingestion uses Luna with low reasoning to reconcile rendered page layout,
+RAG ingestion uses Sol with low reasoning to reconcile rendered page layout,
 meaningful visual content, and an optional/possibly garbled PDF text layer while
 producing faithful page-local source snippets. Every page call includes one
 rendered PNG through `input_image` at explicit `detail = "high"` and any
@@ -76,7 +76,15 @@ extractable text as a separate `input_text` part. User-facing chat uses GPT-5.6
 Sol with low reasoning for multi-step tool use.
 Phone-call gating, consent classification, and response adaptation are
 strict-schema, bounded transformations around the canonical SimpleChat turn, so
-they use the cheaper Luna tier with no reasoning.
+they use Sol with no reasoning.
+
+Sol is the only configured model for CARIS generative Responses calls. Using
+one instruction-following tier avoids assigning source conversion or
+safety-adjacent phone control to a weaker capability tier solely to reduce
+cost. Terra and Luna pricing remains in `values.py` only for historical
+observability and rollback records. Embedding, transcription, realtime
+transcription, and speech-synthesis models remain specialized endpoint models;
+they are not generative Responses calls and Sol does not replace them.
 
 Every configured CARIS and QA Responses call uses reasoning effort `"low"` or
 `"none"`; `"medium"` and `"high"` are not permitted runtime settings.
@@ -91,13 +99,10 @@ voice-specific tiers above, are configured in
 `config.py` / `backend/llm.py`, and must be routed through
 `generate_structured_llm_response` with strict schemas.
 
-CARIS uses the published GPT-5.6 capability-tier aliases: `gpt-5.6-sol` for
-user-facing work and isolated QA generation, and `gpt-5.6-luna` for lower-cost
-ingestion and voice work. GPT-5.6 names Sol, Terra, and Luna as durable
-capability tiers that advance on their own cadence, and the model pages publish
-the tier aliases without separate dated identifiers. GPT-5.6 is the second
-generation built on the GPT-5.5 pretraining line, addressing the base-model
-predictability concern that applied to the first GPT-5.5 generation.
+CARIS uses the published durable `gpt-5.6-sol` capability-tier alias for product
+generation and isolated QA generation. GPT-5.6 names Sol, Terra, and Luna as
+durable capability tiers that advance on their own cadence, and the model pages
+publish the tier aliases without separate dated identifiers.
 
 Every configured product tier requests OpenAI `service_tier = "default"`.
 Service tier is fixed in code rather than environment-overridable so a
@@ -126,11 +131,30 @@ for patient-facing reliability while still allowing deployment-specific tuning.
 - Explicit call-site `max_output_tokens`; recommended values stay in
   `backend/llm.py`.
 - Explicit `service_tier: "default"` for every configured product and QA call.
+- A stable, privacy-preserving `prompt_cache_key` that identifies the
+  tier/schema prompt family without user data. GPT-5.6 requires the key for its
+  improved reliable prefix-cache matching. If observed traffic for one family
+  approaches OpenAI's approximate 15-requests-per-minute-per-key guidance,
+  partition that family into additional stable keys rather than adding
+  per-request entropy.
+- A stable, privacy-preserving `safety_identifier` on user-associated product
+  calls: a SHA3-256 digest namespaced to the CARIS account, anonymous chat, or
+  anonymous voice call. The Responses field accepts at most 64 characters, so
+  CARIS' 64-character hexadecimal digest is also the complete transmitted
+  value. Never send a username, email address, phone number, or other direct
+  identifier in this field.
 
 `backend.llm` sets `temperature: 0.0` only when `reasoning.effort` is `"none"`.
-Live GPT-5.6 Terra and Luna requests verified on July 17, 2026 accept it at
-effort `"none"` and reject it when reasoning is enabled, so CARIS keys this
-behavior to reasoning effort rather than model family.
+GPT-5.6 requests accept it at effort `"none"` and reject it when reasoning is
+enabled, so CARIS keys this behavior to reasoning effort rather than model
+family.
+
+Reasoning tokens count against `max_output_tokens` and can exhaust the response
+before visible structured JSON is produced. Reasoning-model workloads therefore
+use 32,768-token ceilings, above OpenAI's recommended 25,000-token initial
+headroom. This is a finite ceiling, not a requested generation length or token
+reservation; shorter responses incur only their actual usage. The no-reasoning,
+small-schema voice calls retain smaller limits sized to their bounded outputs.
 
 Free-form text outputs are not allowed. If a caller needs prose, wrap it in a
 strict schema field and unwrap after validation.
@@ -200,13 +224,16 @@ with an optional `LLMUsage` object whenever the Responses API reports usage.
 Callers that persist observability data should carry that usage through to the
 turn record instead of recomputing it later.
 
-Usage records include input tokens, cached input tokens when reported, output
-tokens, total tokens, token-detail payloads, model name, response ID/status,
-incomplete response details, requested/actual reasoning effort, requested/actual
-`max_output_tokens`, requested/actual `temperature`, requested/actual `top_p`,
-requested/actual text verbosity and format type, actual truncation strategy,
-requested/actual `store`, and a local estimated USD cost. Usage records also
-include the requested and actual OpenAI `service_tier` values when reported.
+Usage records include input tokens, cache-read input tokens, cache-write input
+tokens when reported, output tokens, total tokens, token-detail payloads, model
+name, response ID/status, incomplete response details, requested/actual
+reasoning effort, requested/actual `max_output_tokens`, requested/actual
+`temperature`, requested/actual `top_p`, requested/actual text verbosity and
+format type, actual truncation strategy, requested/actual `store`, and a local
+estimated USD cost. GPT-5.6 cache writes are priced separately at 1.25 times
+ordinary input while cache reads use the published discounted rate. Usage
+records also include the requested and actual prompt-cache key and OpenAI
+`service_tier` values when reported.
 Pricing constants and service-tier multipliers live in `values.py`; update them
 when model pricing or priority-processing pricing changes. The OpenAI
 organization costs endpoint can be used for provider-side accounting, but CARIS
@@ -235,8 +262,16 @@ Official OpenAI documentation used for this policy:
   <https://developers.openai.com/api/docs/guides/structured-outputs>
 - Latest model guide:
   <https://developers.openai.com/api/docs/guides/latest-model>
+- Prompt caching:
+  <https://developers.openai.com/api/docs/guides/prompt-caching>
+- API safety best practices (`safety_identifier`):
+  <https://developers.openai.com/api/docs/guides/safety-best-practices>
+- Production deployment checklist:
+  <https://developers.openai.com/api/docs/guides/deployment-checklist>
 - GPT-5.6 launch and durable capability-tier design:
   <https://openai.com/index/gpt-5-6/>
+- GPT-5.6 system card:
+  <https://deploymentsafety.openai.com/gpt-5-6>
 - Prompt guidance and `phase`:
   <https://developers.openai.com/api/docs/guides/prompt-guidance>
 - Priority processing:

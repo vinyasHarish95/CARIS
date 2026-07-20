@@ -11,17 +11,20 @@ OPENAI_TEXT_MODEL_PRICING_USD_PER_1M_TOKENS: dict[str, dict[str, float]] = {
 	"gpt-5.6-sol": {
 		"input": 5.00,
 		"cached_input": 0.50,
+		"cache_write_input": 6.25,
 		"output": 30.00,
 	},
 	# Retained for historical observability rows and rollback releases.
 	"gpt-5.6-terra": {
 		"input": 2.50,
 		"cached_input": 0.25,
+		"cache_write_input": 3.125,
 		"output": 15.00,
 	},
 	"gpt-5.6-luna": {
 		"input": 1.00,
 		"cached_input": 0.10,
+		"cache_write_input": 1.25,
 		"output": 6.00,
 	},
 	# Retained for historical observability rows and rollback releases.

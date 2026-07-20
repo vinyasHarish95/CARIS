@@ -360,7 +360,7 @@ High-level startup flow:
 5. Outside any DB transaction, fully prepare every configured document that is not already current:
 	1. Count physical pages with PDFium, then extract the optional text layer with `pdfminer.high_level.extract_pages`. PDFium's page set is authoritative; if pdfminer omits one or every page entry, retain each physical page with an empty auxiliary text layer.
 	2. Render every PDFium physical page once as a PNG with `pypdfium2` at scale `2.0`.
-	3. For each page, check the repository page-ingestion cache using the exact request contract described below. Reuse a valid hit; otherwise make one `gpt-5.6-luna` ingestion call with the rendered image at explicit `detail = "high"` and the optional extracted text, then append the validated result to the cache immediately. The live call uses reasoning effort `low`, service tier `default`, strict structured output, and the versioned page-ingestion prompt.
+	3. For each page, check the repository page-ingestion cache using the exact request contract described below. Reuse a valid hit; otherwise make one `gpt-5.6-sol` ingestion call with the rendered image at explicit `detail = "high"` and the optional extracted text, then append the validated result to the cache immediately. The live call uses reasoning effort `low`, service tier `default`, strict structured output, and the versioned page-ingestion prompt.
 	4. Have that call produce faithful, non-overlapping source snippets in page reading order, plus retrieval questions and completion statements for each snippet. Tables, forms, lists, callouts, schedules, and meaningful visual content are converted into explicit text; unresolved visual ambiguity is reported rather than guessed.
 	5. Reject the document if no page produces a substantive snippet.
 	6. Compute `extracted_text_hash` from the complete optional pdfminer text layer. The source-byte hash and extractor slug separately cover visual/source and pipeline changes.
@@ -386,7 +386,13 @@ authority, render scale, image detail, model, reasoning effort, service tier,
 output-token limit, snippet-character limit, and augmentation generation
 targets. The first startup after a contract change therefore treats every older
 active document as stale and fully regenerates the configured corpus before
-atomically replacing it.
+atomically replacing it. Because the model is part of both the Postgres
+extractor slug and the SQLite semantic request descriptor, changing ingestion
+from Luna to Sol produces no reusable page-cache entries for the new contract.
+Existing append-only Luna rows remain in SQLite but cannot satisfy a Sol lookup.
+On the next backend startup, every configured Postgres document with the old
+extractor slug is prepared from scratch under the Sol contract; each successful
+page is appended as a new Sol cache row before the rebuilt corpus is published.
 
 ### Repository Page-Ingestion Cache
 
@@ -450,7 +456,7 @@ occur after the normal renderer and optional text extractor construct the page
 request, but those derived values do not participate in the canonical key.
 The cache also does not store embeddings: a fresh Postgres database still
 generates and inserts direct and augmented embeddings, but it avoids the much
-more expensive Luna page-conversion calls when all page keys are present. Direct
+more expensive Sol page-conversion calls when all page keys are present. Direct
 texts remain one provider batch per document. Each snippet's generated
 questions/completions remain one provider batch, with up to 32 such independent
 batches running concurrently. Embedding requests use an embedding-specific

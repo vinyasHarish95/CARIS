@@ -324,7 +324,9 @@ Spoken consent is classified by a strict `voice_control` LLM gate rather than
 keyword heuristics, because short natural responses such as "sure", "go ahead",
 or "no problem" are not reliably handled by deterministic string matching. The
 classifier emits only `accept`, `decline`, or `unknown`; ambiguous or unrelated
-speech is reprompted.
+speech is reprompted. The caller transcript is the sole consent evidence; the
+classifier cannot infer agreement from continued speech, cooperation, the
+prompt context, or words that were not transcribed.
 If the caller repeats an accepted consent phrase while classification or the
 acknowledgement is still in progress, CARIS recognizes the queued repeat as
 consent control input after the acknowledgement and does not submit it as the
@@ -415,6 +417,11 @@ completion directly without consulting the gate. It emits:
 	"clarifying_prompt": "brief prompt or empty string"
 }
 ```
+
+The supplied transcript and durations are the gate's complete evidence. The
+gate must not invent unheard words, acoustic cues, prior speech, or provider
+activity, and its decision and clarifying prompt must be based on the supplied
+values.
 
 Default behavior:
 
@@ -569,9 +576,15 @@ The adapter emits strict JSON:
 
 Adapter rules:
 
+- Treat the canonical response as the sole authority for facts, instructions,
+  warnings, uncertainty, corrections, source/tool status, contact details, and
+  questions. The latest transcript and metadata counts do not authorize new
+  content.
 - Rephrase and shorten only; do not add medical facts, source claims, phone
-  numbers, timelines, or instructions that are not in the canonical response.
-- Preserve urgent safety guidance and escalation disclosure.
+  numbers, timelines, instructions, or retrieval/tool claims that are not in
+  the canonical response.
+- Preserve urgent safety guidance, escalation disclosure, material uncertainty,
+  source limits, and corrections.
 - Remove citation syntax, Markdown scaffolding, reference lists, image markers,
   and UI-only text.
 - Prefer short sentences and explicit next-step prompts.
@@ -579,6 +592,8 @@ Adapter rules:
 - Keep at most one follow-up question, taken from the canonical response and
   placed at the very end of the spoken text; do not invent a question the
   canonical response did not ask.
+- Populate adapter monitoring fields from the spoken text actually produced,
+  not from intended behavior.
 
 This is a generative LLM call and must go through
 `backend.llm.generate_structured_llm_response` with a strict schema. It uses the
@@ -600,7 +615,7 @@ kHz avoids compressed-audio decoding and matches an ACS-supported streaming
 format. The media gateway frames outbound PCM into ACS's 20 ms packet cadence
 before sending it into the call. The call TTS path uses the same configured
 model, `marin` voice, `1.1` speech speed, and delivery-steering
-`TTS_INSTRUCTIONS` (warm, clear, empathetic delivery; see
+`TTS_INSTRUCTIONS` (faithful wording with warm, clear, empathetic delivery; see
 `design_docs/tts.md`) as browser TTS unless `config.py` adds explicit
 voice-call overrides.
 

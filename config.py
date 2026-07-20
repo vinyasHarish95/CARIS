@@ -5,7 +5,7 @@ Four generative LLM model tiers are used; see `policies/llm.md`:
 - `RAG_INGESTION_LLM_MODEL` powers offline multimodal PDF-page ingestion.
   Uses the Luna tier with reasoning effort `low`.
 - `USER_FACING_LLM_MODEL` powers SimpleChat and any future user-facing /
-  agentic flow. Reasoning effort `high`.
+  agentic flow. Reasoning effort `low`.
 - `VOICE_CONTROL_LLM_MODEL` powers phone-call turn-boundary decisions.
 - `VOICE_RESPONSE_LLM_MODEL` powers phone-ready response adaptation.
 
@@ -38,14 +38,16 @@ TTS_VOICE: str = "marin"
 # reducing phone-call dead air and browser read-aloud duration.
 TTS_SPEED: float = 1.1
 # Free-text delivery steering for gpt-4o-mini-tts (the `instructions` request
-# field). Steers tone/affect only: warmth, empathy, and clear enunciation for
-# older adults. Deliberately contains no pacing directives ("slow", "unhurried",
-# etc.) because the model can also steer speaking speed from instructions and
-# TTS_SPEED must remain the single source of pace. Applies to browser
-# read-aloud and phone playback alike; set to "" to omit the field entirely.
+# field). It makes the supplied text authoritative while steering tone toward
+# warmth, empathy, and clear enunciation for older adults. Deliberately contains
+# no pacing directives ("slow", "unhurried", etc.) because the model can also
+# steer speaking speed from instructions and TTS_SPEED must remain the single
+# source of pace. Applies to browser read-aloud and phone playback alike; set to
+# "" to omit the field entirely.
 TTS_INSTRUCTIONS: str = (
-	"Speak warmly and clearly, like a friendly, caring companion talking with "
-	"an older adult. Sound natural, kind, and reassuring, with clear "
+	"Speak the supplied text faithfully; do not add, omit, or paraphrase its "
+	"words. Speak warmly and clearly, like a friendly, caring companion talking "
+	"with an older adult. Sound natural, kind, and reassuring, with clear "
 	"enunciation. Do not sound robotic, syrupy, or theatrical."
 )
 TTS_AUDIO_FORMAT: str = "mp3"
@@ -58,9 +60,10 @@ VOICE_CALL_TTS_CHANNELS: int = 1
 # input limit; longer responses are truncated at a sentence boundary.
 TTS_MAX_INPUT_CHARS: int = 4_000
 
-OPENAI_SERVICE_TIER_ENV: str = "CARIS_OPENAI_SERVICE_TIER"
-OPENAI_SERVICE_TIER_DEFAULT: str = "priority"
-OPENAI_SERVICE_TIER_ALLOWED: tuple[str, ...] = ("default", "priority", "auto")
+# All CARIS generative calls use standard processing. This is fixed rather than
+# environment-overridable so a deployment cannot silently re-enable Priority
+# pricing.
+OPENAI_SERVICE_TIER_DEFAULT: str = "default"
 OPENAI_TIMEOUT_SECONDS_ENV: str = "CARIS_OPENAI_TIMEOUT_SECONDS"
 # Five minutes is generous for large reasoning/audio requests while remaining a
 # finite network bound. The single configured retry means a repeatedly stalled

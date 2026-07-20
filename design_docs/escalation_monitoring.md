@@ -100,8 +100,11 @@ remain uncertain.
 ### Response Confidence
 
 Response confidence means how much to trust the answer CARIS actually gave:
-grounding, completeness, coherence, and safety-appropriateness. A correct safe
-fallback can be high confidence even when source agreement is not applicable.
+grounding, completeness, coherence, and safety-appropriateness. A permitted
+source-independent response can be high confidence. A source-limited factual
+fallback can be high confidence only after appropriate retrieval actually
+occurred or an explicit tool error accurately explains the limitation; the
+score must not reward avoiding retrieval.
 
 ### Source Agreement
 

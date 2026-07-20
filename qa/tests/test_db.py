@@ -8,10 +8,6 @@ import pytest
 
 from backend.rag.db import run_rag_transaction
 from backend.rag.logs import write_rag_log
-from qa.config import (
-	QA_OPENAI_SERVICE_TIER,
-	QA_OPENAI_SERVICE_TIER_ENV,
-)
 from qa.db import (
 	QA_CORPUS_SCHEMA,
 	QA_RAG_TABLES,
@@ -147,19 +143,20 @@ def test_normalize_run_id_rejects_unsafe_values(raw: str) -> None:
 		normalize_run_id(raw)
 
 
-def test_activate_run_pins_real_loop_replay_to_default_service_tier(
+def test_activate_run_enables_plaintext_for_synthetic_inputs_without_mutating_tier(
 	monkeypatch,
 ) -> None:
 	from qa import db
 
 	monkeypatch.setattr(db, "schema_exists", lambda _schema: True)
 	monkeypatch.setattr(db, "use_search_path", lambda schemas: tuple(schemas))
-	monkeypatch.setenv(QA_OPENAI_SERVICE_TIER_ENV, "priority")
+	monkeypatch.setenv("CARIS_OPENAI_SERVICE_TIER", "legacy-value")
 
 	search_path = activate_run("smoke")
 
 	assert search_path == ("qa_run_smoke", QA_CORPUS_SCHEMA, "public")
-	assert os.environ[QA_OPENAI_SERVICE_TIER_ENV] == QA_OPENAI_SERVICE_TIER
+	assert os.environ["CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT"] == "true"
+	assert os.environ["CARIS_OPENAI_SERVICE_TIER"] == "legacy-value"
 
 
 @pytest.mark.skipif(

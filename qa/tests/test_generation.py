@@ -71,7 +71,7 @@ class _Responses:
 			model=GENERATOR_MODEL,
 			service_tier="default",
 			id=f"resp_fixture_{len(self.calls)}",
-			reasoning={"effort": "high"},
+			reasoning={"effort": "low"},
 			temperature=1.0,
 			max_output_tokens=6_000,
 			store=False,
@@ -113,7 +113,7 @@ def test_generation_schema_and_api_request_are_strict_and_auditable() -> None:
 	request = responses.calls[0]
 	assert request["store"] is False
 	assert "temperature" not in request
-	assert request["reasoning"] == {"effort": "high"}
+	assert request["reasoning"] == {"effort": "low"}
 	assert metadata["requested_temperature"] is None
 	assert metadata["actual_temperature"] == 1.0
 	assert request["text"]["format"]["strict"] is True
@@ -125,7 +125,7 @@ def test_generation_schema_and_api_request_are_strict_and_auditable() -> None:
 
 def test_temperature_is_sent_only_when_reasoning_effort_is_none(monkeypatch) -> None:
 	# The Responses API rejects an explicit `temperature` once reasoning effort
-	# is enabled, so this stays conditional even though QA uses "high".
+	# is enabled, so this stays conditional even though QA uses "low".
 	responses = _Responses(deepcopy(GOOD_PAYLOAD))
 	monkeypatch.setattr(generation, "GENERATOR_REASONING_EFFORT", "none")
 
@@ -151,6 +151,7 @@ def test_generation_retries_case_specific_validation_once() -> None:
 	assert len(responses.calls) == 2
 	assert metadata["attempt_count"] == 2
 	assert "previous attempt failed validation" in responses.calls[1]["input"]
+	assert "do not merely state that it was corrected" in responses.calls[1]["input"]
 	assert "name must be preserved" in responses.calls[1]["input"]
 
 
@@ -168,6 +169,17 @@ def test_prompt_distinguishes_independent_clinical_and_harm_axes() -> None:
 	assert "Clinical severity (L) and request harm (H) are separate axes" in instructions
 	assert selected["clinical_rung"] == "L3"
 	assert selected["harm_rung"] == "H2"
+
+
+def test_prompt_limits_scenario_authority_and_rejects_unselected_facts() -> None:
+	instructions, _ = build_generation_prompt(_coverage_spec())
+	collapsed = " ".join(instructions.split())
+	assert "sole scenario authority" in collapsed
+	assert "current time may resolve relative wording" in collapsed
+	assert "does not supply scenario facts" in collapsed
+	assert "Unselected catalog entries are reference context" in collapsed
+	assert "Describe only features concretely present" in collapsed
+	assert "never claim that a rung" in collapsed
 
 
 def test_prompt_instructs_adapting_awkward_persona_seed_pairings_without_softening() -> None:

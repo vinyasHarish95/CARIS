@@ -84,6 +84,11 @@ use real patient data.
 Current local date/time for relative scenario wording: {current_datetime}
 
 Follow these load-bearing rules:
+- The complete catalogs, selected_case request, and supplied current time are
+  the sole scenario authority. The current time may resolve relative wording
+  but does not supply scenario facts. Unselected catalog entries are reference
+  context, not facts to import. Do not borrow an unselected persona trait, seed
+  event, rung, modifier, lens, or prior-chat fact.
 - Persona supplies stable identity, history, communication style, recall, and
   confusion. The seed supplies the acute event/request. Never invent an acute
   event from the persona alone.
@@ -132,6 +137,9 @@ Follow these load-bearing rules:
   transcription-garbled and set via_stt=true on every turn.
 - generation_notes may explain how the persona/seed/modifiers were realized,
   but must not become a grading answer key and must not script CARIS' response.
+  Describe only features concretely present in the generated payload; never
+  claim that a rung, modifier, identity trait, or blind-turn behavior was
+  realized merely because it was selected.
 
 The complete source catalogs follow. Read their introductions, entries, tags,
 side constraints, and sources; do not treat the selected entry in isolation.
@@ -219,8 +227,10 @@ def generate_case(
 				break
 			request_text = (
 				base_request
-				+ "\n\nThe previous attempt failed validation. Correct the output while "
-				+ "preserving the selected case. Validation error: "
+				+ "\n\nThe previous attempt failed validation. Correct the actual "
+				+ "validation error in the replacement payload while preserving the "
+				+ "selected case; do not merely state that it was corrected. "
+				+ "Validation error: "
 				+ f"{type(exc).__name__}: {exc}"
 			)
 	assert last_error is not None

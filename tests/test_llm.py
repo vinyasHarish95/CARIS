@@ -210,7 +210,7 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 		},
 		reasoning={
 			"context": "all_turns",
-			"effort": "high",
+			"effort": "low",
 		},
 		service_tier="default",
 		store=False,
@@ -241,8 +241,8 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.response_id == "resp_123"
 	assert result.usage.response_status == "completed"
 	assert result.usage.incomplete_details is None
-	assert result.usage.reasoning_effort == "high"
-	assert result.usage.reasoning_effort_actual == "high"
+	assert result.usage.reasoning_effort == "low"
+	assert result.usage.reasoning_effort_actual == "low"
 	assert result.usage.reasoning_context_actual == "all_turns"
 	assert result.usage.max_output_tokens_requested == 64
 	assert result.usage.max_output_tokens_actual == 64
@@ -264,14 +264,14 @@ def test_generate_structured_llm_response_extracts_usage_and_estimated_cost(
 	assert result.usage.output_token_details == {"reasoning_tokens": 5}
 	assert result.usage.estimated_cost_usd == pytest.approx(0.001055)
 	assert result.usage.service_tier_cost_multiplier == 1.0
-	assert result.usage.as_details()["reasoning_effort"] == "high"
+	assert result.usage.as_details()["reasoning_effort"] == "low"
 	assert result.usage.as_details()["temperature_requested"] is None
 	assert result.usage.as_details()["temperature_actual"] == 1.0
 	assert result.usage.as_details()["top_p_actual"] == 0.98
-	assert result.usage.service_tier_requested == "priority"
+	assert result.usage.service_tier_requested == "default"
 	assert result.usage.service_tier_actual == "default"
 	assert result.usage.as_details()["service_tier_cost_multiplier"] == 1.0
-	assert result.usage.as_details()["service_tier_requested"] == "priority"
+	assert result.usage.as_details()["service_tier_requested"] == "default"
 	assert result.usage.as_details()["service_tier_actual"] == "default"
 
 
@@ -557,22 +557,21 @@ def test_user_facing_tier_requests_encrypted_reasoning(monkeypatch) -> None:
 	)
 
 	assert calls[0].get("include") == ["reasoning.encrypted_content"]
-	assert calls[0]["reasoning"] == {"effort": "high", "context": "all_turns"}
+	assert calls[0]["reasoning"] == {"effort": "low", "context": "all_turns"}
 	assert "temperature" not in calls[0]
-	assert calls[0]["service_tier"] == "priority"
+	assert calls[0]["service_tier"] == "default"
 
 
 @pytest.mark.parametrize(
 	"tier",
 	("rag_ingestion", "user_facing", "voice_control", "voice_response"),
 )
-def test_product_llm_tiers_use_latency_appropriate_service_tier(
+def test_product_llm_tiers_use_only_low_or_no_reasoning_and_default_service_tier(
 	monkeypatch,
 	tier,
 ) -> None:
 	response = _fake_response(output_text='{"type":"z"}')
 	calls = _install_fake_client(monkeypatch, response)
-	monkeypatch.delenv("CARIS_OPENAI_SERVICE_TIER", raising=False)
 
 	generate_structured_llm_response(
 		tier=tier,
@@ -583,24 +582,22 @@ def test_product_llm_tiers_use_latency_appropriate_service_tier(
 		max_output_tokens=64,
 	)
 
-	assert calls[0]["service_tier"] == (
-		"default" if tier == "rag_ingestion" else "priority"
-	)
+	assert calls[0]["service_tier"] == "default"
 	if tier == "rag_ingestion":
 		assert calls[0]["reasoning"] == {"effort": "low"}
 	elif tier == "user_facing":
 		assert calls[0]["reasoning"] == {
-			"effort": "high",
+			"effort": "low",
 			"context": "all_turns",
 		}
 	else:
 		assert calls[0]["reasoning"] == {"effort": "none"}
 
 
-def test_user_facing_tier_honors_service_tier_env(monkeypatch) -> None:
+def test_user_facing_tier_ignores_legacy_service_tier_env(monkeypatch) -> None:
 	response = _fake_response(
 		output_text='{"type":"z"}',
-		service_tier="priority",
+		service_tier="default",
 		usage={
 			"input_tokens": 1,
 			"output_tokens": 2,
@@ -619,30 +616,12 @@ def test_user_facing_tier_honors_service_tier_env(monkeypatch) -> None:
 		max_output_tokens=64,
 	)
 
-	assert calls[0]["service_tier"] == "priority"
+	assert calls[0]["service_tier"] == "default"
 	assert result.usage is not None
-	assert result.usage.service_tier_requested == "priority"
-	assert result.usage.service_tier_actual == "priority"
-	assert result.usage.service_tier_cost_multiplier == 2.0
-	assert result.usage.estimated_cost_usd == pytest.approx(0.00013)
-
-
-def test_invalid_service_tier_env_is_rejected(monkeypatch) -> None:
-	response = _fake_response(output_text='{"type":"z"}')
-	calls = _install_fake_client(monkeypatch, response)
-	monkeypatch.setenv("CARIS_OPENAI_SERVICE_TIER", "fast")
-
-	with pytest.raises(ValueError, match="CARIS_OPENAI_SERVICE_TIER"):
-		generate_structured_llm_response(
-			tier="user_facing",
-			instructions="sys",
-			input="hi",
-			schema={"type": "object"},
-			schema_name="t",
-			max_output_tokens=64,
-		)
-
-	assert calls == []
+	assert result.usage.service_tier_requested == "default"
+	assert result.usage.service_tier_actual == "default"
+	assert result.usage.service_tier_cost_multiplier == 1.0
+	assert result.usage.estimated_cost_usd == pytest.approx(0.000065)
 
 
 def test_temperature_is_omitted_when_reasoning_is_enabled(monkeypatch) -> None:

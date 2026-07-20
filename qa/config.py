@@ -12,8 +12,8 @@ CORPUS_DIR = QA_ROOT / "docs" / "corpus"
 # tier internals. This keeps the evaluation generator independently adjustable
 # while recording the exact requested and actual model in case provenance.
 GENERATOR_MODEL = "gpt-5.6-sol"
-GENERATOR_PROMPT_VERSION = "qa_case_generation_v2"
-GENERATOR_REASONING_EFFORT = "high"
+GENERATOR_PROMPT_VERSION = "qa_case_generation_v3"
+GENERATOR_REASONING_EFFORT = "low"
 # Only applied when GENERATOR_REASONING_EFFORT == "none": the Responses API
 # rejects an explicit `temperature` once reasoning effort is enabled (see
 # backend/llm.py::_supports_temperature for the live-API-verified rule).
@@ -21,10 +21,8 @@ GENERATOR_TEMPERATURE = 1.0
 GENERATOR_MAX_OUTPUT_TOKENS = 6_000
 GENERATOR_TIMEOUT_SECONDS = 180.0
 GENERATOR_MAX_RETRIES = 1
-# QA generation and real-loop replay are offline evaluation workloads. Keep
-# them on standard processing even when the production server is configured for
-# latency-sensitive Priority processing.
-QA_OPENAI_SERVICE_TIER_ENV = "CARIS_OPENAI_SERVICE_TIER"
+# QA generation is an offline evaluation workload and uses standard processing.
+# Real-loop replay inherits the product's independently fixed standard tier.
 QA_OPENAI_SERVICE_TIER = "default"
 
 QA_CORPUS_SCHEMA = "qa_corpus"

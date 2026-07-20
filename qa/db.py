@@ -30,8 +30,6 @@ from backend.rag.ingestion import ingest_rag_documents
 from backend.rag.manifest import DEFAULT_RAG_DOCS_DIR
 from qa.config import (
 	QA_CORPUS_SCHEMA,
-	QA_OPENAI_SERVICE_TIER,
-	QA_OPENAI_SERVICE_TIER_ENV,
 	QA_RUN_SCHEMA_PREFIX,
 	QA_TABLE_PREFIX,
 )
@@ -613,10 +611,6 @@ def activate_run(run_id: str) -> tuple[str, ...]:
 	# needs the exact transcript, not a hash. backend.rag.logs reads the toggle
 	# per write, so setting it here takes effect for the whole activation.
 	os.environ["CARIS_RAG_LOG_USER_INPUTS_PLAINTEXT"] = "true"
-	# The QA CLI is a dedicated offline process. Pinning its environment keeps
-	# real SimpleChat replays on standard processing without changing the
-	# production server's latency-sensitive Priority configuration.
-	os.environ[QA_OPENAI_SERVICE_TIER_ENV] = QA_OPENAI_SERVICE_TIER
 	return use_search_path((run_schema, QA_CORPUS_SCHEMA, "public"))
 
 

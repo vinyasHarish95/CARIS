@@ -17,7 +17,7 @@ tier with reasoning effort `low` to reconcile rendered page layout with the
 PDF text layer and produce grounded retrieval material.
 
 `"user_facing"`: SimpleChat and any future user-facing or agentic flow.
-Uses GPT-5.6 Sol with reasoning effort `high` for patient-facing,
+Uses GPT-5.6 Sol with reasoning effort `low` for patient-facing,
 multi-step tool use.
 
 `"voice_control"` and `"voice_response"`: phone-call control/adaptation passes.
@@ -36,15 +36,12 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
-import os
 import re
 from typing import Any, Literal
 
 from backend.openai_client import get_openai_client
 from config import (
-	OPENAI_SERVICE_TIER_ALLOWED,
 	OPENAI_SERVICE_TIER_DEFAULT,
-	OPENAI_SERVICE_TIER_ENV,
 	RAG_INGESTION_LLM_MODEL,
 	RAG_INGESTION_SERVICE_TIER,
 	USER_FACING_LLM_MODEL,
@@ -70,7 +67,7 @@ PAGE_INGESTION_MAX_OUTPUT_TOKENS: int = 32_768
 VOICE_GATE_MAX_OUTPUT_TOKENS: int = 512
 VOICE_RESPONSE_MAX_OUTPUT_TOKENS: int = 2048
 RAG_INGESTION_REASONING_EFFORT: str = "low"
-USER_FACING_REASONING_EFFORT: str = "high"
+USER_FACING_REASONING_EFFORT: str = "low"
 
 
 LLMTier = Literal["rag_ingestion", "user_facing", "voice_control", "voice_response"]
@@ -84,7 +81,6 @@ class _LLMTierConfig:
 	reasoning_effort: str
 	include_encrypted_reasoning: bool
 	reasoning_context: str | None = None
-	service_tier_env: str | None = None
 	service_tier_default: str = OPENAI_SERVICE_TIER_DEFAULT
 
 
@@ -97,9 +93,6 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 		model=RAG_INGESTION_LLM_MODEL,
 		reasoning_effort=RAG_INGESTION_REASONING_EFFORT,
 		include_encrypted_reasoning=False,
-		# Corpus preparation is offline and cost-sensitive rather than
-		# latency-sensitive, so it deliberately does not inherit the production
-		# priority-tier override used by live patient interactions.
 		service_tier_default=RAG_INGESTION_SERVICE_TIER,
 	),
 	"user_facing": _LLMTierConfig(
@@ -113,19 +106,16 @@ _TIER_CONFIGS: dict[LLMTier, _LLMTierConfig] = {
 		# SimpleChat prunes reasoning items before each new user turn, so this
 		# reuse remains bounded to one product turn by construction.
 		reasoning_context="all_turns",
-		service_tier_env=OPENAI_SERVICE_TIER_ENV,
 	),
 	"voice_control": _LLMTierConfig(
 		model=VOICE_CONTROL_LLM_MODEL,
 		reasoning_effort="none",
 		include_encrypted_reasoning=False,
-		service_tier_env=OPENAI_SERVICE_TIER_ENV,
 	),
 	"voice_response": _LLMTierConfig(
 		model=VOICE_RESPONSE_LLM_MODEL,
 		reasoning_effort="none",
 		include_encrypted_reasoning=False,
-		service_tier_env=OPENAI_SERVICE_TIER_ENV,
 	),
 }
 
@@ -348,7 +338,7 @@ def generate_structured_llm_response(
 
 	tier_config = _TIER_CONFIGS[tier]
 	client = get_openai_client()
-	service_tier = _service_tier_for_config(tier_config)
+	service_tier = tier_config.service_tier_default
 	logger.debug(
 		"LLM structured call: tier=%s model=%s effort=%s service_tier=%s schema=%s max_output_tokens=%s",
 		tier,
@@ -565,24 +555,6 @@ def _supports_temperature(tier_config: _LLMTierConfig) -> bool:
 	effort rather than a model-family name.
 	"""
 	return tier_config.reasoning_effort == "none"
-
-
-def _service_tier_for_config(tier_config: _LLMTierConfig) -> str:
-	if tier_config.service_tier_env is None:
-		return tier_config.service_tier_default
-	raw_value = os.environ.get(
-		tier_config.service_tier_env,
-		tier_config.service_tier_default,
-	)
-	service_tier = raw_value.strip().lower()
-	if not service_tier:
-		service_tier = tier_config.service_tier_default
-	if service_tier not in OPENAI_SERVICE_TIER_ALLOWED:
-		allowed = ", ".join(OPENAI_SERVICE_TIER_ALLOWED)
-		raise ValueError(
-			f"{tier_config.service_tier_env} must be one of: {allowed}"
-		)
-	return service_tier
 
 
 def _log_api_error_to_rag_logs(

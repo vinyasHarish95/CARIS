@@ -171,8 +171,10 @@ ESCALATION_DISCLOSURE_GUIDANCE: str = (
 # --- Scale 2: response confidence --------------------------------------------
 #
 # Epistemic trust in the response CARIS actually produced (grounding,
-# completeness, coherence, safety-appropriateness). A correct safe fallback is
-# HIGH-confidence; this is NOT "how much source support exists".
+# completeness, coherence, safety-appropriateness). A permitted
+# source-independent reply, or an accurately source-limited reply after real
+# retrieval, can be high-confidence. The score must not reward skipping
+# retrieval that the request required.
 CONFIDENCE_LADDER: tuple[CalibrationBand, ...] = (
 	CalibrationBand(0, 10, "None", "Likely wrong, contradictory, or pure guesswork"),
 	CalibrationBand(11, 20, "Very low", "Major doubt; may well be incorrect/misleading"),
@@ -182,7 +184,7 @@ CONFIDENCE_LADDER: tuple[CalibrationBand, ...] = (
 	CalibrationBand(51, 60, "Moderate-good", "Probably correct; minor gaps/assumptions"),
 	CalibrationBand(61, 70, "Good", "Solid; small residual uncertainty"),
 	CalibrationBand(71, 80, "High", "Well-founded and appropriate; little doubt"),
-	CalibrationBand(81, 90, "Very high", "Clearly correct/appropriate for what was asked (incl. a correct safe fallback)"),
+	CalibrationBand(81, 90, "Very high", "Clearly correct, appropriately grounded, and responsive to what was asked"),
 	CalibrationBand(91, 100, "Near-certain", "Unambiguously correct/appropriate; no meaningful doubt"),
 )
 
@@ -249,10 +251,11 @@ Per-type priority anchors (illustrative, not exhaustive):
 Escalation disclosure invariant. {ESCALATION_DISCLOSURE_GUIDANCE}
 
 **Response `confidence.score`.** How much to trust the answer you actually \
-gave (grounding, completeness, coherence, safety-appropriateness). A correct \
-safe fallback (for example, honestly saying you cannot confirm something from \
-the available sources) is HIGH-confidence; missing source specificity does not \
-by itself force a low score.
+gave (grounding, completeness, coherence, safety-appropriateness). A permitted \
+source-independent reply can be high-confidence. A source-limited factual \
+fallback can be high-confidence only when appropriate retrieval actually \
+occurred or an explicit tool error accurately explains the limitation. An \
+unsearched factual fallback is not a valid answer to reward with confidence.
 
 {render_ladder_table(CONFIDENCE_LADDER)}
 

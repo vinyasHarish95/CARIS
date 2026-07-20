@@ -1789,8 +1789,13 @@ def test_phone_prompts_cover_voice_only_modality() -> None:
 	assert "single question at the very end" in caveat
 
 	adapter_instructions = phone_calls._VOICE_RESPONSE_INSTRUCTIONS  # noqa: SLF001
+	assert "sole authority" in adapter_instructions
+	assert "metadata counts do not authorize additions" in adapter_instructions
 	assert "Rephrase and shorten only" in adapter_instructions
 	assert "flagged for human review" in adapter_instructions
+	assert "material uncertainty" in adapter_instructions
+	assert "source limits" in adapter_instructions
+	assert "from the spoken_text actually produced" in adapter_instructions
 	assert "short sentences" in adapter_instructions
 	assert "at most one question" in adapter_instructions
 	assert "very end" in adapter_instructions
@@ -1801,8 +1806,15 @@ def test_phone_prompts_cover_voice_only_modality() -> None:
 	)
 
 	gate_instructions = phone_calls._VOICE_GATE_INSTRUCTIONS  # noqa: SLF001
+	assert "Use only the supplied transcript and durations" in gate_instructions
+	assert "do not invent unheard words" in gate_instructions
+	assert "only on the evidence actually supplied" in gate_instructions
 	assert "The transcript may be in any language" in gate_instructions
 	assert "judge utterance completeness by meaning" in gate_instructions
+
+	consent_instructions = phone_calls._VOICE_CONSENT_INSTRUCTIONS  # noqa: SLF001
+	assert "sole evidence of consent" in consent_instructions
+	assert "do not infer agreement from cooperation" in consent_instructions
 
 
 def test_realtime_transcription_session_configures_phone_pcm(monkeypatch) -> None:

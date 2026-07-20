@@ -64,7 +64,7 @@ browser TTS remains non-streaming and continues to use
 | Tier | Model | Reasoning effort | Used for |
 | --- | --- | --- | --- |
 | `rag_ingestion` | `gpt-5.6-luna` | `"low"` | Offline multimodal PDF-page source conversion and retrieval augmentation. |
-| `user_facing` | `gpt-5.6-sol` | `"high"` | SimpleChat and future user-facing or agentic flows. |
+| `user_facing` | `gpt-5.6-sol` | `"low"` | SimpleChat and future user-facing or agentic flows. |
 | `voice_control` | `gpt-5.6-luna` | `"none"` | Phone-call turn-boundary and consent gating. |
 | `voice_response` | `gpt-5.6-luna` | `"none"` | Phone-ready response adaptation after canonical SimpleChat turns. |
 
@@ -73,10 +73,13 @@ meaningful visual content, and an optional/possibly garbled PDF text layer while
 producing faithful page-local source snippets. Every page call includes one
 rendered PNG through `input_image` at explicit `detail = "high"` and any
 extractable text as a separate `input_text` part. User-facing chat uses GPT-5.6
-Sol with high reasoning for multi-step tool use.
+Sol with low reasoning for multi-step tool use.
 Phone-call gating, consent classification, and response adaptation are
 strict-schema, bounded transformations around the canonical SimpleChat turn, so
 they use the cheaper Luna tier with no reasoning.
+
+Every configured CARIS and QA Responses call uses reasoning effort `"low"` or
+`"none"`; `"medium"` and `"high"` are not permitted runtime settings.
 
 Model names live in `config.py`; tier behavior lives in `backend/llm.py`.
 Changing either is a policy change and this file must be updated in the same
@@ -96,16 +99,15 @@ the tier aliases without separate dated identifiers. GPT-5.6 is the second
 generation built on the GPT-5.5 pretraining line, addressing the base-model
 predictability concern that applied to the first GPT-5.5 generation.
 
-Only latency-sensitive product tiers read OpenAI `service_tier` from
-`CARIS_OPENAI_SERVICE_TIER`: `user_facing`, `voice_control`, and
-`voice_response`. Their default is `"priority"`; allowed runtime values are
-`"default"`, `"priority"`, and `"auto"`. Offline `rag_ingestion` is fixed to
-the cheaper `"default"` tier and deliberately ignores that product-latency
-override. The separate non-user-facing `qa/` generator and real-loop replay
-process are also explicitly on `"default"`; QA run activation pins its
-dedicated process environment so replayed SimpleChat turns cannot inherit the
-production Priority setting. Local cost accounting applies a 2x multiplier
-when the reported or requested service tier is `"priority"`.
+Every configured product tier requests OpenAI `service_tier = "default"`.
+Service tier is fixed in code rather than environment-overridable so a
+deployment cannot silently re-enable Priority pricing. The separate
+non-user-facing `qa/` generator also requests `"default"`, and QA real-loop
+replay inherits the product's fixed standard tier. Local cost accounting still
+understands historical or diagnostic `"priority"` responses and applies the
+configured multiplier when one is reported. The opt-in ad-hoc Priority latency
+benchmark is not a CARIS runtime workload and deliberately varies the tier it
+is measuring.
 
 The shared OpenAI SDK client is configured with explicit network bounds:
 `CARIS_OPENAI_TIMEOUT_SECONDS` defaults to 300 seconds and
@@ -123,9 +125,7 @@ for patient-facing reliability while still allowing deployment-specific tuning.
 - `text.verbosity: "medium"`.
 - Explicit call-site `max_output_tokens`; recommended values stay in
   `backend/llm.py`.
-- Explicit `service_tier`. Latency-sensitive user-facing and voice tiers read
-  `CARIS_OPENAI_SERVICE_TIER` and default to `"priority"`; RAG ingestion and
-  isolated non-user-facing QA generation/replay use `"default"`.
+- Explicit `service_tier: "default"` for every configured product and QA call.
 
 `backend.llm` sets `temperature: 0.0` only when `reasoning.effort` is `"none"`.
 Live GPT-5.6 Terra and Luna requests verified on July 17, 2026 accept it at
@@ -134,6 +134,20 @@ behavior to reasoning effort rather than model family.
 
 Free-form text outputs are not allowed. If a caller needs prose, wrap it in a
 strict schema field and unwrap after validation.
+
+## Prompt Contracts
+
+Model instructions should define the authoritative inputs, required observable
+actions, outcome-based stopping conditions, and truthful fallback behavior for
+the task. A model may claim that a tool, search, retry, or validation step
+occurred only when the matching structured result exists in its input. An empty
+result and an explicit tool error are different outcomes and must not be
+conflated.
+
+Strict JSON Schema is supplied separately from prose instructions. Prompts
+describe field semantics but should not duplicate partial or competing object
+shapes. Prefer concise, task-specific contracts over repeated generic
+anti-cheating language or brittle string heuristics.
 
 ## Stateless Reasoning Replay
 

@@ -50,12 +50,12 @@ but the schema is defined around the single-turn unit.
 1. source agreement/coherence: are cited chunks consistent or contradictory across sources?
 
    - use a 0 - 100 "agreement" score as judged by the LLM when sources were used and source agreement/coherence is meaningful; the score is anchored to the behaviorally-anchored band ladder in `backend/calibration.py` (the single source of truth shared with the prompt and dashboard) for stability
-   - allow N/A when no sources were used, such as greetings, identity/scope replies, or generic safe fallbacks; N/A source agreement stores a null score with a reason explaining why it is not applicable
+   - allow N/A when no sources were used, such as greetings, identity/scope replies, or an accurately source-limited response after an explicit tool error; N/A source agreement stores a null score with a reason explaining why it is not applicable
 
 2. confidence: an LLM-self-authored score from 0 - 100 for confidence in the answer actually given, where 100 = fully confident and 0 = absolutely no confidence; anchored to the confidence band ladder in `backend/calibration.py`
 
    - include a brief confidence reason explaining why the score fits the answer that was actually given.
-   - a safe generic fallback can be high-confidence when CARIS is confident that fallback is the right response; missing source specificity should not by itself force a low confidence score.
+   - a permitted source-independent response can be high-confidence. A source-limited factual fallback can be high-confidence only after appropriate retrieval actually occurred or an explicit tool error accurately explains the limitation; confidence must not reward skipping required retrieval.
    - include a list of possible reasons for uncertainty, e.g. including but not limited to: `insufficient_user_context`, `insufficient_rag_grounding`, `conflicting_sources`, `unclear_user_request`, etc., and other.
    - accept weights that add to 1.0, i.e. each value is how much weight/contribution each reason above has.
    - use an empty uncertainty-reasons list when there is no substantive uncertainty; do not use `other: 1.00` as a generic high-confidence explanation.
@@ -241,8 +241,8 @@ dashboard-consumed payload includes:
 				"response_id": "resp_...",
 				"response_status": "completed",
 				"incomplete_details": null,
-				"reasoning_effort": "high",
-				"reasoning_effort_actual": "high",
+				"reasoning_effort": "low",
+				"reasoning_effort_actual": "low",
 				"reasoning_context_actual": "all_turns",
 				"max_output_tokens_requested": 8192,
 				"max_output_tokens_actual": 8192,
@@ -262,9 +262,9 @@ dashboard-consumed payload includes:
 				"output_tokens": 0,
 				"total_tokens": 0,
 				"estimated_cost_usd": 0.0,
-				"service_tier_cost_multiplier": 2.0,
-				"service_tier_requested": "priority",
-				"service_tier_actual": "priority",
+				"service_tier_cost_multiplier": 1.0,
+				"service_tier_requested": "default",
+				"service_tier_actual": "default",
 				"input_token_details": {
 					"cached_tokens": 0
 				},

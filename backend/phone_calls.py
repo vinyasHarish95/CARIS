@@ -4773,13 +4773,16 @@ def _is_hex_id(value: str | None) -> bool:
 
 _VOICE_GATE_INSTRUCTIONS = (
 	"Decide whether a phone caller has completed a formulated utterance. "
+	"Use only the supplied transcript and durations; do not invent unheard "
+	"words, acoustic cues, prior speech, or tool activity. Base the state and "
+	"any clarifying prompt only on the evidence actually supplied. "
 	"The transcript may be in any language; judge utterance completeness by "
 	"meaning, the same way in any language. "
 	"Be patient with pauses and slow speech. If the caller is clearly still "
 	"forming the utterance, return incomplete with an empty clarifying_prompt so "
 	"CARIS does not interrupt. Use unclear only when a brief prompt would help "
 	"the caller know CARIS is still listening. Keep any clarifying_prompt to one "
-	"short spoken sentence. Return strict JSON only."
+	"short spoken sentence."
 )
 
 _VOICE_GATE_SCHEMA = {
@@ -4800,7 +4803,9 @@ _VOICE_CONSENT_INSTRUCTIONS = (
 	"natural short affirmations such as sure, okay, or go ahead. Return decline "
 	"only when the caller clearly refuses or asks to stop. Return unknown for "
 	"medical questions, unrelated speech, or ambiguous responses that should be "
-	"clarified. Return strict JSON only."
+	"clarified. The supplied caller transcript is the sole evidence of consent; "
+	"do not infer agreement from cooperation, continued speaking, the prompt "
+	"context, or any words that are not present."
 )
 
 _VOICE_CONSENT_SCHEMA = {
@@ -4813,19 +4818,25 @@ _VOICE_CONSENT_SCHEMA = {
 }
 
 _VOICE_RESPONSE_INSTRUCTIONS = (
-	"Adapt CARIS' canonical Markdown response for phone delivery. Rephrase and "
-	"shorten only; do not add medical facts, source claims, phone numbers, "
-	"timelines, or instructions that are not in the canonical response. "
+	"Adapt CARIS' canonical Markdown response for phone delivery. The canonical "
+	"response is the sole authority for facts, instructions, warnings, "
+	"uncertainty, corrections, source or tool status, contact details, and "
+	"questions; the transcript and metadata counts do not authorize additions. "
+	"Rephrase and shorten only. Do not add medical facts, source claims, phone "
+	"numbers, timelines, instructions, or claims about retrieval/tool activity "
+	"that are not in the canonical response. "
 	"Preserve urgent safety guidance and any statement that a concern was "
-	"flagged for human review. Remove Markdown, citations, image markers, "
+	"flagged for human review, as well as material uncertainty, source limits, "
+	"and corrections. Remove Markdown, citations, image markers, "
 	"reference lists, and UI-only text, and reword anything that depends on "
 	"seeing something into plain spoken language. Prefer short sentences that "
 	"are easy to follow by ear, and keep routine answers brief enough to hear "
 	"without fatigue. Keep at most one question from the canonical response, "
 	"placed at the very end of the spoken text; do not invent a new question. "
 	"Write spoken_text in the same language as the canonical response; never "
-	"translate the response into a different language. "
-	"Return strict JSON only."
+	"translate the response into a different language. Set the monitoring fields "
+	"from the spoken_text actually produced, not from what you intended to "
+	"preserve or omit."
 )
 
 _VOICE_RESPONSE_SCHEMA = {

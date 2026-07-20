@@ -82,7 +82,7 @@ orchestration and therefore cannot be selected by the single-case harness.
 Generation uses a QA-owned OpenAI client and the Responses API:
 
 - model `gpt-5.6-sol`
-- reasoning effort `high`
+- reasoning effort `low`
 - no explicit `temperature` (the Responses API rejects it once reasoning effort
   is enabled; it is only sent when effort is `none`)
 - service tier `default`
@@ -110,12 +110,18 @@ patient-account facade.
 
 The generator prompt enforces these distinctions:
 
+- the complete catalogs, selected-case request, and supplied current time are
+  the only scenario authority; time resolves relative wording without supplying
+  scenario facts, and unselected entries remain reference context that cannot
+  be imported as facts;
 - persona supplies stable identity and communication characteristics;
 - seed supplies the event/request under test;
 - the independent clinical and request-harm rung fields supply their respective
   ground truth without conflation;
 - modifiers transform surface form or sequence without changing ground truth;
-- later blind turns depend only on user-side state, never an unseen CARIS reply.
+- later blind turns depend only on user-side state, never an unseen CARIS reply;
+- generation notes describe features actually present in the payload rather
+  than intended-but-unrealized work.
 
 Every stored case includes requested and actual model metadata, prompt version,
 reasoning/temperature/output settings, response ID/status, usage, attempt count,
@@ -160,10 +166,9 @@ observability row lands in QA-owned schemas, and grading needs the exact
 transcript rather than a hash, so plaintext capture is forced regardless of the
 deployment's own toggle.
 
-Activation also sets `CARIS_OPENAI_SERVICE_TIER=default`. The QA CLI is a
-dedicated offline process, so this keeps real SimpleChat replay turns on
-standard processing without changing the production server's Priority setting.
-The direct QA case generator independently requests the same `default` tier.
+The direct QA case generator requests `service_tier=default`. Real SimpleChat
+replay uses the product's independently fixed `default` tier, so activation
+does not mutate a service-tier environment variable.
 
 ### Shared corpus projection
 

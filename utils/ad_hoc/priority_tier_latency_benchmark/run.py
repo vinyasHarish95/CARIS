@@ -86,7 +86,8 @@ BENCHMARK_QUERIES: list[dict[str, str]] = [
 INSTRUCTIONS = """You are helping benchmark OpenAI API latency for CARIS.
 
 Answer the user query in a compact, structured way. Do not cite sources. Do not
-claim to have retrieved documents. For medical risk, use cautious general
+claim to have retrieved documents. No tools or source lookup are available or
+have run, so never imply otherwise. For medical risk, use cautious general
 language and recommend contacting the care team when appropriate."""
 
 

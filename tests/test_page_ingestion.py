@@ -7,7 +7,9 @@ import pytest
 import backend.rag.page_ingestion as page_ingestion_module
 from backend.llm import LLMStructuredResponse
 from backend.rag import (
+	MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE,
 	MAX_AUGMENTED_TEXTS_PER_TYPE,
+	MAX_PAGE_UNCERTAINTIES,
 	PAGE_INGESTION_IMAGE_DETAIL,
 	PageIngestionRequest,
 	PageIngestionValidationError,
@@ -77,6 +79,27 @@ def test_validate_page_ingestion_result_allows_explicit_non_substantive_page() -
 	assert result.non_substantive is True
 
 
+def test_validate_page_ingestion_result_tolerates_modest_over_generation() -> None:
+	payload = _valid_payload()
+	snippet = payload["snippets"][0]  # type: ignore[index]
+	assert isinstance(snippet, dict)
+	questions = [
+		f"What about item {idx}?"
+		for idx in range(MAX_AUGMENTED_TEXTS_PER_TYPE + 1)
+	]
+	completions = [
+		f"The source describes item {idx}"
+		for idx in range(MAX_AUGMENTED_TEXTS_PER_TYPE + 1)
+	]
+	snippet["questions"] = questions
+	snippet["completions"] = completions
+
+	result = validate_page_ingestion_result(payload, page_number=1)
+
+	assert result.snippets[0].augmentations.questions == tuple(questions)
+	assert result.snippets[0].augmentations.completions == tuple(completions)
+
+
 @pytest.mark.parametrize(
 	"mutator,match",
 	(
@@ -106,10 +129,32 @@ def test_validate_page_ingestion_result_allows_explicit_non_substantive_page() -
 			lambda payload: payload["snippets"][0].update(  # type: ignore[index]
 				questions=[
 					f"What about item {idx}?"
-					for idx in range(MAX_AUGMENTED_TEXTS_PER_TYPE + 1)
+					for idx in range(
+						MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE + 1
+					)
 				]
 			),
 			"more than",
+		),
+		(
+			lambda payload: payload["snippets"][0].update(  # type: ignore[index]
+				completions=[
+					f"The source describes item {idx}"
+					for idx in range(
+						MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE + 1
+					)
+				]
+			),
+			"more than",
+		),
+		(
+			lambda payload: payload.update(
+				uncertainties=[
+					f"Uncertainty {idx}"
+					for idx in range(MAX_PAGE_UNCERTAINTIES + 1)
+				]
+			),
+			"at most",
 		),
 	),
 )
@@ -150,6 +195,14 @@ def test_generate_page_ingestion_sends_text_and_high_detail_image(monkeypatch) -
 	call = calls[0]
 	assert call["tier"] == "rag_ingestion"
 	assert call["schema_name"] == "rag_multimodal_page_ingestion"
+	assert (
+		f"generate up to {MAX_AUGMENTED_TEXTS_PER_TYPE} diverse"
+		in call["instructions"]
+	)
+	assert (
+		f"generate up to {MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE} diverse"
+		not in call["instructions"]
+	)
 	content = call["input"][0]["content"]
 	assert content[0]["type"] == "input_text"
 	assert "Extracted text layer" in content[0]["text"]

@@ -33,7 +33,16 @@ from config import RAG_INGESTION_LLM_MODEL
 from constants import MAX_CHUNK_CHARS
 
 
-MAX_PAGE_UNCERTAINTIES: int = 32
+# Luna may exceed a requested list size despite otherwise producing a valid,
+# useful page conversion. Keep local validation bounded without discarding an
+# expensive response for modest over-generation. The 32-item augmentation
+# target remains in the prompt and extractor/cache identity; these acceptance
+# ceilings only loosen validation and therefore deliberately do not invalidate
+# existing cached pages. A fourfold ceiling gives generous headroom while still
+# bounding pathological output; the same page-local list ceiling applies to
+# uncertainties for consistency.
+MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE: int = 128
+MAX_PAGE_UNCERTAINTIES: int = 128
 PAGE_INGESTION_SCHEMA_NAME: str = "rag_multimodal_page_ingestion"
 logger = logging.getLogger(__name__)
 
@@ -289,15 +298,15 @@ def validate_page_ingestion_result(
 			raise PageIngestionValidationError(
 				f"snippets[{snippet_idx}] has invalid augmentation text: {exc}"
 			) from exc
-		if len(augmentations.questions) > MAX_AUGMENTED_TEXTS_PER_TYPE:
+		if len(augmentations.questions) > MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE:
 			raise PageIngestionValidationError(
 				f"snippets[{snippet_idx}] has more than "
-				f"{MAX_AUGMENTED_TEXTS_PER_TYPE} questions"
+				f"{MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE} questions"
 			)
-		if len(augmentations.completions) > MAX_AUGMENTED_TEXTS_PER_TYPE:
+		if len(augmentations.completions) > MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE:
 			raise PageIngestionValidationError(
 				f"snippets[{snippet_idx}] has more than "
-				f"{MAX_AUGMENTED_TEXTS_PER_TYPE} completions"
+				f"{MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE} completions"
 			)
 		if any(not question.endswith("?") for question in augmentations.questions):
 			raise PageIngestionValidationError(

@@ -44,6 +44,11 @@ Use OpenAI's `text-embedding-3-large` model:
   comfortably within the embedding context window for the English-language
   CARIS corpus. Page ingestion still splits at semantic boundaries; the cap is
   not a target size.
+- Page ingestion requests up to 32 questions and 32 completion statements per
+  snippet. The validator accepts up to 128 of either type and up to 128 page
+  uncertainties. These higher ceilings are bounded tolerance for model
+  over-generation, not larger generation targets; a useful, expensive page
+  conversion is not discarded merely because the model returns 33 items.
 
 Persist the database embedding model slug as `openai/text-embedding-3-large`.
 
@@ -378,9 +383,9 @@ persistent logs, the details payload includes `caris_version`.
 The persisted `extractor_slug` includes the page-ingestion prompt version,
 pdfminer and PDFium versions, PDFium's physical-page-count authority, render
 scale, image detail, model, reasoning effort, service tier, output-token limit,
-snippet-character limit, and augmentation limits. The first startup after a
-contract change therefore treats every older active document as stale and fully
-regenerates the configured corpus before atomically replacing it.
+snippet-character limit, and augmentation generation targets. The first startup
+after a contract change therefore treats every older active document as stale
+and fully regenerates the configured corpus before atomically replacing it.
 
 ### Repository Page-Ingestion Cache
 
@@ -404,9 +409,11 @@ The cache key is the SHA3-256 digest of canonical JSON that covers:
 
 This identity is deliberately conservative: a source rename, different page
 rendering, changed text layer, prompt/schema change, model setting change,
-dependency/extractor change, or relevant limit change produces a miss rather
-than risking semantically stale reuse. A source-file byte change that leaves all
-of those model-visible page inputs identical is safe to reuse.
+dependency/extractor change, or model-facing limit change produces a miss rather
+than risking semantically stale reuse. A purely looser local validation ceiling
+does not change the request identity; cached JSON is revalidated under the
+current validator. A source-file byte change that leaves all of those
+model-visible page inputs identical is safe to reuse.
 
 Every row stores the canonical result JSON, its SHA3-256 digest, the canonical
 request descriptor, creation time, and the CARIS version that wrote it. A hit is
@@ -527,6 +534,9 @@ Initial policy:
 
 - Generate up to 32 questions per chunk.
 - Generate up to 32 completion statements per chunk.
+- Treat 32 as the generation target, not the hard acceptance boundary. Accept
+  up to 128 of either type so modest model over-generation does not throw away
+  an otherwise valid page response and trigger retries.
 - Can be less if there genuinely is not enough information in the snippet, but
   every substantive snippet must produce at least one question or completion.
 - Page ingestion is attempted up to 3 times without rerendering the page.

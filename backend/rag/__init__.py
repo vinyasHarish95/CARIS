@@ -124,6 +124,7 @@ from backend.rag.pdf_assets import (
 	store_pdf_visual_asset,
 )
 from backend.rag.page_ingestion import (
+	MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE,
 	MAX_PAGE_UNCERTAINTIES,
 	PAGE_INGESTION_IMAGE_DETAIL,
 	PAGE_INGESTION_PROMPT_VERSION,
@@ -208,6 +209,7 @@ __all__ = [
 	"ManifestEntry",
 	"ManifestError",
 	"ManifestFormatError",
+	"MAX_ACCEPTED_AUGMENTED_TEXTS_PER_TYPE",
 	"MAX_AUGMENTED_TEXTS_PER_TYPE",
 	"MAX_PAGE_UNCERTAINTIES",
 	"MAX_TEXT_SEARCH_PATTERN_CHARS",

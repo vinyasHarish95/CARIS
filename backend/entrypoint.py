@@ -68,6 +68,11 @@ from backend.memory import (
 	validate_memory_updates_against_items,
 )
 from backend.onboarding import (
+	EDUCATION_OPTIONS,
+	HOUSING_OPTIONS,
+	LANGUAGE_OPTIONS,
+	LIVING_WITH_OPTIONS,
+	SUPPORT_OPTIONS,
 	OnboardingInputError,
 	backfill_fixed_hospital_onboarding_memory,
 	dismiss_onboarding_optional,
@@ -641,6 +646,11 @@ def create_app(
 		return render_template(
 			"onboarding.html",
 			error=error,
+			language_options=LANGUAGE_OPTIONS,
+			education_options=EDUCATION_OPTIONS,
+			housing_options=HOUSING_OPTIONS,
+			living_with_options=LIVING_WITH_OPTIONS,
+			support_options=SUPPORT_OPTIONS,
 		)
 
 	@app.post("/onboarding/dismiss")

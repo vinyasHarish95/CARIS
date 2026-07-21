@@ -25,91 +25,159 @@
 				<a href="{{ url_for('privacy') }}" target="_blank" rel="noopener">Privacy Policy</a>.
 			</p>
 			<p class="onboarding-note">
-				Anything you fill in is saved to CARIS's memory. Leaving a field blank
-				keeps whatever you've set before.
+				Details you choose to share are saved to CARIS's memory. Leaving a field
+				blank keeps whatever you've set before.
 			</p>
 			<form id="onboarding-form" class="onboarding-form account-form" method="post" action="{{ url_for('onboarding') }}">
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
 				<fieldset class="onboarding-group">
-					<legend>Are you the patient or a caregiver?</legend>
-					<label class="radio-row">
+					<legend><span class="question-number">1.</span> Are you the patient or the caregiver?</legend>
+					<label class="choice-row">
 						<md-radio name="role" value="patient"></md-radio>
-						<span>I am the patient</span>
+						<span>Patient</span>
 					</label>
-					<label class="radio-row">
+					<label class="choice-row">
 						<md-radio name="role" value="caregiver"></md-radio>
-						<span>I am a caregiver for the patient</span>
+						<span>Caregiver</span>
 					</label>
-				</fieldset>
-
-				<div class="onboarding-group">
-					<md-outlined-text-field id="patient-name-field" name="patient_name" label="Your name" maxlength="100" autocomplete="name"></md-outlined-text-field>
-					<div id="caregiver-name-section" hidden>
-						<md-outlined-text-field id="caregiver-name-field" name="caregiver_name" label="Your name (caregiver)" maxlength="100" autocomplete="name" disabled></md-outlined-text-field>
+					<label class="choice-row">
+						<md-radio name="role" value="prefer_not"></md-radio>
+						<span>Prefer not to answer</span>
+					</label>
+					<div id="patient-name-section" class="onboarding-conditional" hidden>
+						<p class="onboarding-subquestion">What is your name?</p>
+						<p class="onboarding-help">Enter “N/A” if you prefer not to answer.</p>
+						<md-outlined-text-field id="patient-name-field" name="patient_name" label="Your name" maxlength="100" autocomplete="name" disabled></md-outlined-text-field>
 					</div>
-				</div>
-
-				<fieldset class="onboarding-group">
-					<legend>Who is usually at home during recovery?</legend>
-					<label class="radio-row">
-						<md-radio name="living_situation" value="alone"></md-radio>
-						<span>The patient lives alone</span>
-					</label>
-					<label class="radio-row">
-						<md-radio name="living_situation" value="occasional"></md-radio>
-						<span>Lives alone, but someone visits occasionally</span>
-					</label>
-					<label class="radio-row">
-						<md-radio name="living_situation" value="family"></md-radio>
-						<span>Lives with family, or someone is usually home</span>
-					</label>
+					<div id="caregiver-name-section" class="onboarding-conditional" hidden>
+						<p class="onboarding-subquestion">What is your name?</p>
+						<p class="onboarding-help">Enter “N/A” if you prefer not to answer.</p>
+						<md-outlined-text-field id="caregiver-name-field" name="caregiver_name" label="Your name (caregiver)" maxlength="100" autocomplete="name" disabled></md-outlined-text-field>
+						<p class="onboarding-subquestion">What is the patient's name?</p>
+						<p class="onboarding-help">Enter “N/A” if you prefer not to answer.</p>
+						<md-outlined-text-field id="caregiver-patient-name-field" name="patient_name" label="Patient's name" maxlength="100" disabled></md-outlined-text-field>
+					</div>
 				</fieldset>
 
 				<fieldset class="onboarding-group">
-					<legend>Which surgery is it?</legend>
-					<label class="radio-row">
+					<legend><span class="question-number">2.</span> Are you having hip surgery or knee surgery?</legend>
+					<label class="choice-row">
 						<md-radio name="surgery_joint" value="hip"></md-radio>
-						<span>Hip replacement</span>
+						<span>Hip</span>
 					</label>
-					<label class="radio-row">
+					<label class="choice-row">
 						<md-radio name="surgery_joint" value="knee"></md-radio>
-						<span>Knee replacement</span>
+						<span>Knee</span>
 					</label>
+					<label class="choice-row">
+						<md-radio name="surgery_joint" value="prefer_not"></md-radio>
+						<span>Prefer not to answer</span>
+					</label>
+					<div id="side-section" class="onboarding-conditional" hidden>
+						<p class="onboarding-subquestion">Which knee or hip is scheduled to be replaced?</p>
+						<label class="choice-row">
+							<md-radio name="surgery_side" value="right" disabled></md-radio>
+							<span>Right</span>
+						</label>
+						<label class="choice-row">
+							<md-radio name="surgery_side" value="left" disabled></md-radio>
+							<span>Left</span>
+						</label>
+						<label class="choice-row">
+							<md-radio name="surgery_side" value="prefer_not" disabled></md-radio>
+							<span>Prefer not to answer</span>
+						</label>
+					</div>
+				</fieldset>
+
+				<div class="onboarding-group">
+					<span class="onboarding-label"><span class="question-number">3.</span> Where is your surgery taking place?</span>
+					<md-outlined-text-field label="Hospital" value="Women's College Hospital" readonly></md-outlined-text-field>
+				</div>
+
+				<div class="onboarding-group">
+					<label class="onboarding-label" for="surgery-date"><span class="question-number">4.</span> What is your planned surgical date?</label>
+					<p class="onboarding-help">If you are unaware or prefer not to answer, leave this question blank.</p>
+					<input id="surgery-date" class="onboarding-native-field" name="surgery_date" type="date" min="2000-01-01" max="2100-12-31">
+				</div>
+
+				<fieldset class="onboarding-group">
+					<legend><span class="question-number">5.</span> What languages do you feel most comfortable speaking with your provider?</legend>
+					<p class="onboarding-help">Select all that apply. Type or choose a language, then add it to your list.</p>
+					<div class="language-picker">
+						<input id="language-search" class="onboarding-native-field" type="search" list="language-options" placeholder="Type or choose a language" aria-label="Language to add" autocomplete="off">
+						<datalist id="language-options">
+							{% for value, label in language_options %}
+								<option value="{{ label }}"></option>
+							{% endfor %}
+						</datalist>
+						<md-outlined-button id="language-add" type="button">Add</md-outlined-button>
+					</div>
+					<p id="language-error" class="onboarding-inline-error" role="alert" hidden>Please choose a language from the list.</p>
+					<md-chip-set id="language-chips" aria-label="Selected languages"></md-chip-set>
+					<div id="language-hidden-inputs"></div>
+					<div id="other-language-section" class="onboarding-conditional" hidden>
+						<md-outlined-text-field id="other-language-field" name="other_language" label="Another language" maxlength="200" disabled></md-outlined-text-field>
+					</div>
 				</fieldset>
 
 				<fieldset class="onboarding-group">
-					<legend>One joint or both?</legend>
-					<label class="radio-row">
-						<md-radio name="surgery_count" value="one"></md-radio>
-						<span>One</span>
-					</label>
-					<label class="radio-row">
-						<md-radio name="surgery_count" value="both"></md-radio>
-						<span>Both</span>
-					</label>
+					<legend><span class="question-number">6.</span> What is your current level of education?</legend>
+					{% for value, label in education_options %}
+						<label class="choice-row">
+							<md-radio name="education_level" value="{{ value }}"></md-radio>
+							<span>{{ label }}</span>
+						</label>
+					{% endfor %}
 				</fieldset>
 
-				<fieldset class="onboarding-group" id="side-section" hidden>
-					<legend>Which side?</legend>
-					<label class="radio-row">
-						<md-radio name="surgery_side" value="left" disabled></md-radio>
-						<span>Left</span>
-					</label>
-					<label class="radio-row">
-						<md-radio name="surgery_side" value="right" disabled></md-radio>
-						<span>Right</span>
-					</label>
+				<fieldset class="onboarding-group">
+					<legend><span class="question-number">7.</span> What is your current housing situation?</legend>
+					{% for value, label in housing_options %}
+						<label class="choice-row">
+							<md-radio name="housing_situation" value="{{ value }}"></md-radio>
+							<span>{{ label }}</span>
+						</label>
+					{% endfor %}
+					<div id="other-housing-section" class="onboarding-conditional" hidden>
+						<md-outlined-text-field id="other-housing-field" name="other_housing" label="Other housing situation" maxlength="200" disabled></md-outlined-text-field>
+					</div>
 				</fieldset>
 
-				<div class="onboarding-group">
-					<span class="onboarding-label">Where is the surgery?</span>
-					<p class="onboarding-readonly">Women's College Hospital</p>
-				</div>
+				<fieldset class="onboarding-group">
+					<legend><span class="question-number">8.</span> Who do you live with?</legend>
+					<p class="onboarding-help">Select all that apply.</p>
+					{% for value, label in living_with_options %}
+						<label class="choice-row">
+							<md-checkbox name="living_with" value="{{ value }}"></md-checkbox>
+							<span>{{ label }}</span>
+						</label>
+					{% endfor %}
+					<div id="other-living-section" class="onboarding-conditional" hidden>
+						<md-outlined-text-field id="other-living-field" name="other_living_with" label="Other person you live with" maxlength="200" disabled></md-outlined-text-field>
+					</div>
+				</fieldset>
 
-				<div class="onboarding-group">
-					<md-outlined-text-field name="surgery_date" label="Planned surgery date" type="date" maxlength="10"></md-outlined-text-field>
-				</div>
+				<fieldset class="onboarding-group">
+					<legend><span class="question-number">9.</span> Do you feel you have people you can open up to or confide in?</legend>
+					{% for value, label in support_options %}
+						<label class="choice-row">
+							<md-radio name="confide_support" value="{{ value }}"></md-radio>
+							<span>{{ label }}</span>
+						</label>
+					{% endfor %}
+				</fieldset>
+
+				<fieldset class="onboarding-group">
+					<legend><span class="question-number">10.</span> Do you have people to rely on if you need help?</legend>
+					{% for value, label in support_options %}
+						<label class="choice-row">
+							<md-radio name="help_support" value="{{ value }}"></md-radio>
+							<span>{{ label }}</span>
+						</label>
+					{% endfor %}
+				</fieldset>
 
 				<div class="onboarding-actions">
 					<md-filled-button type="submit">
@@ -123,6 +191,12 @@
 	</main>
 	{% include "_footer.html" %}
 	<script>
+		const languageOptions = {{ language_options | tojson }};
+		const languageByLabel = new Map(
+			languageOptions.map(([value, label]) => [label.toLocaleLowerCase(), {value, label}]),
+		);
+		const selectedLanguages = new Map();
+
 		function selectedRadioValue(name) {
 			for (const radio of document.querySelectorAll(`md-radio[name="${name}"]`)) {
 				if (radio.checked) {
@@ -132,46 +206,149 @@
 			return null;
 		}
 
-		function applyRole(role) {
-			const isCaregiver = role === "caregiver";
-			const patientField = document.getElementById("patient-name-field");
-			const caregiverSection = document.getElementById("caregiver-name-section");
-			const caregiverField = document.getElementById("caregiver-name-field");
-			caregiverSection.hidden = !isCaregiver;
-			caregiverField.disabled = !isCaregiver;
-			if (isCaregiver) {
-				patientField.label = "Patient's name";
-			} else {
-				patientField.label = "Your name";
+		function setSectionEnabled(sectionId, fieldIds, enabled) {
+			document.getElementById(sectionId).hidden = !enabled;
+			for (const fieldId of fieldIds) {
+				document.getElementById(fieldId).disabled = !enabled;
 			}
 		}
 
-		function applyCount(count) {
-			const isOne = count === "one";
-			const sideSection = document.getElementById("side-section");
-			sideSection.hidden = !isOne;
+		function applyRole(role) {
+			setSectionEnabled("patient-name-section", ["patient-name-field"], role === "patient");
+			setSectionEnabled(
+				"caregiver-name-section",
+				["caregiver-name-field", "caregiver-patient-name-field"],
+				role === "caregiver",
+			);
+		}
+
+		function applySurgeryJoint(joint) {
+			const enabled = joint === "hip" || joint === "knee";
+			document.getElementById("side-section").hidden = !enabled;
 			for (const radio of document.querySelectorAll('md-radio[name="surgery_side"]')) {
-				radio.disabled = !isOne;
-				if (!isOne) {
+				radio.disabled = !enabled;
+				if (!enabled) {
 					radio.checked = false;
 				}
 			}
+		}
+
+		function applySingleOther(name, sectionId, fieldId) {
+			const enabled = selectedRadioValue(name) === "other";
+			setSectionEnabled(sectionId, [fieldId], enabled);
+			document.getElementById(fieldId).required = enabled;
+		}
+
+		function renderLanguages() {
+			const chipSet = document.getElementById("language-chips");
+			const hiddenInputs = document.getElementById("language-hidden-inputs");
+			chipSet.replaceChildren();
+			hiddenInputs.replaceChildren();
+			for (const [value, label] of selectedLanguages) {
+				const chip = document.createElement("md-input-chip");
+				chip.label = label;
+				chip.removeOnly = true;
+				chip.addEventListener("remove", () => {
+					selectedLanguages.delete(value);
+					renderLanguages();
+				});
+				chipSet.append(chip);
+				const input = document.createElement("input");
+				input.type = "hidden";
+				input.name = "languages";
+				input.value = value;
+				hiddenInputs.append(input);
+			}
+			const otherSelected = selectedLanguages.has("other");
+			setSectionEnabled(
+				"other-language-section",
+				["other-language-field"],
+				otherSelected,
+			);
+			document.getElementById("other-language-field").required = otherSelected;
+		}
+
+		function addLanguage({reportError = true} = {}) {
+			const search = document.getElementById("language-search");
+			const error = document.getElementById("language-error");
+			const typed = search.value.trim();
+			if (!typed) {
+				error.hidden = true;
+				return true;
+			}
+			const option = languageByLabel.get(typed.toLocaleLowerCase());
+			if (!option) {
+				error.hidden = !reportError;
+				if (reportError) {
+					search.focus();
+				}
+				return false;
+			}
+			if (option.value === "do_not_know" || option.value === "prefer_not") {
+				selectedLanguages.clear();
+			} else {
+				selectedLanguages.delete("do_not_know");
+				selectedLanguages.delete("prefer_not");
+			}
+			selectedLanguages.set(option.value, option.label);
+			search.value = "";
+			error.hidden = true;
+			renderLanguages();
+			return true;
+		}
+
+		function applyLivingWith(changed) {
+			const checkboxes = [...document.querySelectorAll('md-checkbox[name="living_with"]')];
+			if (changed.checked && (changed.value === "alone" || changed.value === "prefer_not")) {
+				for (const checkbox of checkboxes) {
+					if (checkbox !== changed) checkbox.checked = false;
+				}
+			} else if (changed.checked) {
+				for (const checkbox of checkboxes) {
+					if (checkbox.value === "alone" || checkbox.value === "prefer_not") checkbox.checked = false;
+				}
+			}
+			const other = checkboxes.some((checkbox) => checkbox.value === "other" && checkbox.checked);
+			setSectionEnabled("other-living-section", ["other-living-field"], other);
+			document.getElementById("other-living-field").required = other;
 		}
 
 		function initOnboarding() {
 			for (const radio of document.querySelectorAll('md-radio[name="role"]')) {
 				radio.addEventListener("change", () => applyRole(selectedRadioValue("role")));
 			}
-			for (const radio of document.querySelectorAll('md-radio[name="surgery_count"]')) {
-				radio.addEventListener("change", () => applyCount(selectedRadioValue("surgery_count")));
+			for (const radio of document.querySelectorAll('md-radio[name="surgery_joint"]')) {
+				radio.addEventListener("change", () => applySurgeryJoint(selectedRadioValue("surgery_joint")));
 			}
+			for (const radio of document.querySelectorAll('md-radio[name="housing_situation"]')) {
+				radio.addEventListener("change", () => applySingleOther("housing_situation", "other-housing-section", "other-housing-field"));
+			}
+			for (const checkbox of document.querySelectorAll('md-checkbox[name="living_with"]')) {
+				checkbox.addEventListener("change", () => applyLivingWith(checkbox));
+			}
+			document.getElementById("language-add").addEventListener("click", () => addLanguage());
+			const languageSearch = document.getElementById("language-search");
+			languageSearch.addEventListener("change", () => addLanguage({reportError: false}));
+			languageSearch.addEventListener("keydown", (event) => {
+				if (event.key === "Enter") {
+					event.preventDefault();
+					addLanguage();
+				}
+			});
+			document.getElementById("onboarding-form").addEventListener("submit", (event) => {
+				if (!addLanguage()) event.preventDefault();
+			});
 			applyRole(selectedRadioValue("role"));
-			applyCount(selectedRadioValue("surgery_count"));
+			applySurgeryJoint(selectedRadioValue("surgery_joint"));
+			applySingleOther("housing_situation", "other-housing-section", "other-housing-field");
+			renderLanguages();
 		}
 
 		Promise.all([
 			customElements.whenDefined("md-radio"),
+			customElements.whenDefined("md-checkbox"),
 			customElements.whenDefined("md-outlined-text-field"),
+			customElements.whenDefined("md-input-chip"),
 		]).then(initOnboarding);
 	</script>
 </body>

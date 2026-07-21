@@ -56,11 +56,18 @@ def seed_engine_state(
 			"role": onboarding.role,
 			"patient_name": onboarding.patient_name,
 			"caregiver_name": onboarding.caregiver_name,
-			"living_situation": onboarding.living_situation,
 			"surgery_joint": onboarding.surgery.joint,
-			"surgery_count": onboarding.surgery.count,
 			"surgery_side": onboarding.surgery.side,
 			"surgery_date": onboarding.surgery_date,
+			"languages": onboarding.languages,
+			"other_language": onboarding.other_language,
+			"education_level": onboarding.education_level,
+			"housing_situation": onboarding.housing_situation,
+			"other_housing": onboarding.other_housing,
+			"living_with": onboarding.living_with,
+			"other_living_with": onboarding.other_living_with,
+			"confide_support": onboarding.confide_support,
+			"help_support": onboarding.help_support,
 		}
 	)
 	save_onboarding_answers(

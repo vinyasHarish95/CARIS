@@ -91,18 +91,21 @@ turn ends.
 ## Onboarding seeding
 
 The onboarding survey (see `design_docs/users.md`) is the one writer of
-GlobalMemory outside the per-turn `response_to_user` contract. On submit it seeds
-one concise GlobalMemory item per answered field, plus the read-only fixed
-hospital context, via the store's in-transaction `apply_updates`, so a patient's
-first chat is already contextualized without an interview. Re-submitting the form
-updates those same items in place -- the `memory_id` seeded for each field is
-recorded in the `user_onboarding` table -- so it never duplicates entries, and
-any later chat edits to a field left blank on re-submit are preserved. Seeded
-onboarding facts are anchored (`deletable = false`) so chat-requested deletion
-redacts rather than removes them; this keeps the form's metadata pointer valid
-for later re-submits. CARIS may still update the anchored content as the user
-mentions changes. Startup reconciliation repairs any existing onboarding row that
-is missing the fixed hospital memory pointer.
+GlobalMemory outside the per-turn `response_to_user` contract. On submit it
+seeds one concise GlobalMemory item per substantively answered field, plus the
+read-only fixed hospital context, via the store's in-transaction
+`apply_updates`, so a patient's first chat is already contextualized without an
+interview. Re-submitting the form updates those same items in place -- the
+`memory_id` seeded for each field is recorded in the `user_onboarding` table --
+so it never duplicates entries, and any later chat edits to a field left blank
+on re-submit are preserved. Explicit non-answer choices (`Prefer not to answer`,
+`Do not know`, and `N/A` for a name) mark progress without being stored in
+memory. If the field already has an onboarding memory item, that response
+redacts it in place. Seeded onboarding facts are anchored (`deletable = false`)
+so chat-requested deletion also redacts rather than removes them; this keeps the
+form's metadata pointer valid for later re-submits. CARIS may still update the
+anchored content as the user mentions changes. Startup reconciliation repairs
+any existing onboarding row that is missing the fixed hospital memory pointer.
 
 # PersonalContextMemory
 

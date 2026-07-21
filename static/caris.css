@@ -716,7 +716,7 @@ md-checkbox {
 
 .onboarding-form {
 	display: grid;
-	gap: 22px;
+	gap: 28px;
 }
 
 .onboarding-group {
@@ -730,19 +730,95 @@ md-checkbox {
 
 .onboarding-group legend,
 .onboarding-label {
-	font-weight: 650;
+	font-size: 1.02rem;
+	font-weight: 700;
 	padding: 0;
 }
 
-.radio-row {
-	align-items: center;
-	display: flex;
-	gap: 10px;
+.onboarding-group md-outlined-text-field {
+	width: 100%;
 }
 
-.onboarding-readonly {
+.question-number {
+	display: inline-block;
+	font-variant-numeric: tabular-nums;
+	margin-right: 4px;
+}
+
+.choice-row {
+	align-items: flex-start;
+	cursor: pointer;
+	display: flex;
+	gap: 10px;
+	min-height: 40px;
+}
+
+.choice-row > span {
+	padding-top: 7px;
+}
+
+.onboarding-conditional {
+	border-left: 3px solid var(--caris-primary-container);
+	display: grid;
+	gap: 10px;
+	margin-top: 4px;
+	padding: 8px 0 2px 16px;
+}
+
+.onboarding-conditional[hidden] {
+	display: none;
+}
+
+.onboarding-subquestion {
+	font-weight: 650;
+	margin: 4px 0 0;
+}
+
+.onboarding-help {
 	color: var(--caris-muted);
-	margin: 0;
+	font-size: 0.9rem;
+	margin: -4px 0 0;
+}
+
+.onboarding-native-field {
+	background: var(--caris-surface);
+	border: 1px solid var(--caris-outline);
+	border-radius: var(--md-sys-shape-corner-extra-small);
+	color: var(--caris-text);
+	font: inherit;
+	height: 56px;
+	min-width: 0;
+	padding: 0 16px;
+	width: 100%;
+}
+
+.onboarding-native-field:hover {
+	border-color: var(--caris-text);
+}
+
+.onboarding-native-field:focus {
+	border: 2px solid var(--caris-primary);
+	outline: none;
+	padding: 0 15px;
+}
+
+.language-picker {
+	align-items: center;
+	display: grid;
+	gap: 10px;
+	grid-template-columns: minmax(0, 1fr) auto;
+}
+
+#language-chips:not(:empty) {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.onboarding-inline-error {
+	color: var(--caris-error);
+	font-size: 0.88rem;
+	margin: -4px 0 0;
 }
 
 .onboarding-actions {
@@ -751,6 +827,16 @@ md-checkbox {
 	flex-wrap: wrap;
 	gap: 12px;
 	margin-top: 4px;
+}
+
+@media (max-width: 520px) {
+	.language-picker {
+		grid-template-columns: 1fr;
+	}
+
+	.language-picker md-outlined-button {
+		justify-self: start;
+	}
 }
 
 .chat-row {

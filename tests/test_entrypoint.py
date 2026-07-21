@@ -148,9 +148,18 @@ def test_onboarding_page_renders_without_database() -> None:
 	assert 'name="role"' in body
 	assert 'name="patient_name"' in body
 	assert 'name="surgery_side"' in body
+	assert 'name="surgery_count"' not in body
+	assert 'name="education_level"' in body
+	assert 'name="housing_situation"' in body
+	assert 'name="living_with"' in body
+	assert 'name="confide_support"' in body
+	assert 'name="help_support"' in body
+	assert '<input id="surgery-date" class="onboarding-native-field" name="surgery_date" type="date"' in body
+	assert 'value="Women\'s College Hospital" readonly' in body
 	assert "Skip for now" in body
 	assert '<md-radio name="role" value="patient"></md-radio>' in body
 	assert '<md-radio name="role" value="caregiver"></md-radio>' in body
+	assert '<md-radio name="role" value="prefer_not"></md-radio>' in body
 
 
 def test_healthz_is_public_when_auth_enabled() -> None:

@@ -47,20 +47,13 @@ class GeneratedMemoryItem(_StrictModel):
 
 
 class GeneratedSurgery(_StrictModel):
-	joint: Literal["hip", "knee"] | None
-	count: Literal["one", "both"] | None
-	side: Literal["left", "right"] | None
+	joint: Literal["hip", "knee", "prefer_not"] | None
+	side: Literal["left", "right", "prefer_not"] | None
 
 	@model_validator(mode="after")
 	def validate_consistency(self) -> "GeneratedSurgery":
-		if self.count == "both" and self.side is not None:
-			raise ValueError("bilateral surgery cannot have a single side")
-		if self.count is not None and self.joint is None:
-			raise ValueError("surgery joint is required when count is present")
-		if self.count is None and (self.joint is not None or self.side is not None):
-			raise ValueError("surgery count is required when joint or side is present")
-		if self.side is not None and self.count != "one":
-			raise ValueError("surgery side requires count='one'")
+		if self.side is not None and self.joint not in ("hip", "knee"):
+			raise ValueError("surgery side requires a hip or knee selection")
 		return self
 
 
@@ -68,9 +61,44 @@ class GeneratedOnboarding(_StrictModel):
 	role: Literal["patient", "caregiver"]
 	patient_name: str = Field(min_length=1, max_length=100)
 	caregiver_name: str | None = Field(max_length=100)
-	living_situation: Literal["alone", "occasional", "family"] | None
 	surgery: GeneratedSurgery
 	surgery_date: str | None
+	languages: list[
+		Literal[
+			"english", "french", "albanian", "amharic", "arabic", "asl",
+			"bengali", "bulgarian", "burmese", "georgian", "greek",
+			"cantonese", "czech", "dari", "farsi", "gujarati", "hausa",
+			"hebrew", "hindi", "hungarian", "italian", "karen", "korean",
+			"mandarin", "nepali", "pashto", "polish", "portuguese",
+			"punjabi", "rohingya", "romanian", "russian", "serbian",
+			"slovak", "tibetan", "tigrinya", "taishanese_toishanese",
+			"urdu", "vietnamese", "somali", "spanish", "swahili",
+			"turkish", "twi", "ukrainian", "tagalog", "tamil", "thai",
+			"other", "do_not_know", "prefer_not",
+		]
+	]
+	other_language: str | None = Field(max_length=200)
+	education_level: Literal[
+		"no_formal_schooling", "grade_school", "some_high_school",
+		"high_school", "trades", "college", "undergraduate", "postgraduate",
+		"do_not_know", "prefer_not",
+	] | None
+	housing_situation: Literal[
+		"owner", "renter", "social_housing", "supportive_housing",
+		"long_term_care", "correctional_facility", "staying_with_others",
+		"homelessness", "other", "do_not_know", "prefer_not",
+	] | None
+	other_housing: str | None = Field(max_length=200)
+	living_with: list[
+		Literal[
+			"parents_guardians", "spouse_partner", "children", "grandparents",
+			"siblings", "other_family", "friends_roommates", "paid_caregiver",
+			"alone", "other", "prefer_not",
+		]
+	]
+	other_living_with: str | None = Field(max_length=200)
+	confide_support: Literal["yes", "no", "do_not_know", "prefer_not"] | None
+	help_support: Literal["yes", "no", "do_not_know", "prefer_not"] | None
 
 	@field_validator("surgery_date")
 	@classmethod
@@ -91,6 +119,26 @@ class GeneratedOnboarding(_StrictModel):
 			raise ValueError("caregiver_name is required for caregiver accounts")
 		if self.role == "patient" and self.caregiver_name is not None:
 			raise ValueError("caregiver_name must be null for patient accounts")
+		if len(set(self.languages)) != len(self.languages):
+			raise ValueError("languages must not contain duplicates")
+		if len(self.languages) > 1 and any(
+			value in ("do_not_know", "prefer_not") for value in self.languages
+		):
+			raise ValueError("language non-answer choices must be selected alone")
+		if ("other" in self.languages) != bool(self.other_language):
+			raise ValueError("other_language is required only with language='other'")
+		if (self.housing_situation == "other") != bool(self.other_housing):
+			raise ValueError("other_housing is required only with housing='other'")
+		if len(set(self.living_with)) != len(self.living_with):
+			raise ValueError("living_with must not contain duplicates")
+		if len(self.living_with) > 1 and any(
+			value in ("alone", "prefer_not") for value in self.living_with
+		):
+			raise ValueError("alone and prefer_not must be selected alone")
+		if ("other" in self.living_with) != bool(self.other_living_with):
+			raise ValueError(
+				"other_living_with is required only with living_with='other'"
+			)
 		return self
 
 

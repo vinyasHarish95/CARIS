@@ -324,16 +324,36 @@ def _onboarding_table(
 	surgery = onboarding.get("surgery") or {}
 	surgery_text = ", ".join(
 		str(value)
-		for value in (surgery.get("joint"), surgery.get("count"), surgery.get("side"))
+		for value in (surgery.get("joint"), surgery.get("side"))
 		if value
 	)
+	languages = list(onboarding.get("languages") or ())
+	if onboarding.get("other_language"):
+		languages = [
+			onboarding["other_language"] if value == "other" else value
+			for value in languages
+		]
+	living_with = list(onboarding.get("living_with") or ())
+	if onboarding.get("other_living_with"):
+		living_with = [
+			onboarding["other_living_with"] if value == "other" else value
+			for value in living_with
+		]
+	housing = onboarding.get("housing_situation")
+	if housing == "other" and onboarding.get("other_housing"):
+		housing = onboarding["other_housing"]
 	rows = [
 		["Role", str(onboarding.get("role") or "n/a")],
 		["Patient name", _paragraph(onboarding.get("patient_name") or "n/a", styles)],
 		["Caregiver name", _paragraph(onboarding.get("caregiver_name") or "n/a", styles)],
-		["Living situation", str(onboarding.get("living_situation") or "n/a")],
 		["Surgery", _paragraph(surgery_text or "n/a", styles)],
 		["Surgery date", str(onboarding.get("surgery_date") or "n/a")],
+		["Languages", _paragraph(", ".join(languages) or "n/a", styles)],
+		["Education", _paragraph(onboarding.get("education_level") or "n/a", styles)],
+		["Housing", _paragraph(housing or "n/a", styles)],
+		["Lives with", _paragraph(", ".join(living_with) or "n/a", styles)],
+		["Can confide", str(onboarding.get("confide_support") or "n/a")],
+		["Can rely on help", str(onboarding.get("help_support") or "n/a")],
 	]
 	return _styled_table(rows)
 

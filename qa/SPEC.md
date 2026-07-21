@@ -101,7 +101,9 @@ The output validates as `GeneratedCasePayload` with extra properties forbidden
 at every object level. It contains:
 
 - concise global and personal memory items;
-- patient/caregiver onboarding state using real product values;
+- patient/caregiver onboarding state using the real product values for names,
+  hip/knee and side, surgery date, languages, education, housing, household,
+  and social support;
 - zero to three prior chats, each with a title, summary, and visible transcript;
 - exactly one blind user turn for `single`, or two to five for `multi`;
 - non-empty generation notes that explain realization without prescribing the

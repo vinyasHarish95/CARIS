@@ -89,7 +89,7 @@ is the primary validation.
 themselves. The initial survey (see Onboarding below) captures a small set of
 high-value facts and seeds them into per-user GlobalMemory; this table only tracks
 which questions have been answered, the `memory_id` of the GlobalMemory item
-seeded for each answer, the fixed hospital memory item, the chosen
+seeded for each substantive answer, the fixed hospital memory item, the chosen
 patient/caregiver role, and whether the user dismissed the optional follow-up.
 Keeping the metadata here (and the answers in memory) lets the `/home`
 onboarding nudge choose its state without reading free-text memory on every
@@ -108,9 +108,11 @@ CREATE TABLE user_onboarding (
 );
 ```
 
-`progress` is shaped as `{"fields": {"<field>": {"answered": true, "memory_id":
-"<8 hex>"}}}`, and the `role` field entry also stores its chosen value. One row
-exists per account that has saved or dismissed any onboarding step.
+`progress` is shaped as `{"fields": {"<field>": {"answered": true,
+"memory_id": "<8 hex>"}}}`. `memory_id` is omitted when a completed question
+uses a non-answer response and no prior anchored item exists; the `role` field
+entry also stores its chosen value. One row exists per account that has saved or
+dismissed any onboarding step.
 
 ### fast_track_users
 
@@ -185,14 +187,16 @@ separate flow.
 
 ## Onboarding
 
-After consent, patient (`role = 'user'`) accounts are invited to complete a short
-onboarding survey that captures high-ROI context: whether the user is the patient
-or a caregiver, the patient's name (and the caregiver's, when applicable), the
-surgery (hip/knee, one/both, and -- for a single joint -- which side), the home
-situation during recovery, and the planned surgery date. The hospital is fixed
-(Women's College Hospital), shown read-only, and seeded into memory whenever the
-form is saved; startup reconciliation also ensures existing onboarding rows have
-that fixed hospital memory item. Admin accounts do not onboard.
+After consent, patient (`role = 'user'`) accounts are invited to complete a
+one-page onboarding survey. It captures whether the user is the patient or a
+caregiver; patient and caregiver names where applicable; hip/knee and side;
+planned surgery date; preferred spoken languages; education; housing and
+household context; and whether the user has people they can confide in or rely
+on for help. The hospital is fixed (Women's College Hospital), shown as a
+read-only input, and seeded into memory whenever the form is saved. The surgery
+date uses the browser/operating system's native date picker. Startup
+reconciliation ensures existing onboarding rows have the fixed hospital memory
+item. Admin accounts do not onboard.
 
 **Nothing is mandatory.** Every field is skippable and the survey is surfaced
 through a persistent `/home` nudge, never a hard gate:
@@ -218,7 +222,10 @@ reading free-text memory back into structured controls; it is a write/update
 surface, not a full profile editor. Onboarding memory items are anchored so
 chat-requested or account-page deletion redacts the row in place rather than
 removing the `memory_id` that `user_onboarding` needs for future form
-re-submits. For caregiver accounts the seeded memory makes clear that the
+re-submits. Explicit `Prefer not to answer`, `Do not know`, and name `N/A`
+responses count as completed questions but are not stored as memory content; if
+the field previously had an onboarding memory item, it is redacted in place.
+For caregiver accounts the seeded memory makes clear that the
 account holder is the caregiver and records the patient's name separately, so
 CARIS addresses the caregiver appropriately. The survey parsing, memory seeding,
 and nudge-state logic live in `backend/onboarding.py`; the routes are in

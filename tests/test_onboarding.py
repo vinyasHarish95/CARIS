@@ -13,7 +13,12 @@ from backend.memory import (
 	PostgresGlobalMemoryStore,
 )
 from backend.onboarding import (
+	FIELD_CONFIDE,
+	FIELD_EDUCATION,
 	FIELD_HOSPITAL,
+	FIELD_HELP_SUPPORT,
+	FIELD_HOUSING,
+	FIELD_LANGUAGES,
 	FIELD_LIVING,
 	FIELD_NAME,
 	FIELD_ROLE,
@@ -26,6 +31,7 @@ from backend.onboarding import (
 	backfill_fixed_hospital_onboarding_memory,
 	dismiss_onboarding_optional,
 	get_onboarding_progress,
+	onboarding_answered_fields,
 	onboarding_memory_contents,
 	parse_onboarding_answers,
 	save_onboarding_answers,
@@ -117,31 +123,35 @@ def test_parse_onboarding_answers_cleans_and_validates() -> None:
 			"role": "patient",
 			"patient_name": "  Pat   Lee  ",
 			"surgery_joint": "knee",
-			"surgery_count": "one",
 			"surgery_side": "left",
-			"living_situation": "alone",
 			"surgery_date": "2026-07-03",
+			"languages": ["english", "french"],
+			"education_level": "college",
+			"housing_situation": "renter",
+			"living_with": ["spouse_partner", "children"],
+			"confide_support": "yes",
+			"help_support": "no",
 		}
 	)
 	assert answers.role == "patient"
 	assert answers.patient_name == "Pat Lee"  # whitespace collapsed
 	assert answers.surgery_side == "left"
 	assert answers.surgery_date == "2026-07-03"
+	assert answers.languages == ("english", "french")
+	assert answers.living_with == ("spouse_partner", "children")
 	assert not answers.is_empty
 
 
-def test_parse_drops_side_for_both_and_caregiver_name_for_patient() -> None:
+def test_parse_drops_caregiver_name_for_patient() -> None:
 	answers = parse_onboarding_answers(
 		{
 			"role": "patient",
 			"surgery_joint": "hip",
-			"surgery_count": "both",
 			"surgery_side": "left",
 			"caregiver_name": "Someone",
 		}
 	)
-	assert answers.surgery_count == "both"
-	assert answers.surgery_side is None  # laterality is meaningless for bilateral
+	assert answers.surgery_side == "left"
 	assert answers.caregiver_name is None  # only kept for caregiver role
 
 
@@ -158,13 +168,19 @@ def test_parse_blank_inputs_are_skipped() -> None:
 	[
 		{"role": "doctor"},
 		{"surgery_joint": "ankle"},
-		{"surgery_count": "three"},
 		{"surgery_side": "middle"},
-		{"living_situation": "nomad"},
+		{"languages": ["klingon"]},
+		{"education_level": "doctorate-ish"},
+		{"housing_situation": "nomad"},
+		{"living_with": ["neighbour"]},
+		{"confide_support": "maybe"},
 		{"surgery_date": "not-a-date"},
 		{"surgery_date": "2026-13-40"},
 		{"surgery_date": "1500-01-01"},
 		{"patient_name": "x" * 101},
+		{"languages": ["english", "prefer_not"]},
+		{"living_with": ["alone", "friends_roommates"]},
+		{"housing_situation": "other", "other_housing": ""},
 	],
 )
 def test_parse_rejects_invalid_values(bad) -> None:
@@ -179,10 +195,15 @@ def test_memory_contents_caregiver_phrasing() -> None:
 			"patient_name": "Jane",
 			"caregiver_name": "John",
 			"surgery_joint": "knee",
-			"surgery_count": "one",
 			"surgery_side": "left",
 			"surgery_date": "2026-07-03",
-			"living_situation": "family",
+			"languages": ["english", "other"],
+			"other_language": "Cree",
+			"education_level": "college",
+			"housing_situation": "owner",
+			"living_with": ["spouse_partner"],
+			"confide_support": "yes",
+			"help_support": "yes",
 		}
 	)
 	contents = onboarding_memory_contents(answers)
@@ -190,26 +211,71 @@ def test_memory_contents_caregiver_phrasing() -> None:
 	assert "Jane" in contents[FIELD_NAME] and "John" in contents[FIELD_NAME]
 	assert "left knee" in contents[FIELD_SURGERY]
 	assert "July 3, 2026" in contents[FIELD_SURGERY_DATE]
-	assert "family" in contents[FIELD_LIVING] or "someone" in contents[FIELD_LIVING]
+	assert "English" in contents[FIELD_LANGUAGES] and "Cree" in contents[FIELD_LANGUAGES]
+	assert "College" in contents[FIELD_EDUCATION]
+	assert "owns" in contents[FIELD_HOUSING]
+	assert "Spouse" in contents[FIELD_LIVING]
+	assert "confide" in contents[FIELD_CONFIDE]
+	assert "rely on" in contents[FIELD_HELP_SUPPORT]
 	assert "Women's College Hospital" in contents[FIELD_HOSPITAL]
 
 
-def test_memory_contents_patient_bilateral_skips_unanswered() -> None:
+def test_memory_contents_patient_skips_unanswered() -> None:
 	answers = parse_onboarding_answers(
 		{
 			"role": "patient",
 			"patient_name": "Pat",
 			"surgery_joint": "hip",
-			"surgery_count": "both",
 		}
 	)
 	contents = onboarding_memory_contents(answers)
 	assert "patient" in contents[FIELD_ROLE].lower()
 	assert "Pat" in contents[FIELD_NAME]
-	assert "both hips" in contents[FIELD_SURGERY]
+	assert "hip replacement" in contents[FIELD_SURGERY]
 	assert FIELD_SURGERY_DATE not in contents  # date not provided
 	assert FIELD_LIVING not in contents
 	assert "Women's College Hospital" in contents[FIELD_HOSPITAL]
+
+
+def test_nonanswers_complete_questions_without_becoming_memory() -> None:
+	answers = parse_onboarding_answers(
+		{
+			"role": "prefer_not",
+			"surgery_joint": "prefer_not",
+			"languages": ["do_not_know"],
+			"education_level": "prefer_not",
+			"housing_situation": "do_not_know",
+			"living_with": ["prefer_not"],
+			"confide_support": "prefer_not",
+			"help_support": "do_not_know",
+		}
+	)
+	contents = onboarding_memory_contents(answers)
+	assert contents == {
+		FIELD_HOSPITAL: "The patient's surgery is at Women's College Hospital."
+	}
+	assert onboarding_answered_fields(answers) == frozenset(
+		{
+			FIELD_ROLE,
+			FIELD_NAME,
+			FIELD_SURGERY,
+			FIELD_HOSPITAL,
+			FIELD_LANGUAGES,
+			FIELD_EDUCATION,
+			FIELD_HOUSING,
+			FIELD_LIVING,
+			FIELD_CONFIDE,
+			FIELD_HELP_SUPPORT,
+		}
+	)
+
+
+def test_name_na_counts_as_answered_without_memory() -> None:
+	answers = parse_onboarding_answers({"role": "patient", "patient_name": " n/A "})
+	assert answers.patient_name is None
+	assert answers.patient_name_declined
+	assert FIELD_NAME in onboarding_answered_fields(answers)
+	assert FIELD_NAME not in onboarding_memory_contents(answers)
 
 
 def test_memory_contents_always_seeds_fixed_hospital() -> None:
@@ -224,7 +290,10 @@ def test_nudge_state_matrix() -> None:
 	assert _progress("patient", ["role"]).nudge_state == NUDGE_AMBER
 	assert _progress("patient", ["role", "name"]).nudge_state == NUDGE_BLUE
 	assert _progress("patient", ["role", "name"], dismissed=True).nudge_state is None
-	full = ["role", "name", "living", "surgery", "surgery_date"]
+	full = [
+		"role", "name", "surgery", "hospital", "surgery_date", "languages",
+		"education", "housing", "living", "confide", "help_support",
+	]
 	assert _progress("patient", full).nudge_state is None
 
 
@@ -312,11 +381,15 @@ def test_save_get_and_nudge_progression_live_tables() -> None:
 			user.user_id,
 			parse_onboarding_answers(
 				{
-					"living_situation": "alone",
 					"surgery_joint": "knee",
-					"surgery_count": "one",
 					"surgery_side": "left",
 					"surgery_date": "2026-07-03",
+					"languages": ["english"],
+					"education_level": "college",
+					"housing_situation": "renter",
+					"living_with": ["alone"],
+					"confide_support": "yes",
+					"help_support": "yes",
 				}
 			),
 			TEST_OBSERVABILITY_TABLES,
@@ -531,7 +604,9 @@ def test_anchored_delete_then_resubmit_updates_same_memory_live_tables() -> None
 
 		save_onboarding_answers(
 			user.user_id,
-			parse_onboarding_answers({"patient_name": "Patricia Lee"}),
+			parse_onboarding_answers(
+				{"role": "patient", "patient_name": "Patricia Lee"}
+			),
 			TEST_OBSERVABILITY_TABLES,
 		)
 		after_resubmit = store.load(user.user_id)
@@ -542,6 +617,53 @@ def test_anchored_delete_then_resubmit_updates_same_memory_live_tables() -> None
 		assert "Patricia Lee" in updated[0].content
 		assert not updated[0].deletable
 		assert sum("Patricia Lee" in item.content for item in after_resubmit) == 1
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_explicit_nonanswers_redact_prior_memory_and_complete_fields_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{
+					"role": "patient",
+					"patient_name": "Pat Lee",
+					"languages": ["english"],
+				}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		before = store.load(user.user_id)
+		name_id = next(item.memory_id for item in before if "Pat Lee" in item.content)
+		language_id = next(
+			item.memory_id for item in before if "comfortable speaking" in item.content
+		)
+
+		progress = save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{
+					"role": "patient",
+					"patient_name": "N/A",
+					"languages": ["prefer_not"],
+				}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		after = {item.memory_id: item.content for item in store.load(user.user_id)}
+		assert after[name_id] == ANCHORED_MEMORY_TOMBSTONE
+		assert after[language_id] == ANCHORED_MEMORY_TOMBSTONE
+		assert progress.core_complete
+		assert FIELD_LANGUAGES in progress.answered_fields
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

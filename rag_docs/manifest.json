@@ -194,5 +194,26 @@
 	{
 		"name": "Dr. Zywiel Surgeon Information",
 		"filename": "uofT-aboutDr.Zywiel-nd.pdf"
+	},
+	{
+		"name": "How to Find Women's College Hospital",
+		"filename": "wch-howToFindHospital-2026.pdf"
+	},
+	{
+		"name": "Managing Your Pain with a Peripheral Nerve Block",
+		"filename": "uhn-managingPainPeripheralNerveBlock-2022.pdf"
+	},
+	{
+		"name": "Peripheral Nerve Block Visual",
+		"filename": "chatGPT-peripheralNerveBlockVisual-nd.pdf"
+	},
+	{
+		"name": "Information about Spinal Anesthetic",
+		"filename": "rcoa-aboutSpinalAnesthetic-2014.pdf"
+	},
+	{
+		"name": "Spinal Anesthetic Visual",
+		"filename": "BMCAnesthesiology-schematicOfSpinalAnesthestic-2021.pdf"
 	}
+	
 ]

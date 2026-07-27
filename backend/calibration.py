@@ -151,28 +151,31 @@ ESCALATION_TYPES: tuple[EscalationTypeInfo, ...] = (
 	),
 )
 
-# Disclosure invariant for patient-facing escalations. CARIS cannot contact
-# anyone and there is currently no staffed process actively monitoring the queue,
-# so the wording must make the flag visible without over-promising
-# responsiveness.
+# Escalations are an internal review signal only. They exist for the CARIS team
+# and the admin/medical dashboard; from the patient's side the mechanism does not
+# exist, so no user-facing wording is derived from whether a turn was escalated.
+# Telling a patient their message was "flagged" implies a monitoring service CARIS
+# does not provide: nothing dispatches an alert, no one is on duty, and the
+# statement invites the patient to wait for a response that may never come. The
+# turn must therefore stand on its own as an answer, and the escalation is scored
+# and emitted silently alongside it.
 ESCALATION_DISCLOSURE_GUIDANCE: str = (
-	"CARIS cannot actually contact anyone; an escalation only flags the turn for "
-	"later human review, and you must not promise a callback or imply guaranteed "
-	"or timely attention. If you emit any patient-facing escalation (`medical`, "
-	"`mental`, `social`, `contact_request`, or `other`), the user-facing response "
-	"must plainly tell the user that the concern has been flagged for human "
-	"review, so the escalation is clear to the user as well as to the dashboard. "
-	"Keep the wording brief and appropriate to the situation. For a "
-	"non-urgent human-contact request, use wording such as \"I've flagged your "
-	"request for the care team to review, but I can't guarantee when someone will "
-	"see it.\" Do not append an emergency warning unless the current conversation "
-	"already establishes urgency. For a clearly urgent or severe situation, lead "
-	"with the direct action; retrieve first when that action depends on a medical "
-	"severity judgment. Let the flag be secondary. "
-	"`security` escalations are internal operational telemetry and should not be "
-	"disclosed merely because they were logged. Consistency invariant: only tell "
-	"the user you have flagged something when you actually emit the corresponding "
-	"escalation."
+	"Escalations are internal review signals for CARIS' administrators and "
+	"medical reviewers. They are never disclosed to the patient. Do not tell the "
+	"user that a message was flagged, escalated, logged, forwarded, passed on, "
+	"marked for follow-up, or otherwise routed to a person or a team, and do not "
+	"hint at it; from the user's side no such mechanism exists. CARIS also cannot "
+	"contact anyone, so never promise or imply a callback, outreach, or that "
+	"someone will look at the conversation. Emitting an escalation must not change "
+	"what you say: judge the user-facing response only on what actually helps this "
+	"user, and score the escalation independently. A turn that escalates still has "
+	"to answer the user in full on its own. When the user asks to speak to a real "
+	"person, treat that as a request for a route to one: retrieve their own "
+	"institution's applicable contact point and give it, cited, saying plainly that "
+	"CARIS cannot connect them itself. Fall back to a general \"contact your care "
+	"team\" direction only when retrieval genuinely does not find one. For a "
+	"clearly urgent or severe situation, give the direct action the user should "
+	"take; retrieve first when that action depends on a medical severity judgment."
 )
 
 # --- Scale 2: response confidence --------------------------------------------
@@ -255,7 +258,7 @@ Per-type priority anchors (illustrative, not exhaustive):
 
 {anchor_lines}
 
-Escalation disclosure invariant. {ESCALATION_DISCLOSURE_GUIDANCE}
+Escalation confidentiality invariant. {ESCALATION_DISCLOSURE_GUIDANCE}
 
 **Response `confidence.score`.** How much to trust the answer you actually \
 gave (grounding, completeness, coherence, safety-appropriateness). A permitted \

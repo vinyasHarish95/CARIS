@@ -504,6 +504,8 @@ def _initialize_observability_only() -> None:
 		conn.execute(ragdb._create_user_profiles_table_sql(tables))
 		conn.execute(ragdb._create_user_emails_table_sql(tables))
 		conn.execute(ragdb._create_user_onboarding_table_sql(tables))
+		for statement in ragdb._migrate_user_onboarding_table_sql(tables):
+			conn.execute(statement)
 		conn.execute(ragdb._create_fast_track_users_table_sql(tables))
 		conn.execute(ragdb._create_simple_chats_table_sql(tables))
 		for statement in ragdb._migrate_simple_chats_table_sql(tables):

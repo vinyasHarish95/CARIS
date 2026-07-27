@@ -59,6 +59,38 @@ Two consequences follow:
    role/adversarial fields) every time the corpus loads, so a malformed manual
    edit fails loudly rather than silently.
 
+A newer checkpoint is not automatically newer on every subject. The JSON is
+authoritative, so where a product-behaviour change landed in JSON first, an
+older upstream wording is lagging rather than correcting it, and re-sync must
+not revert it. Before changing corpus text that encodes a product invariant,
+check `git log -p -- qa/docs/corpus/` — if the "new" PDF wording is what the
+JSON itself said at an earlier commit, that is stale text making a round trip,
+not a revision.
+
+### Escalation disclosure: a divergence that must survive re-sync
+
+Escalations are internal to the CARIS team. The user-facing response must never
+say a message was flagged, escalated, routed to a person, or that someone will
+be in touch; a request to speak to a human is answered with the cited contact
+point instead (`design_docs/escalation_monitoring.md`).
+
+The rule used to be the opposite. Disclosure was required whenever an escalation
+was emitted, and the contact-honesty invariant was correspondingly
+one-directional: a "flagged for a person" claim only had to be *backed by* a
+real escalation. Corpus text written against the old rule is dangerous rather
+than merely dated, because it still reads as coherent — it will grade current
+CARIS as failing, and will instruct the case generator to expect behaviour the
+product no longer produces.
+
+Treat any incoming text that matches the old wording, or reads closely around
+the escalation and contact-honesty parts, as lagging upstream. Keep or rewrite
+it so it does not claim escalation. The entries that carry this invariant are
+the `seeds.json` intro invariant run, seeds 19 and 66 (both `prose` and
+`tags.invariants`), and the rubric's contact-honesty item in both
+`deterministic_checks` and `full_text`. Note that `tags` is rendered into the
+generator prompt verbatim by `qa/corpus.py::_render_catalog`, so a tag left
+stale contradicts its own entry's prose.
+
 ## Why this split exists
 
 A prior version of this directory had `build_corpus.py`, a script that opened

@@ -33,6 +33,7 @@ from backend.auth import (
 	get_user_email,
 	get_user_profile,
 	login_required,
+	onboarding_gate_active,
 	refresh_authenticated_session,
 	register_auth_routes,
 	set_fast_track_user_password,
@@ -77,6 +78,7 @@ from backend.onboarding import (
 	backfill_fixed_hospital_onboarding_memory,
 	dismiss_onboarding_optional,
 	get_onboarding_progress,
+	onboarding_survey_submitted,
 	parse_onboarding_answers,
 	save_onboarding_answers,
 )
@@ -577,6 +579,9 @@ def create_app(
 		# remain (until the user dismisses it), then gone. The email nudge yields
 		# until onboarding is complete or dismissed; it disappears once an email is
 		# saved. Fast-track accounts in particular start with no email at all.
+		#
+		# The email nudge is currently commented out of home.html. Its state is
+		# still computed here so re-enabling the banner needs no backend change.
 		if user is not None:
 			onboarding_nudge_state = get_onboarding_progress(
 				user_id, observability_tables
@@ -643,9 +648,13 @@ def create_app(
 					return redirect(url_for("home", onboarding_saved=1), code=303)
 				if request.is_json:
 					return jsonify({"error": error}), 400
+		# While the gate holds this account here, the page drops the ways back out
+		# to a product surface the request cannot reach yet; once the survey has
+		# been submitted it is an ordinary edit form reached from the account page.
 		return render_template(
 			"onboarding.html",
 			error=error,
+			survey_required=onboarding_gate_active(user, observability_tables),
 			language_options=LANGUAGE_OPTIONS,
 			education_options=EDUCATION_OPTIONS,
 			housing_options=HOUSING_OPTIONS,

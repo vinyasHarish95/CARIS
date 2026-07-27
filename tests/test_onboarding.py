@@ -35,6 +35,7 @@ from backend.onboarding import (
 	onboarding_cleared_memory_fields,
 	onboarding_memory_contents,
 	onboarding_partial_fields,
+	onboarding_survey_submitted,
 	parse_onboarding_answers,
 	save_onboarding_answers,
 )
@@ -112,6 +113,19 @@ def _count_onboarding_rows(user_id: str) -> int:
 		).fetchone()
 
 	return run_rag_transaction(_count)[0]
+
+
+def _submitted_at(user_id: str):
+	def _load(conn):
+		return conn.execute(
+			sql.SQL("SELECT submitted_at FROM {} WHERE user_id = %s").format(
+				sql.Identifier(TEST_OBSERVABILITY_TABLES.user_onboarding)
+			),
+			(user_id,),
+		).fetchone()
+
+	row = run_rag_transaction(_load)
+	return row[0] if row is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +523,125 @@ def test_save_get_and_nudge_progression_live_tables() -> None:
 		final = get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES)
 		assert final.all_complete
 		assert final.nudge_state is None
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_a_blank_submit_clears_the_gate_and_keeps_its_first_timestamp_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+
+		assert not onboarding_survey_submitted(
+			user.user_id, TEST_OBSERVABILITY_TABLES
+		)
+
+		# Declining every question is a valid submission: the gate asks for the
+		# form to be saved, not for any particular answer.
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		assert onboarding_survey_submitted(user.user_id, TEST_OBSERVABILITY_TABLES)
+		first_submitted_at = _submitted_at(user.user_id)
+		assert first_submitted_at is not None
+
+		# The core facts are still unanswered, so the nudge stays amber even
+		# though the account is now past the gate.
+		assert (
+			get_onboarding_progress(user.user_id, TEST_OBSERVABILITY_TABLES).nudge_state
+			== NUDGE_AMBER
+		)
+
+		# A later edit is not a second submission; the recorded time is the first.
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"role": "patient", "patient_name": "Pat Lee"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		assert _submitted_at(user.user_id) == first_submitted_at
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_dismissing_the_optional_follow_up_does_not_clear_the_gate_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+
+		# Dismissal creates the onboarding row, which is exactly why row existence
+		# cannot stand in for a submitted survey.
+		dismiss_onboarding_optional(user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert _count_onboarding_rows(user.user_id) == 1
+		assert _submitted_at(user.user_id) is None
+		assert not onboarding_survey_submitted(
+			user.user_id, TEST_OBSERVABILITY_TABLES
+		)
+
+		# Saving afterwards clears the gate without disturbing the dismissal.
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		assert onboarding_survey_submitted(user.user_id, TEST_OBSERVABILITY_TABLES)
+		assert get_onboarding_progress(
+			user.user_id, TEST_OBSERVABILITY_TABLES
+		).optional_dismissed
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_legacy_progress_rows_are_backfilled_past_the_gate_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		completed = create_user(
+			"completed", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		dismissed = create_user(
+			"dismissed", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		save_onboarding_answers(
+			completed.user_id,
+			parse_onboarding_answers({"role": "patient", "patient_name": "Pat Lee"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		dismiss_onboarding_optional(dismissed.user_id, TEST_OBSERVABILITY_TABLES)
+
+		# Reproduce rows as they existed before submitted_at was introduced, then
+		# re-run schema initialization so the real migration backfills them.
+		def _drop_submitted_at(conn) -> None:
+			conn.execute(
+				sql.SQL("UPDATE {} SET submitted_at = NULL").format(
+					sql.Identifier(TEST_OBSERVABILITY_TABLES.user_onboarding)
+				)
+			)
+
+		run_rag_transaction(_drop_submitted_at)
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+
+		# An account that had really filled the survey is not sent back through the
+		# gate; one that only dismissed the follow-up still has to submit it.
+		assert onboarding_survey_submitted(
+			completed.user_id, TEST_OBSERVABILITY_TABLES
+		)
+		assert not onboarding_survey_submitted(
+			dismissed.user_id, TEST_OBSERVABILITY_TABLES
+		)
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)
@@ -1020,15 +1153,30 @@ def test_onboarding_nudge_flow_end_to_end_live_tables() -> None:
 				"/agree", json={"agree": True}, headers={"X-CSRF-Token": agree_csrf}
 			)
 
-			# Fresh patient account: /home shows the amber onboarding nudge.
+			# Fresh patient account: /home is gated until the survey is submitted.
+			gated_home = client.get("/home")
+			assert gated_home.status_code == 303
+			assert gated_home.headers["Location"] == "/onboarding"
+
+			# The onboarding form renders and an entirely blank submit clears the
+			# gate, because the gate requires the form to be seen, not answered.
+			onboarding_page = client.get("/onboarding")
+			assert onboarding_page.status_code == 200
+			assert b'name="role"' in onboarding_page.data
+			blank_save = client.post(
+				"/onboarding",
+				data={"csrf_token": _extract_csrf_token(onboarding_page.data)},
+			)
+			assert blank_save.status_code == 303
+
+			# Past the gate with the core facts still missing: the amber nudge
+			# remains reachable and keeps asking for them.
 			home_amber = client.get("/home")
 			assert home_amber.status_code == 200
 			assert b"onboarding-nudge-amber" in home_amber.data
 
-			# The onboarding form renders and posting the core facts redirects home.
+			# Posting the core facts redirects home.
 			onboarding_page = client.get("/onboarding")
-			assert onboarding_page.status_code == 200
-			assert b'name="role"' in onboarding_page.data
 			onboarding_csrf = _extract_csrf_token(onboarding_page.data)
 			save_response = client.post(
 				"/onboarding",
@@ -1045,11 +1193,8 @@ def test_onboarding_nudge_flow_end_to_end_live_tables() -> None:
 			home_blue = client.get("/home")
 			assert b"onboarding-nudge-amber" not in home_blue.data
 			assert b"Don't ask about the rest" in home_blue.data
-			# The email nudge yields while the onboarding nudge is present.
-			assert b"email-nudge" not in home_blue.data
 
-			# Dismissing the optional follow-up clears the onboarding nudge, and the
-			# email nudge surfaces in its place.
+			# Dismissing the optional follow-up clears the onboarding nudge.
 			dismiss_csrf = _extract_csrf_token(home_blue.data)
 			dismiss_response = client.post(
 				"/onboarding/dismiss", data={"csrf_token": dismiss_csrf}
@@ -1057,7 +1202,12 @@ def test_onboarding_nudge_flow_end_to_end_live_tables() -> None:
 			assert dismiss_response.status_code == 303
 			home_done = client.get("/home")
 			assert b"onboarding-nudge" not in home_done.data
-			assert b"email-nudge" in home_done.data
+			# The email nudge is commented out of templates/home.html, so it stays
+			# absent even in the state that would otherwise surface it. Restoring
+			# the banner should make this assertion fail and be reinstated as the
+			# nudge-precedence check it used to be.
+			assert b"email-nudge" not in home_blue.data
+			assert b"email-nudge" not in home_done.data
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

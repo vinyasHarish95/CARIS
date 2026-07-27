@@ -11,6 +11,7 @@
 	</script>
 </head>
 <body>
+	{% set hide_account_link = survey_required %}
 	{% include "_navbar.html" %}
 	<main class="shell shell-narrow">
 		<h1>Welcome to CARIS</h1>
@@ -19,16 +20,18 @@
 		{% endif %}
 		<section class="panel">
 			<p class="onboarding-intro">
-				A few quick questions help CARIS support you better. Everything here is
-				optional: skip anything you'd rather not share, update it later, or just
-				tell CARIS in a chat. See our
-				<a href="{{ url_for('privacy') }}" target="_blank" rel="noopener">Privacy Policy</a>.
+				A few quick questions help CARIS support you better.
 			</p>
-			<p class="onboarding-note">
-				Details you choose to share are saved to CARIS's memory. Leaving a field
-				blank keeps whatever you've set before. If you switch between patient and
-				caregiver, enter the applicable names again.
-			</p>
+			{# The note describes only what a re-save does, so it has nothing to say
+			   the first time through: there are no earlier answers for a blank field
+			   to preserve, and no role to switch away from. #}
+			{% if not survey_required %}
+				<p class="onboarding-note">
+					Details you choose to share are saved to CARIS's memory. Leaving a field
+					blank keeps whatever you've set before. If you switch between patient and
+					caregiver, enter the applicable names again.
+				</p>
+			{% endif %}
 			<form id="onboarding-form" class="onboarding-form account-form" method="post" action="{{ url_for('onboarding') }}">
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
@@ -203,7 +206,12 @@
 						<md-icon slot="icon">check</md-icon>
 						Save
 					</md-filled-button>
-					<md-text-button href="{{ url_for('home') }}">Skip for now</md-text-button>
+					{# Leaving without saving is only an option once the survey has been
+					   submitted at least once; before that this page is the gate, and
+					   "Skip for now" would bounce straight back here. #}
+					{% if not survey_required %}
+						<md-text-button href="{{ url_for('home') }}">Skip for now</md-text-button>
+					{% endif %}
 				</div>
 			</form>
 		</section>

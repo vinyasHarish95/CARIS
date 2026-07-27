@@ -77,11 +77,12 @@ CREATE TABLE user_emails (
 );
 ```
 
-Email is optional at account creation. Accounts without an email row see a
-persistent, non-dismissable nudge on `/home` pointing them to the account page,
-where they can add or update it. The CHECK is a deliberately permissive shape
-filter (single `@`, a dotted domain, no whitespace); `backend.auth._validate_email`
-is the primary validation.
+Email is optional at account creation, and the account page is where a user adds
+or updates it. A persistent, non-dismissable `/home` nudge for accounts without
+an email row is implemented but currently commented out of
+`templates/home.html`; see Onboarding below. The CHECK is a deliberately
+permissive shape filter (single `@`, a dotted domain, no whitespace);
+`backend.auth._validate_email` is the primary validation.
 
 ### user_onboarding
 
@@ -90,21 +91,23 @@ themselves. The initial survey (see Onboarding below) captures a small set of
 high-value facts and seeds them into per-user GlobalMemory; this table only tracks
 which questions have been answered, the `memory_id` of the GlobalMemory item
 seeded for each substantive answer, the fixed hospital memory item, the chosen
-patient/caregiver role, and whether the user dismissed the optional follow-up.
-Keeping the metadata here (and the answers in memory) lets the `/home`
-onboarding nudge choose its state without reading free-text memory on every
-request.
+patient/caregiver role, whether the user dismissed the optional follow-up, and
+when the survey was first submitted. Keeping the metadata here (and the answers
+in memory) lets the onboarding gate and the `/home` onboarding nudge resolve
+their state without reading free-text memory on every request.
 
 ```sql
 CREATE TABLE user_onboarding (
 	user_id char(64) PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
 	progress jsonb NOT NULL DEFAULT '{}'::jsonb,
 	optional_dismissed boolean NOT NULL DEFAULT false,
+	submitted_at timestamptz,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	updated_at timestamptz NOT NULL DEFAULT now(),
 	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
 	CHECK (jsonb_typeof(progress) = 'object'),
-	CHECK (updated_at >= created_at)
+	CHECK (updated_at >= created_at),
+	CHECK (submitted_at IS NULL OR submitted_at >= created_at)
 );
 ```
 
@@ -113,6 +116,15 @@ CREATE TABLE user_onboarding (
 uses a non-answer response and no prior anchored item exists; the `role` field
 entry also stores its chosen value. One row exists per account that has saved or
 dismissed any onboarding step.
+
+`submitted_at` holds the time of the first successful save and is what the
+onboarding gate reads. Re-submitting the form keeps the original value. It is a
+column rather than an inference from `progress` because dismissing the optional
+follow-up also creates a row, so row existence alone would clear the gate for an
+account that never opened the survey. Rows written before this column existed
+are backfilled from `updated_at` when they carry per-field progress, which only
+a real save produces, so accounts that completed the survey earlier are not sent
+back through the gate.
 
 ### fast_track_users
 
@@ -166,8 +178,10 @@ product requests with an agreement-required response. `/agree` shows the current
 text, requires the user to check "I agree", and then records the agreement
 before returning the user to their requested page. `/agree` links to `/terms`
 and `/privacy`, which are exempt from the consent gate so they remain readable
-before a user has agreed. Admin accounts bypass `/agree`; a manual admin request
-to `/agree` redirects to the admin dashboard.
+before a user has agreed. The page also hides the navigation bar's Account
+button, since `/account` is gated and the button would only bounce back to
+`/agree`. Admin accounts bypass `/agree`; a manual admin request to `/agree`
+redirects to the admin dashboard.
 
 ---
 
@@ -187,9 +201,9 @@ separate flow.
 
 ## Onboarding
 
-After consent, patient (`role = 'user'`) accounts are invited to complete a
-one-page onboarding survey. It captures whether the user is the patient or a
-caregiver; patient and caregiver names where applicable; hip/knee and side;
+After consent, patient (`role = 'user'`) accounts are sent to a one-page
+onboarding survey. It captures whether the user is the patient or a caregiver;
+patient and caregiver names where applicable; hip/knee and side;
 planned surgery date; preferred spoken languages; education; housing and
 household context; and whether the user has people they can confide in or rely
 on for help. The hospital is fixed (Women's College Hospital), shown as a
@@ -200,16 +214,42 @@ browser/operating system's native date picker. Startup reconciliation ensures
 existing onboarding rows have the fixed hospital memory item. Admin accounts do
 not onboard.
 
-**Nothing is mandatory.** Every field is skippable and the survey is surfaced
-through a persistent `/home` nudge, never a hard gate:
+**No question is mandatory; submitting the form once is.** Every field remains
+skippable and a survey saved entirely blank is valid, so a user can decline
+every question and still proceed. What is required is pressing Save, which is
+what lets CARIS ask the questions at the one moment the user is oriented toward
+setup rather than interrupting them later.
+
+New patient accounts therefore land on `/onboarding` immediately after the
+`/agree` consent gate rather than on `/home`. Until `user_onboarding.submitted_at`
+is set, a `role = 'user'` account requesting any patient-facing route is
+redirected to the survey, and JSON product requests receive an
+`onboarding_required` response. The gate mirrors the consent gate in
+`backend/auth.py` and runs immediately after it, sharing its exempt-endpoint set
+plus `/onboarding` itself: anything readable before a user has agreed stays
+readable before they have onboarded, including `/terms`, `/privacy`, and
+logout. Admin accounts have no patient profile and are never gated. The survey
+page hides its "Skip for now" action and the navigation bar's Account button
+until the survey has been submitted, since neither destination is reachable
+before then; both return once the form becomes an ordinary edit surface reached
+from `/account`. The note about blank fields preserving earlier answers is
+likewise held back on the first pass, where there are no earlier answers.
+
+After that single gate, the remaining gaps are chased only by a persistent
+`/home` nudge:
 
 - **Amber (non-dismissable)** while the core facts (role + name) are missing.
 - **Blue (dismissable)** once the core facts are saved but optional facts remain;
   the user can choose "Don't ask about the rest" to stop it.
 - **Gone** once everything is saved or the optional nudge is dismissed.
 
+Amber remains reachable because a survey submitted blank clears the gate without
+answering role or name.
+
 The onboarding nudge takes precedence over the email nudge, so `/home` shows at
-most one of the two at a time.
+most one of the two at a time. The email nudge is currently commented out of
+`templates/home.html`; its state is still computed server-side so restoring the
+banner needs no backend change.
 
 **Storage and editing.** Answers are seeded directly into per-user GlobalMemory
 (see `design_docs/memory.md`) so they shape every future chat turn; there is no

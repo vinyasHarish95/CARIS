@@ -175,6 +175,10 @@
 				</div>
 			</section>
 		{% endif %}
+		{# The email nudge is temporarily hidden. `show_email_nudge` is still
+		   computed in backend/entrypoint.py, so restoring the banner is only a
+		   matter of uncommenting this block. Adding an email remains available on
+		   the account page in the meantime.
 		{% if show_email_nudge %}
 			<section class="home-intro email-nudge" aria-labelledby="email-nudge-title">
 				<div class="home-intro-mark" aria-hidden="true">
@@ -199,6 +203,7 @@
 				</div>
 			</section>
 		{% endif %}
+		#}
 		{% if chats %}
 			<section class="chat-list" aria-label="Your chats">
 				{% if pinned_chats %}

@@ -265,6 +265,9 @@ Consistent with `policies` and `design_docs/observability.md`:
 - Chunked synthesis to read very long responses in full.
 - Per-user voice and playback-speed preferences (profile/memory backed) and a
   voice picker.
+- Per-language voice selection and delivery instructions. CARIS currently speaks
+  every language with one English-authored configuration; see
+  `design_docs/multilingual.md`.
 - Read-along highlighting of the text as it is spoken.
 
 ---

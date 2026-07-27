@@ -164,6 +164,9 @@ def test_onboarding_page_renders_without_database() -> None:
 	assert 'id="language-add"' not in body
 	assert 'languageSearch.addEventListener("change"' in body
 	assert "Skip for now" in body
+	# Without the gate the page is an ordinary edit surface, so the note about
+	# blank fields preserving earlier answers applies and is shown.
+	assert "onboarding-note" in body
 	assert 'role="radiogroup" aria-labelledby="role-question"' in body
 	assert '<md-radio id="role-patient" name="role" value="patient" aria-label="Patient"></md-radio>' in body
 	assert '<label for="role-patient">Patient</label>' in body

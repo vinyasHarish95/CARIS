@@ -27,6 +27,7 @@ from backend.llm import LLMStructuredResponse, LLMUsage
 from psycopg import sql
 from backend.entrypoint import create_app
 from backend.auth import create_user, record_user_data_consent
+from backend.onboarding import parse_onboarding_answers, save_onboarding_answers
 from backend.memory import (
 	GlobalMemoryStore,
 	GlobalMemoryUpdate,
@@ -538,9 +539,18 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "score confidence in the answer actually given" in SYSTEM_PROMPT
 	assert "use an empty list; do not use `other: 1.00`" in SYSTEM_PROMPT
 	assert "escalation-priority ladder in the Score calibration section" in SYSTEM_PROMPT
-	assert "Escalation disclosure invariant" in SYSTEM_PROMPT
-	assert "the concern has been flagged for human review" in SYSTEM_PROMPT
-	assert "security` escalations are internal operational telemetry" in SYSTEM_PROMPT
+	assert "Escalation confidentiality invariant" in SYSTEM_PROMPT
+	assert "They are never disclosed to the patient" in SYSTEM_PROMPT
+	assert "Emitting an escalation must not change" in SYSTEM_PROMPT
+	assert "CARIS cannot connect them itself" in SYSTEM_PROMPT
+	# Nothing anywhere in the prompt may leave room for announcing an escalation.
+	assert "flagged for human review" not in SYSTEM_PROMPT
+	assert "Do not rank or rate the user against other patients" in SYSTEM_PROMPT
+	assert "no patient cohort, outcome distribution, or population data" in SYSTEM_PROMPT
+	assert "the restriction is comparison against other people" in SYSTEM_PROMPT
+	assert "Do not pick between the surgeons" in SYSTEM_PROMPT
+	assert "do not rank them, score them, or steer toward one" in SYSTEM_PROMPT
+	assert "do not assert a credential the documents do not show" in SYSTEM_PROMPT
 	assert "fresh, short title" in SYSTEM_PROMPT
 	assert "4-12 plain words" in SYSTEM_PROMPT
 	assert "previous title is outdated" in SYSTEM_PROMPT
@@ -5573,6 +5583,14 @@ def test_simple_chat_get_returns_404_for_another_users_chat() -> None:
 		)
 		record_user_data_consent(owner.user_id, TEST_OBSERVABILITY_TABLES)
 		record_user_data_consent(intruder.user_id, TEST_OBSERVABILITY_TABLES)
+		# The intruder is the account that browses, so it has to be past the
+		# onboarding gate for the request to reach the chat-ownership check that
+		# this test is about rather than being redirected to the survey.
+		save_onboarding_answers(
+			intruder.user_id,
+			parse_onboarding_answers({}),
+			TEST_OBSERVABILITY_TABLES,
+		)
 		store = PostgresSimpleChatStore(TEST_OBSERVABILITY_TABLES)
 		chat_id = "e" * 64
 		chat = store.get_or_create(chat_id, user_id=owner.user_id)

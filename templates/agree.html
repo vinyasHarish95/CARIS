@@ -11,6 +11,9 @@
 	</script>
 </head>
 <body>
+	{# This template renders only while the consent gate is holding the account,
+	   so /account is unreachable and the button would only bounce back here. #}
+	{% set hide_account_link = true %}
 	{% include "_navbar.html" %}
 	<div class="auth-shell">
 		<main class="auth-card auth-card-wide">

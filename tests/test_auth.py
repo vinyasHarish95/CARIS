@@ -45,6 +45,7 @@ from backend.rag import (
 	drop_observability_schema,
 	drop_rag_schema,
 	initialize_observability_schema,
+	run_rag_transaction,
 )
 from backend.simple_chat import SimpleChatService
 from config import (
@@ -108,6 +109,33 @@ def _extract_csrf_token(html: bytes) -> str:
 	match = re.search(rb'name="csrf_token" value="([^"]+)"', html)
 	assert match is not None
 	return match.group(1).decode("utf-8")
+
+
+def _clear_onboarding_gate(user_id: str) -> None:
+	"""Record a submitted onboarding survey without seeding its memory.
+
+	Tests below that only need an account past the onboarding gate use this
+	rather than `save_onboarding_answers`, which also seeds the fixed hospital
+	GlobalMemory item and would change what the memory-facing assertions see.
+	Tests that exercise the gate itself go through the real `/onboarding` POST.
+	"""
+
+	def _mark(conn) -> None:
+		conn.execute(
+			sql.SQL(
+				"""
+				INSERT INTO {} (
+					user_id, progress, optional_dismissed, submitted_at,
+					created_at, updated_at, caris_version
+				)
+				VALUES (%s, '{{}}'::jsonb, false, now(), now(), now(), %s)
+				ON CONFLICT (user_id) DO UPDATE SET submitted_at = now()
+				"""
+			).format(sql.Identifier(TEST_OBSERVABILITY_TABLES.user_onboarding)),
+			(user_id, CARIS_VERSION),
+		)
+
+	run_rag_transaction(_mark)
 
 
 def test_create_and_authenticate_user_live_tables() -> None:
@@ -1014,6 +1042,14 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 					"next": "/home",
 				},
 			)
+			# A fast-track account meets the same onboarding gate as any other
+			# patient account before the account page becomes reachable.
+			gated_account_response = client.get("/account")
+			onboarding_page = client.get("/onboarding")
+			client.post(
+				"/onboarding",
+				data={"csrf_token": _extract_csrf_token(onboarding_page.data)},
+			)
 			account_page = client.get("/account")
 			account_csrf_token = _extract_csrf_token(account_page.data)
 			set_password_response = client.post(
@@ -1065,8 +1101,13 @@ def test_fast_track_page_creates_user_and_account_set_password() -> None:
 		assert b"Terms of Service" in agree_page.data
 		assert b"Privacy Policy" in agree_page.data
 		assert b"md-checkbox" in agree_page.data
+		# The consent gate would bounce /account straight back here, so the
+		# navigation bar does not offer it.
+		assert b"/account" not in agree_page.data
 		assert agree_submit_response.status_code == 303
 		assert agree_submit_response.headers["Location"] == "/home"
+		assert gated_account_response.status_code == 303
+		assert gated_account_response.headers["Location"] == "/onboarding"
 		assert account_page.status_code == 200
 		assert b"Set password" in account_page.data
 		assert b"Current password" not in account_page.data
@@ -1100,6 +1141,7 @@ def test_account_memory_page_allows_edit_and_delete_live_tables() -> None:
 			TEST_OBSERVABILITY_TABLES,
 		)
 		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		_clear_onboarding_gate(user.user_id)
 		global_store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
 		personal_store = PostgresPersonalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
 		global_store.apply_updates(
@@ -1281,6 +1323,7 @@ def test_authenticated_signup_and_fast_track_posts_do_not_switch_accounts() -> N
 			TEST_OBSERVABILITY_TABLES,
 		)
 		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		_clear_onboarding_gate(user.user_id)
 		app = create_app(
 			auth_enabled=True,
 			fast_track_enabled=True,
@@ -1343,6 +1386,7 @@ def test_account_hides_and_rejects_phone_linking_when_voice_disabled(monkeypatch
 			TEST_OBSERVABILITY_TABLES,
 		)
 		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		_clear_onboarding_gate(user.user_id)
 		monkeypatch.setenv("CARIS_VOICE_ENABLED", "false")
 		app = create_app(
 			observability_tables=TEST_OBSERVABILITY_TABLES,
@@ -1402,6 +1446,7 @@ def test_account_json_phone_link_returns_code_and_rejects_unknown_action(
 			TEST_OBSERVABILITY_TABLES,
 		)
 		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		_clear_onboarding_gate(user.user_id)
 		monkeypatch.setenv("CARIS_VOICE_ENABLED", "true")
 		monkeypatch.setenv("CARIS_ACS_PHONE_NUMBER", "+14165550100")
 		app = create_app(
@@ -1458,6 +1503,7 @@ def test_account_change_password_requires_current_password() -> None:
 			TEST_OBSERVABILITY_TABLES,
 		)
 		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		_clear_onboarding_gate(user.user_id)
 		app = create_app(
 			auth_enabled=True,
 			observability_tables=TEST_OBSERVABILITY_TABLES,
@@ -1526,6 +1572,7 @@ def test_account_change_password_invalidates_other_sessions() -> None:
 			TEST_OBSERVABILITY_TABLES,
 		)
 		record_user_data_consent(user.user_id, TEST_OBSERVABILITY_TABLES)
+		_clear_onboarding_gate(user.user_id)
 		app = create_app(
 			auth_enabled=True,
 			observability_tables=TEST_OBSERVABILITY_TABLES,
@@ -1638,6 +1685,20 @@ def test_signup_creates_user_role_and_logs_in() -> None:
 				json={"agree": True},
 				headers={"X-CSRF-Token": agree_csrf_token},
 			)
+			gated_home_response = client.get("/home")
+			gated_index_response = client.get("/")
+			gated_chat_response = client.get("/simple_chat/" + "a" * 64)
+			gated_json_response = client.get(
+				"/home", headers={"Accept": "application/json"}, json={}
+			)
+			onboarding_page = client.get("/onboarding")
+			onboarding_csrf_token = _extract_csrf_token(onboarding_page.data)
+			# The survey is submitted with nothing filled in, which is the whole
+			# point of the gate: it requires the form to be seen, not answered.
+			onboarding_response = client.post(
+				"/onboarding",
+				data={"csrf_token": onboarding_csrf_token},
+			)
 			index_response = client.get("/")
 			home_response = client.get("/home")
 
@@ -1654,6 +1715,25 @@ def test_signup_creates_user_role_and_logs_in() -> None:
 		assert blocked_home_response.headers["Location"].startswith("/agree?next=")
 		assert bad_agree_response.status_code == 400
 		assert agree_response.status_code == 200
+		# Consent alone does not open the product: every patient-facing surface
+		# routes to the survey, not just /home.
+		assert gated_home_response.status_code == 303
+		assert gated_home_response.headers["Location"] == "/onboarding"
+		assert gated_index_response.status_code == 303
+		assert gated_index_response.headers["Location"] == "/onboarding"
+		assert gated_chat_response.status_code == 303
+		assert gated_chat_response.headers["Location"] == "/onboarding"
+		assert gated_json_response.status_code == 403
+		assert gated_json_response.get_json()["onboarding_required"] is True
+		assert gated_json_response.get_json()["onboarding_url"] == "/onboarding"
+		assert onboarding_page.status_code == 200
+		# While the gate holds, the page offers no way past it except Save.
+		assert b"Skip for now" not in onboarding_page.data
+		assert b"/account" not in onboarding_page.data
+		# A first pass has no earlier answers, so the re-save note is held back.
+		assert b"onboarding-note" not in onboarding_page.data
+		assert onboarding_response.status_code == 303
+		assert onboarding_response.headers["Location"] == "/home?onboarding_saved=1"
 		assert index_response.status_code == 303
 		assert index_response.headers["Location"] == "/home"
 		assert home_response.status_code == 200

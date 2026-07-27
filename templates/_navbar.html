@@ -5,10 +5,15 @@
 	</a>
 	<nav class="caris-nav-actions" aria-label="Primary">
 		{% if user or not auth_enabled %}
-			<md-outlined-button href="{{ url_for('account') }}">
-				<md-icon slot="icon">account_circle</md-icon>
-				Account
-			</md-outlined-button>
+			{# `hide_account_link` is set by pages that gate the product surface, so
+			   the button does not advertise a destination the request would just be
+			   redirected away from. Logout stays available either way. #}
+			{% if not hide_account_link %}
+				<md-outlined-button href="{{ url_for('account') }}">
+					<md-icon slot="icon">account_circle</md-icon>
+					Account
+				</md-outlined-button>
+			{% endif %}
 			<form id="caris-logout-form" method="post" action="{{ url_for('logout') }}">
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 				<md-outlined-button type="submit" aria-haspopup="dialog" aria-controls="caris-logout-confirm-dialog">

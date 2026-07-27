@@ -252,7 +252,8 @@ md-checkbox {
 }
 
 .shell-narrow {
-	max-width: 720px;
+	/* Wide enough that the longest onboarding choice labels stay on one line. */
+	max-width: 800px;
 }
 
 .shell-wide {

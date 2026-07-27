@@ -528,6 +528,8 @@ def initialize_observability_schema(
 		conn.execute(_create_user_profiles_table_sql(tables))
 		conn.execute(_create_user_emails_table_sql(tables))
 		conn.execute(_create_user_onboarding_table_sql(tables))
+		for migration_sql in _migrate_user_onboarding_table_sql(tables):
+			conn.execute(migration_sql)
 		conn.execute(_create_fast_track_users_table_sql(tables))
 		conn.execute(_create_simple_chats_table_sql(tables))
 		for migration_sql in _migrate_simple_chats_table_sql(tables):
@@ -1016,6 +1018,7 @@ def _observability_required_columns(
 			"user_id",
 			"progress",
 			"optional_dismissed",
+			"submitted_at",
 			"created_at",
 			"updated_at",
 			"caris_version",
@@ -1749,28 +1752,97 @@ def _create_user_onboarding_table_sql(
 ) -> sql.Composed:
 	# Onboarding flow metadata only: which initial-survey questions the user has
 	# answered (and the memory_id of the GlobalMemory item seeded for each answer
-	# plus the fixed hospital), the chosen patient/caregiver role, and whether they
-	# dismissed the optional follow-up. The actual answers live in per-user
-	# GlobalMemory, not here; this record exists so the /home onboarding nudge can
-	# choose its state cheaply without reading free-text memory. One row per account
-	# that has started onboarding; absence of a row means nothing has been answered
-	# yet. See backend/onboarding.py and design_docs/users.md.
+	# plus the fixed hospital), the chosen patient/caregiver role, whether they
+	# dismissed the optional follow-up, and when they first submitted the survey.
+	# The actual answers live in per-user GlobalMemory, not here; this record
+	# exists so the /home onboarding nudge can choose its state cheaply without
+	# reading free-text memory. One row per account that has started onboarding;
+	# absence of a row means nothing has been answered yet. See
+	# backend/onboarding.py and design_docs/users.md.
+	#
+	# submitted_at records the first successful Save and is what gates the
+	# patient-facing product surface. It is a real column rather than something
+	# inferred from `progress` because dismissing the optional follow-up also
+	# creates a row, so row existence alone would let an account past the gate
+	# without ever opening the survey.
+	submitted_at_check_name = _postgres_identifier(
+		f"{tables.user_onboarding}_submitted_at_check"
+	)
 	return sql.SQL(
 		"""
 		CREATE TABLE IF NOT EXISTS {} (
 			user_id char(64) PRIMARY KEY REFERENCES {}(user_id) ON DELETE CASCADE,
 			progress jsonb NOT NULL DEFAULT '{{}}'::jsonb,
 			optional_dismissed boolean NOT NULL DEFAULT false,
+			submitted_at timestamptz,
 			created_at timestamptz NOT NULL DEFAULT now(),
 			updated_at timestamptz NOT NULL DEFAULT now(),
 			caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
 			CHECK (jsonb_typeof(progress) = 'object'),
-			CHECK (updated_at >= created_at)
+			CHECK (updated_at >= created_at),
+			CONSTRAINT {} CHECK (
+				submitted_at IS NULL OR submitted_at >= created_at
+			)
 		)
 		"""
 	).format(
 		sql.Identifier(tables.user_onboarding),
 		sql.Identifier(tables.users),
+		sql.Identifier(submitted_at_check_name),
+	)
+
+
+def _migrate_user_onboarding_table_sql(
+	tables: ObservabilityTableNames,
+) -> tuple[sql.Composed, ...]:
+	submitted_at_check_name = _postgres_identifier(
+		f"{tables.user_onboarding}_submitted_at_check"
+	)
+	return (
+		sql.SQL(
+			"""
+			ALTER TABLE {}
+			ADD COLUMN IF NOT EXISTS submitted_at timestamptz
+			"""
+		).format(sql.Identifier(tables.user_onboarding)),
+		# Rows predating this column that already carry per-field progress were
+		# written by save_onboarding_answers, the only writer that populates
+		# `progress.fields`. Those accounts completed the survey before the gate
+		# existed and must not be sent back through it. `updated_at` is the closest
+		# recorded submission time and already satisfies the >= created_at bound. A
+		# row created only by dismissing the optional follow-up has an empty
+		# `fields` object and correctly stays null.
+		sql.SQL(
+			"""
+			UPDATE {}
+			SET submitted_at = updated_at
+			WHERE submitted_at IS NULL
+			AND jsonb_typeof(progress -> 'fields') = 'object'
+			AND progress -> 'fields' <> '{{}}'::jsonb
+			"""
+		).format(sql.Identifier(tables.user_onboarding)),
+		sql.SQL(
+			"""
+			DO $$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1
+					FROM pg_constraint
+					WHERE conrelid = {}::regclass
+					AND conname = {}
+				) THEN
+					ALTER TABLE {} ADD CONSTRAINT {} CHECK (
+						submitted_at IS NULL OR submitted_at >= created_at
+					);
+				END IF;
+			END $$;
+			"""
+		).format(
+			sql.Literal(tables.user_onboarding),
+			sql.Literal(submitted_at_check_name),
+			sql.Identifier(tables.user_onboarding),
+			sql.Identifier(submitted_at_check_name),
+		),
 	)
 
 

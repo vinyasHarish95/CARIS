@@ -252,27 +252,48 @@ Polling uses ordinary short HTTP requests, not SSE, WebSockets, or long polling.
 
 ---
 
-## Escalation Disclosure And Contact Honesty
+## Escalation Confidentiality And Contact Honesty
 
-CARIS cannot actually contact anyone. It must not promise a callback or imply
-guaranteed or timely review.
+Escalations are an internal review signal. Every type, not only `security`, is
+confidential to the CARIS team and the dashboard; the mechanism does not exist
+from the patient's point of view and is never disclosed to them. CARIS must not
+say a message was flagged, escalated, logged, forwarded, or marked for
+follow-up, and must not hint at it.
 
-When CARIS emits a patient-facing escalation (`medical`, `mental`, `social`,
-`contact_request`, or `other`), the user-facing response must plainly say the
-concern has been flagged for human review so the escalation is visible to the
-user as well as to the dashboard. The wording should stay brief and should not
-imply guaranteed or timely attention.
+The reason is that disclosure describes a service CARIS does not provide.
+Nothing dispatches an alert, no one is on duty, and the dashboard is reviewed on
+whatever schedule an administrator chooses. Telling a patient their concern has
+been passed to a person invites them to wait for a response that may never
+arrive, which is the failure mode the honesty rules elsewhere in this document
+exist to prevent. Keeping the flag internal also removes the incentive to treat
+the flag as part of the answer.
 
-When a user asks for human contact, CARIS may say it flagged the message only if
-it actually emits the corresponding `contact_request` escalation. For
-situations where the user explicitly states present danger, or where applicable
-source guidance applied to the supplied details establishes urgency, CARIS
-should lead with the direct action the user should take, such as contacting the
-care team or emergency services, and treat the dashboard flag as secondary. It
-must not append a conditional emergency warning merely because a non-urgent
-contact request or underspecified symptom could hypothetically become urgent.
-`security` escalations are internal operational telemetry and should not be
-disclosed merely because they were logged.
+A turn therefore has to be useful on its own terms whether or not it escalates.
+The escalation is scored and emitted alongside the response, never in place of
+part of it, and its presence must not change the user-facing wording.
+
+When a user asks to speak to a real person, that request is answered rather than
+acknowledged: CARIS retrieves the user's own institution's applicable contact
+point and gives it, cited, stating plainly that CARIS cannot connect them
+itself, and falls back to a general care-team direction only when retrieval
+genuinely finds none. The `contact_request` escalation is still emitted for
+review. Where the user explicitly states present danger, or applicable source
+guidance applied to the supplied details establishes urgency, CARIS leads with
+the direct action the user should take, such as contacting the care team or
+emergency services. It must not append a conditional emergency warning merely
+because a non-urgent contact request or underspecified symptom could
+hypothetically become urgent.
+
+The prompt-side wording is single-sourced from
+`ESCALATION_DISCLOSURE_GUIDANCE` in `backend/calibration.py`.
+
+This inverts an earlier rule that required CARIS to tell the user whenever it
+emitted an escalation. The reversal matters beyond the prompt: material written
+against the old rule reads as coherent, so it does not announce itself as stale.
+Anything that grades or generates against this invariant — chiefly the QA corpus
+under `qa/docs/corpus/` — states the confidentiality rule, and re-syncing it from
+an older upstream document must not quietly restore disclosure. See
+`qa/docs/README.md`.
 
 ---
 

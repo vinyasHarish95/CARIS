@@ -7,14 +7,19 @@ directly into per-user GlobalMemory (see `design_docs/memory.md`) so they shape
 future chat turns. Corrections can flow through normal chat memory maintenance
 or a clean form re-submit; there is no structured profile editor.
 
-Nothing here is mandatory. Every field is skippable, and the survey is surfaced
-through a persistent `/home` nudge rather than a hard gate. A small
-`user_onboarding` record tracks only *which* questions have been answered (and
-the `memory_id` of a seeded GlobalMemory item where one exists), the chosen
-role, and whether the optional follow-up was dismissed -- never the answers
-themselves. That metadata lets the nudge pick its state (amber while core facts
-are missing, blue while optional facts remain, gone once complete or dismissed)
-without reading free-text memory on every page load.
+No individual question is mandatory: every field is skippable, and a survey
+submitted entirely blank is valid. Submitting it once is required, though --
+patient accounts reach the product surface only after the form has been saved,
+and the remaining gaps are then chased by a persistent `/home` nudge instead of
+a second gate.
+
+A small `user_onboarding` record tracks only *which* questions have been
+answered (and the `memory_id` of a seeded GlobalMemory item where one exists),
+the chosen role, whether the optional follow-up was dismissed, and when the form
+was first submitted -- never the answers themselves. That metadata lets the gate
+and the nudge (amber while core facts are missing, blue while optional facts
+remain, gone once complete or dismissed) resolve without reading free-text
+memory on every page load.
 """
 
 from __future__ import annotations
@@ -601,6 +606,33 @@ def get_onboarding_progress(
 	return _progress_from_row(run_rag_transaction(_load))
 
 
+def onboarding_survey_submitted(
+	user_id: str,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> bool:
+	"""Report whether the account has saved the onboarding survey at least once.
+
+	This is the gate signal for patient-facing routes, so it stays a narrow
+	existence query rather than reusing `get_onboarding_progress`: it runs on
+	every request for a patient account, and none of the per-field progress it
+	would otherwise load is relevant to the decision.
+	"""
+	tables.validate()
+	if not _is_hex_id(user_id):
+		return False
+
+	def _load(conn) -> bool:
+		row = conn.execute(
+			sql.SQL(
+				"SELECT submitted_at IS NOT NULL FROM {} WHERE user_id = %s"
+			).format(sql.Identifier(tables.user_onboarding)),
+			(user_id,),
+		).fetchone()
+		return bool(row[0]) if row is not None else False
+
+	return run_rag_transaction(_load)
+
+
 def save_onboarding_answers(
 	user_id: str,
 	answers: OnboardingAnswers,
@@ -1160,19 +1192,26 @@ def _upsert_progress_in_transaction(
 ) -> None:
 	# optional_dismissed is intentionally not overwritten here: saving answers
 	# must not silently clear a prior "don't ask about the rest" choice.
+	# submitted_at keeps its original value on re-submit via COALESCE, so it
+	# records when the user first cleared the gate rather than their latest edit.
 	conn.execute(
 		sql.SQL(
 			"""
 			INSERT INTO {} (
-				user_id, progress, optional_dismissed, created_at, updated_at, caris_version
+				user_id, progress, optional_dismissed, submitted_at,
+				created_at, updated_at, caris_version
 			)
-			VALUES (%s, %s::jsonb, false, now(), now(), %s)
+			VALUES (%s, %s::jsonb, false, now(), now(), now(), %s)
 			ON CONFLICT (user_id) DO UPDATE
 			SET progress = excluded.progress,
+				submitted_at = COALESCE({}.submitted_at, excluded.submitted_at),
 				updated_at = now(),
 				caris_version = excluded.caris_version
 			"""
-		).format(sql.Identifier(tables.user_onboarding)),
+		).format(
+			sql.Identifier(tables.user_onboarding),
+			sql.Identifier(tables.user_onboarding),
+		),
 		(user_id, json.dumps(progress_payload), CARIS_VERSION),
 	)
 

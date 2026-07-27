@@ -348,6 +348,12 @@ the non-personalized consent flow hear the same sentence in the
 acknowledgement. It is deliberately absent from the pre-consent unlinked
 greeting because consent classification follows the English-first flow.
 
+Keeping consent classification in English is a reliability decision, not a
+convenience one: it is the single point where a mis-recognition changes whether
+the conversation may legally continue. See `design_docs/multilingual.md` for the
+per-language and telephony-bandwidth evidence behind this and for the residual
+risk CARIS accepts.
+
 Substantive conversation turns follow SimpleChat's per-turn language rule:
 CARIS answers in the language of the caller's latest turn, while RAG, tool use,
 monitoring, summaries, and memory remain in English. The spoken-response
@@ -588,8 +594,8 @@ Adapter rules:
 - Rephrase and shorten only; do not add medical facts, source claims, phone
   numbers, timelines, instructions, or retrieval/tool claims that are not in
   the canonical response.
-- Preserve urgent safety guidance, escalation disclosure, material uncertainty,
-  source limits, and corrections.
+- Preserve urgent safety guidance, contact details the caller is told to use,
+  material uncertainty, source limits, and corrections.
 - Remove citation syntax, Markdown scaffolding, reference lists, image markers,
   and UI-only text.
 - Prefer short sentences and explicit next-step prompts.

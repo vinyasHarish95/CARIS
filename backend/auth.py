@@ -44,6 +44,7 @@ from backend.admin_dashboard import (
 	update_escalation_review,
 )
 from backend.calibration import PRIORITY_LADDER
+from backend.onboarding import onboarding_survey_submitted
 from backend.rag import (
 	DEFAULT_OBSERVABILITY_TABLES,
 	ObservabilityTableNames,
@@ -104,6 +105,11 @@ _CONSENT_EXEMPT_ENDPOINTS = {
 	"acs_events",
 	"acs_callback",
 }
+# The onboarding gate is strictly softer than the consent gate, so anything that
+# must stay reachable before a user has agreed must also stay reachable before
+# they have submitted the survey. The survey itself is the only addition; it is
+# what the gate redirects to, so gating it would loop.
+_ONBOARDING_EXEMPT_ENDPOINTS = _CONSENT_EXEMPT_ENDPOINTS | {"onboarding"}
 _AGREEMENT_TRUE_VALUES = {"1", "true", "yes", "on", "agree"}
 _FAST_TRACK_USERNAME_LENGTH = 12
 _FAST_TRACK_USERNAME_ALPHABET = string.ascii_lowercase + string.digits
@@ -677,6 +683,15 @@ def register_auth_routes(
 			and _user_requires_data_consent(loaded_user, tables)
 		):
 			return _agreement_required_response()
+		# Onboarding is gated after consent so a brand-new account meets the legal
+		# agreement first and then lands on the survey.
+		if (
+			current_app.config.get("CARIS_AUTH_ENABLED", True)
+			and loaded_user is not None
+			and not _is_onboarding_exempt_endpoint(request.endpoint)
+			and _user_requires_onboarding(loaded_user, tables)
+		):
+			return _onboarding_required_response()
 
 	@app.route("/login", methods=["GET", "POST"])
 	def login():
@@ -1082,6 +1097,24 @@ def _agreement_required_response():
 	)
 
 
+def _onboarding_required_response():
+	if request.is_json:
+		return (
+			jsonify(
+				{
+					"error": "Onboarding survey required.",
+					"onboarding_required": True,
+					"onboarding_url": url_for("onboarding"),
+				}
+			),
+			403,
+		)
+	# No `next` round trip, unlike the consent gate: the survey is submitted once,
+	# at account creation, before the account has any chat to return to, and
+	# saving it already lands on /home with the confirmation notice.
+	return redirect(url_for("onboarding"), code=303)
+
+
 def _post_auth_redirect_url(
 	user: User,
 	next_path: str | None,
@@ -1140,6 +1173,34 @@ def _user_requires_data_consent(
 	return user.role == "user" and not has_user_data_consent(user.user_id, tables)
 
 
+def _user_requires_onboarding(
+	user: User,
+	tables: ObservabilityTableNames,
+) -> bool:
+	# Admin accounts have no patient profile and never onboard.
+	return user.role == "user" and not onboarding_survey_submitted(
+		user.user_id, tables
+	)
+
+
+def onboarding_gate_active(
+	user: User | None,
+	tables: ObservabilityTableNames = DEFAULT_OBSERVABILITY_TABLES,
+) -> bool:
+	"""Report whether the onboarding gate is currently holding this user.
+
+	The survey page needs the same answer the `before_request` gate reaches so it
+	can hide the ways out that the gate would immediately undo. Sharing one
+	predicate keeps the page from claiming a gate that is not there, or offering
+	an exit that is.
+	"""
+	if not current_app.config.get("CARIS_AUTH_ENABLED", True):
+		return False
+	if user is None:
+		return False
+	return _user_requires_onboarding(user, tables)
+
+
 def _current_request_path() -> str:
 	path = request.full_path
 	return path[:-1] if path.endswith("?") else path
@@ -1147,6 +1208,10 @@ def _current_request_path() -> str:
 
 def _is_consent_exempt_endpoint(endpoint: str | None) -> bool:
 	return endpoint in _CONSENT_EXEMPT_ENDPOINTS
+
+
+def _is_onboarding_exempt_endpoint(endpoint: str | None) -> bool:
+	return endpoint in _ONBOARDING_EXEMPT_ENDPOINTS
 
 
 def _request_credentials() -> tuple[str, str]:

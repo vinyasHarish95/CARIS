@@ -1825,7 +1825,10 @@ def test_phone_prompts_cover_voice_only_modality() -> None:
 	assert "sole authority" in adapter_instructions
 	assert "metadata counts do not authorize additions" in adapter_instructions
 	assert "Rephrase and shorten only" in adapter_instructions
-	assert "flagged for human review" in adapter_instructions
+	# Escalations are internal, so the adapter has nothing to preserve about them;
+	# what a caller must still hear intact is the contact point they were given.
+	assert "contact details the caller is told to use" in adapter_instructions
+	assert "flagged" not in adapter_instructions
 	assert "material uncertainty" in adapter_instructions
 	assert "source limits" in adapter_instructions
 	assert "from the spoken_text actually produced" in adapter_instructions

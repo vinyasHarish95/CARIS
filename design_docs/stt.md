@@ -299,7 +299,8 @@ Consistent with `policies` and `design_docs/observability.md`:
 - Optional in-modal playback of the recording before sending, if user feedback
   asks for it.
 - Per-language hinting or a `prompt` priming string to improve transcription of
-  TJR-specific terminology.
+  TJR-specific terminology. See `design_docs/multilingual.md` for the
+  per-language accuracy evidence that motivates this.
 - Revisiting the consent text if voice is later deemed materially more sensitive
   than typed input.
 

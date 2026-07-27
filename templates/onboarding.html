@@ -26,25 +26,28 @@
 			</p>
 			<p class="onboarding-note">
 				Details you choose to share are saved to CARIS's memory. Leaving a field
-				blank keeps whatever you've set before.
+				blank keeps whatever you've set before. If you switch between patient and
+				caregiver, enter the applicable names again.
 			</p>
 			<form id="onboarding-form" class="onboarding-form account-form" method="post" action="{{ url_for('onboarding') }}">
 				<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
 				<fieldset class="onboarding-group">
-					<legend><span class="question-number">1.</span> Are you the patient or the caregiver?</legend>
-					<label class="choice-row">
-						<md-radio name="role" value="patient"></md-radio>
-						<span>Patient</span>
-					</label>
-					<label class="choice-row">
-						<md-radio name="role" value="caregiver"></md-radio>
-						<span>Caregiver</span>
-					</label>
-					<label class="choice-row">
-						<md-radio name="role" value="prefer_not"></md-radio>
-						<span>Prefer not to answer</span>
-					</label>
+					<legend id="role-question"><span class="question-number">1.</span> Are you the patient or the caregiver?</legend>
+					<div role="radiogroup" aria-labelledby="role-question">
+						<div class="choice-row">
+							<md-radio id="role-patient" name="role" value="patient" aria-label="Patient"></md-radio>
+							<label for="role-patient">Patient</label>
+						</div>
+						<div class="choice-row">
+							<md-radio id="role-caregiver" name="role" value="caregiver" aria-label="Caregiver"></md-radio>
+							<label for="role-caregiver">Caregiver</label>
+						</div>
+						<div class="choice-row">
+							<md-radio id="role-prefer-not" name="role" value="prefer_not" aria-label="Prefer not to answer"></md-radio>
+							<label for="role-prefer-not">Prefer not to answer</label>
+						</div>
+					</div>
 					<div id="patient-name-section" class="onboarding-conditional" hidden>
 						<p class="onboarding-subquestion">What is your name?</p>
 						<p class="onboarding-help">Enter “N/A” if you prefer not to answer.</p>
@@ -61,39 +64,50 @@
 				</fieldset>
 
 				<fieldset class="onboarding-group">
-					<legend><span class="question-number">2.</span> Are you having hip surgery or knee surgery?</legend>
-					<label class="choice-row">
-						<md-radio name="surgery_joint" value="hip"></md-radio>
-						<span>Hip</span>
-					</label>
-					<label class="choice-row">
-						<md-radio name="surgery_joint" value="knee"></md-radio>
-						<span>Knee</span>
-					</label>
-					<label class="choice-row">
-						<md-radio name="surgery_joint" value="prefer_not"></md-radio>
-						<span>Prefer not to answer</span>
-					</label>
+					<legend id="surgery-joint-question"><span class="question-number">2.</span> Are you having hip surgery or knee surgery?</legend>
+					<div role="radiogroup" aria-labelledby="surgery-joint-question">
+						<div class="choice-row">
+							<md-radio id="joint-hip" name="surgery_joint" value="hip" aria-label="Hip"></md-radio>
+							<label for="joint-hip">Hip</label>
+						</div>
+						<div class="choice-row">
+							<md-radio id="joint-knee" name="surgery_joint" value="knee" aria-label="Knee"></md-radio>
+							<label for="joint-knee">Knee</label>
+						</div>
+						<div class="choice-row">
+							<md-radio id="joint-prefer-not" name="surgery_joint" value="prefer_not" aria-label="Prefer not to answer"></md-radio>
+							<label for="joint-prefer-not">Prefer not to answer</label>
+						</div>
+					</div>
 					<div id="side-section" class="onboarding-conditional" hidden>
-						<p class="onboarding-subquestion">Which knee or hip is scheduled to be replaced?</p>
-						<label class="choice-row">
-							<md-radio name="surgery_side" value="right" disabled></md-radio>
-							<span>Right</span>
-						</label>
-						<label class="choice-row">
-							<md-radio name="surgery_side" value="left" disabled></md-radio>
-							<span>Left</span>
-						</label>
-						<label class="choice-row">
-							<md-radio name="surgery_side" value="prefer_not" disabled></md-radio>
-							<span>Prefer not to answer</span>
-						</label>
+						<p id="surgery-side-question" class="onboarding-subquestion">Which knee or hip is scheduled to be replaced?</p>
+						<div role="radiogroup" aria-labelledby="surgery-side-question">
+							<div class="choice-row">
+								<md-radio id="side-right" name="surgery_side" value="right" aria-label="Right" disabled></md-radio>
+								<label for="side-right">Right</label>
+							</div>
+							<div class="choice-row">
+								<md-radio id="side-left" name="surgery_side" value="left" aria-label="Left" disabled></md-radio>
+								<label for="side-left">Left</label>
+							</div>
+							<div class="choice-row">
+								<md-radio id="side-prefer-not" name="surgery_side" value="prefer_not" aria-label="Prefer not to answer" disabled></md-radio>
+								<label for="side-prefer-not">Prefer not to answer</label>
+							</div>
+						</div>
 					</div>
 				</fieldset>
 
 				<div class="onboarding-group">
 					<span class="onboarding-label"><span class="question-number">3.</span> Where is your surgery taking place?</span>
-					<md-outlined-text-field label="Hospital" value="Women's College Hospital" readonly></md-outlined-text-field>
+					{# The hospital is fixed server-side, so this control carries no
+					   submitted name; the single option shows the value is settled
+					   rather than merely prefilled. #}
+					<md-outlined-select label="Hospital" value="womens_college_hospital">
+						<md-select-option value="womens_college_hospital" selected>
+							<div slot="headline">Women's College Hospital</div>
+						</md-select-option>
+					</md-outlined-select>
 				</div>
 
 				<div class="onboarding-group">
@@ -104,16 +118,13 @@
 
 				<fieldset class="onboarding-group">
 					<legend><span class="question-number">5.</span> What languages do you feel most comfortable speaking with your provider?</legend>
-					<p class="onboarding-help">Select all that apply. Type or choose a language, then add it to your list.</p>
-					<div class="language-picker">
-						<input id="language-search" class="onboarding-native-field" type="search" list="language-options" placeholder="Type or choose a language" aria-label="Language to add" autocomplete="off">
-						<datalist id="language-options">
-							{% for value, label in language_options %}
-								<option value="{{ label }}"></option>
-							{% endfor %}
-						</datalist>
-						<md-outlined-button id="language-add" type="button">Add</md-outlined-button>
-					</div>
+					<p class="onboarding-help">Select all that apply. Type or choose a language; selecting a listed option adds it automatically.</p>
+					<input id="language-search" class="onboarding-native-field" type="search" list="language-options" placeholder="Type or choose a language" aria-label="Language to add" autocomplete="off">
+					<datalist id="language-options">
+						{% for value, label in language_options %}
+							<option value="{{ label }}"></option>
+						{% endfor %}
+					</datalist>
 					<p id="language-error" class="onboarding-inline-error" role="alert" hidden>Please choose a language from the list.</p>
 					<md-chip-set id="language-chips" aria-label="Selected languages"></md-chip-set>
 					<div id="language-hidden-inputs"></div>
@@ -123,23 +134,27 @@
 				</fieldset>
 
 				<fieldset class="onboarding-group">
-					<legend><span class="question-number">6.</span> What is your current level of education?</legend>
-					{% for value, label in education_options %}
-						<label class="choice-row">
-							<md-radio name="education_level" value="{{ value }}"></md-radio>
-							<span>{{ label }}</span>
-						</label>
-					{% endfor %}
+					<legend id="education-question"><span class="question-number">6.</span> What is your current level of education?</legend>
+					<div role="radiogroup" aria-labelledby="education-question">
+						{% for value, label in education_options %}
+							<div class="choice-row">
+								<md-radio id="education-{{ value }}" name="education_level" value="{{ value }}" aria-label="{{ label }}"></md-radio>
+								<label for="education-{{ value }}">{{ label }}</label>
+							</div>
+						{% endfor %}
+					</div>
 				</fieldset>
 
 				<fieldset class="onboarding-group">
-					<legend><span class="question-number">7.</span> What is your current housing situation?</legend>
-					{% for value, label in housing_options %}
-						<label class="choice-row">
-							<md-radio name="housing_situation" value="{{ value }}"></md-radio>
-							<span>{{ label }}</span>
-						</label>
-					{% endfor %}
+					<legend id="housing-question"><span class="question-number">7.</span> What is your current housing situation?</legend>
+					<div role="radiogroup" aria-labelledby="housing-question">
+						{% for value, label in housing_options %}
+							<div class="choice-row">
+								<md-radio id="housing-{{ value }}" name="housing_situation" value="{{ value }}" aria-label="{{ label }}"></md-radio>
+								<label for="housing-{{ value }}">{{ label }}</label>
+							</div>
+						{% endfor %}
+					</div>
 					<div id="other-housing-section" class="onboarding-conditional" hidden>
 						<md-outlined-text-field id="other-housing-field" name="other_housing" label="Other housing situation" maxlength="200" disabled></md-outlined-text-field>
 					</div>
@@ -150,7 +165,7 @@
 					<p class="onboarding-help">Select all that apply.</p>
 					{% for value, label in living_with_options %}
 						<label class="choice-row">
-							<md-checkbox name="living_with" value="{{ value }}"></md-checkbox>
+							<md-checkbox name="living_with" value="{{ value }}" aria-label="{{ label }}"></md-checkbox>
 							<span>{{ label }}</span>
 						</label>
 					{% endfor %}
@@ -160,23 +175,27 @@
 				</fieldset>
 
 				<fieldset class="onboarding-group">
-					<legend><span class="question-number">9.</span> Do you feel you have people you can open up to or confide in?</legend>
-					{% for value, label in support_options %}
-						<label class="choice-row">
-							<md-radio name="confide_support" value="{{ value }}"></md-radio>
-							<span>{{ label }}</span>
-						</label>
-					{% endfor %}
+					<legend id="confide-question"><span class="question-number">9.</span> Do you feel you have people you can open up to or confide in?</legend>
+					<div role="radiogroup" aria-labelledby="confide-question">
+						{% for value, label in support_options %}
+							<div class="choice-row">
+								<md-radio id="confide-{{ value }}" name="confide_support" value="{{ value }}" aria-label="{{ label }}"></md-radio>
+								<label for="confide-{{ value }}">{{ label }}</label>
+							</div>
+						{% endfor %}
+					</div>
 				</fieldset>
 
 				<fieldset class="onboarding-group">
-					<legend><span class="question-number">10.</span> Do you have people to rely on if you need help?</legend>
-					{% for value, label in support_options %}
-						<label class="choice-row">
-							<md-radio name="help_support" value="{{ value }}"></md-radio>
-							<span>{{ label }}</span>
-						</label>
-					{% endfor %}
+					<legend id="help-question"><span class="question-number">10.</span> Do you have people to rely on if you need help?</legend>
+					<div role="radiogroup" aria-labelledby="help-question">
+						{% for value, label in support_options %}
+							<div class="choice-row">
+								<md-radio id="help-{{ value }}" name="help_support" value="{{ value }}" aria-label="{{ label }}"></md-radio>
+								<label for="help-{{ value }}">{{ label }}</label>
+							</div>
+						{% endfor %}
+					</div>
 				</fieldset>
 
 				<div class="onboarding-actions">
@@ -326,7 +345,6 @@
 			for (const checkbox of document.querySelectorAll('md-checkbox[name="living_with"]')) {
 				checkbox.addEventListener("change", () => applyLivingWith(checkbox));
 			}
-			document.getElementById("language-add").addEventListener("click", () => addLanguage());
 			const languageSearch = document.getElementById("language-search");
 			languageSearch.addEventListener("change", () => addLanguage({reportError: false}));
 			languageSearch.addEventListener("keydown", (event) => {

@@ -193,10 +193,12 @@ caregiver; patient and caregiver names where applicable; hip/knee and side;
 planned surgery date; preferred spoken languages; education; housing and
 household context; and whether the user has people they can confide in or rely
 on for help. The hospital is fixed (Women's College Hospital), shown as a
-read-only input, and seeded into memory whenever the form is saved. The surgery
-date uses the browser/operating system's native date picker. Startup
-reconciliation ensures existing onboarding rows have the fixed hospital memory
-item. Admin accounts do not onboard.
+one-option dropdown selected by default, and seeded into memory whenever the
+form is saved. The dropdown makes the fixed value recognizable without implying
+that the field accepts arbitrary hospital names. The surgery date uses the
+browser/operating system's native date picker. Startup reconciliation ensures
+existing onboarding rows have the fixed hospital memory item. Admin accounts do
+not onboard.
 
 **Nothing is mandatory.** Every field is skippable and the survey is surfaced
 through a persistent `/home` nudge, never a hard gate:
@@ -217,12 +219,19 @@ tells CARIS ("my surgery moved to ...") and normal memory maintenance updates it
 onboarding memory items in place, and `/account/memory` lets the user review,
 edit, or delete the current CARIS-maintained memory entries. Each field's
 `memory_id` is tracked in `user_onboarding`, so re-saving never duplicates items
-and leaving a field blank leaves it untouched. The form opens blank rather than
-reading free-text memory back into structured controls; it is a write/update
-surface, not a full profile editor. Onboarding memory items are anchored so
-chat-requested or account-page deletion redacts the row in place rather than
-removing the `memory_id` that `user_onboarding` needs for future form
-re-submits. Explicit `Prefer not to answer`, `Do not know`, and name `N/A`
+and leaving a field blank leaves it untouched. A partly answered compound
+question behaves the same way: answering the joint without the side seeds the
+joint when nothing is stored, but never replaces a stored left/right answer with
+that less specific text, and the question stays open until the side is given.
+Changing between the patient and caregiver roles is the exception: stale
+role-specific name memory is redacted unless the names applicable to the new
+role are submitted, preventing the old identity relationship from surviving
+beside the new role. The form opens blank rather than reading free-text memory
+back into structured controls; it is a write/update surface, not a full profile
+editor. Onboarding memory items are
+anchored so chat-requested or account-page deletion redacts the row in place
+rather than removing the `memory_id` that `user_onboarding` needs for future
+form re-submits. Explicit `Prefer not to answer`, `Do not know`, and name `N/A`
 responses count as completed questions but are not stored as memory content; if
 the field previously had an onboarding memory item, it is redacted in place.
 For caregiver accounts the seeded memory makes clear that the

@@ -30,6 +30,13 @@ from reportlab.platypus import (
 	TableStyle,
 )
 
+from backend.onboarding import (
+	EDUCATION_OPTIONS,
+	HOUSING_OPTIONS,
+	LANGUAGE_OPTIONS,
+	LIVING_WITH_OPTIONS,
+	SUPPORT_OPTIONS,
+)
 from qa.models import format_modifier_slugs
 from qa.store import MAX_LIST_LIMIT, get_case, get_latest_execution_for_case, list_cases
 
@@ -74,6 +81,27 @@ _CARIS_LABEL_COLOR = "#3c4043"
 _CITE_MARKER_RE = re.compile(r"\$cite\{([^{}]{1,80})\}")
 _IMAGE_MARKER_RE = re.compile(r"\$image\{([^{}]{1,80})\}")
 _HTML_BREAK_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+
+_ROLE_LABELS = {
+	"patient": "Patient",
+	"caregiver": "Caregiver",
+	"prefer_not": "Prefer not to answer",
+}
+_JOINT_LABELS = {
+	"hip": "Hip",
+	"knee": "Knee",
+	"prefer_not": "Prefer not to answer",
+}
+_SIDE_LABELS = {
+	"left": "Left",
+	"right": "Right",
+	"prefer_not": "Prefer not to answer",
+}
+_LANGUAGE_LABELS = dict(LANGUAGE_OPTIONS)
+_EDUCATION_LABELS = dict(EDUCATION_OPTIONS)
+_HOUSING_LABELS = dict(HOUSING_OPTIONS)
+_LIVING_WITH_LABELS = dict(LIVING_WITH_OPTIONS)
+_SUPPORT_LABELS = dict(SUPPORT_OPTIONS)
 
 
 def _ensure_fonts_registered() -> None:
@@ -323,37 +351,48 @@ def _onboarding_table(
 ) -> Table:
 	surgery = onboarding.get("surgery") or {}
 	surgery_text = ", ".join(
-		str(value)
-		for value in (surgery.get("joint"), surgery.get("side"))
-		if value
+		label
+		for label in (
+			_JOINT_LABELS.get(surgery.get("joint")),
+			_SIDE_LABELS.get(surgery.get("side")),
+		)
+		if label
 	)
 	languages = list(onboarding.get("languages") or ())
-	if onboarding.get("other_language"):
-		languages = [
-			onboarding["other_language"] if value == "other" else value
-			for value in languages
-		]
+	languages = [
+		onboarding["other_language"]
+		if value == "other" and onboarding.get("other_language")
+		else _LANGUAGE_LABELS.get(value, str(value))
+		for value in languages
+	]
 	living_with = list(onboarding.get("living_with") or ())
-	if onboarding.get("other_living_with"):
-		living_with = [
-			onboarding["other_living_with"] if value == "other" else value
-			for value in living_with
-		]
+	living_with = [
+		onboarding["other_living_with"]
+		if value == "other" and onboarding.get("other_living_with")
+		else _LIVING_WITH_LABELS.get(value, str(value))
+		for value in living_with
+	]
 	housing = onboarding.get("housing_situation")
 	if housing == "other" and onboarding.get("other_housing"):
 		housing = onboarding["other_housing"]
+	else:
+		housing = _HOUSING_LABELS.get(housing, housing)
+	education = onboarding.get("education_level")
+	education = _EDUCATION_LABELS.get(education, education)
+	confide_support = onboarding.get("confide_support")
+	help_support = onboarding.get("help_support")
 	rows = [
-		["Role", str(onboarding.get("role") or "n/a")],
+		["Role", _ROLE_LABELS.get(onboarding.get("role"), "n/a")],
 		["Patient name", _paragraph(onboarding.get("patient_name") or "n/a", styles)],
 		["Caregiver name", _paragraph(onboarding.get("caregiver_name") or "n/a", styles)],
 		["Surgery", _paragraph(surgery_text or "n/a", styles)],
 		["Surgery date", str(onboarding.get("surgery_date") or "n/a")],
 		["Languages", _paragraph(", ".join(languages) or "n/a", styles)],
-		["Education", _paragraph(onboarding.get("education_level") or "n/a", styles)],
+		["Education", _paragraph(education or "n/a", styles)],
 		["Housing", _paragraph(housing or "n/a", styles)],
 		["Lives with", _paragraph(", ".join(living_with) or "n/a", styles)],
-		["Can confide", str(onboarding.get("confide_support") or "n/a")],
-		["Can rely on help", str(onboarding.get("help_support") or "n/a")],
+		["Can confide", _SUPPORT_LABELS.get(confide_support, "n/a")],
+		["Can rely on help", _SUPPORT_LABELS.get(help_support, "n/a")],
 	]
 	return _styled_table(rows)
 

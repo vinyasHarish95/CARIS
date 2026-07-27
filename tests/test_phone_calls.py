@@ -3182,7 +3182,10 @@ def test_turn_gate_defers_complete_decision_when_new_speech_arrives(monkeypatch)
 
 	async def fake_to_thread(func, *args, **kwargs):
 		result = func(*args, **kwargs)
-		if func is fake_gate:
+		# The gate is dispatched through the safety-identifier wrapper, so it
+		# arrives as the wrapped callback rather than as `func`. Match either
+		# shape so this simulation keeps firing if that dispatch changes.
+		if func is fake_gate or fake_gate in args:
 			media_session.received_speech_sequence += 1
 		return result
 
@@ -3564,7 +3567,10 @@ def test_turn_gate_failure_defers_prompt_when_new_speech_arrives(monkeypatch) ->
 		)
 
 	async def fake_to_thread(func, *args, **kwargs):
-		if func is fail_gate:
+		# The gate is dispatched through the safety-identifier wrapper, so it
+		# arrives as the wrapped callback rather than as `func`. Match either
+		# shape so this simulation keeps firing if that dispatch changes.
+		if func is fail_gate or fail_gate in args:
 			media_session.received_speech_sequence += 1
 		return func(*args, **kwargs)
 

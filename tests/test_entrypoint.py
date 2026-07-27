@@ -155,11 +155,21 @@ def test_onboarding_page_renders_without_database() -> None:
 	assert 'name="confide_support"' in body
 	assert 'name="help_support"' in body
 	assert '<input id="surgery-date" class="onboarding-native-field" name="surgery_date" type="date"' in body
-	assert 'value="Women\'s College Hospital" readonly' in body
+	assert '<md-outlined-select label="Hospital" value="womens_college_hospital">' in body
+	assert body.count("<md-select-option") == 1
+	# The server always seeds the fixed hospital, so the control submits nothing.
+	assert 'name="hospital"' not in body
+	assert '<md-select-option value="womens_college_hospital" selected>' in body
+	assert "Women's College Hospital" in body
+	assert 'id="language-add"' not in body
+	assert 'languageSearch.addEventListener("change"' in body
 	assert "Skip for now" in body
-	assert '<md-radio name="role" value="patient"></md-radio>' in body
-	assert '<md-radio name="role" value="caregiver"></md-radio>' in body
-	assert '<md-radio name="role" value="prefer_not"></md-radio>' in body
+	assert 'role="radiogroup" aria-labelledby="role-question"' in body
+	assert '<md-radio id="role-patient" name="role" value="patient" aria-label="Patient"></md-radio>' in body
+	assert '<label for="role-patient">Patient</label>' in body
+	assert '<md-radio id="role-caregiver" name="role" value="caregiver" aria-label="Caregiver"></md-radio>' in body
+	assert '<md-radio id="role-prefer-not" name="role" value="prefer_not" aria-label="Prefer not to answer"></md-radio>' in body
+	assert '<md-checkbox name="living_with" value="parents_guardians" aria-label="Parent(s) or guardian(s)"></md-checkbox>' in body
 
 
 def test_healthz_is_public_when_auth_enabled() -> None:

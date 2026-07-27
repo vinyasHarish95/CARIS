@@ -64,7 +64,13 @@ def test_every_rag_docs_pdf_text_layer_uses_physical_page_numbers() -> None:
 
 
 def test_image_only_rag_pdf_is_valid_multimodal_input() -> None:
-	extracted_text = extract_pdf_text(RAG_DOCS_DIR / "wch-surgeonTeam-nd.pdf")
+	# A configured source with no text layer at all is the case multimodal page
+	# ingestion exists for, so the corpus must keep one to exercise it. If this
+	# document is ever replaced by one carrying text, repoint this test at
+	# another image-only source rather than dropping the coverage.
+	extracted_text = extract_pdf_text(
+		RAG_DOCS_DIR / "chatGPT-peripheralNerveBlockVisual-nd.pdf"
+	)
 
 	assert len(extracted_text.pages) == 1
 	assert extracted_text.pages[0].text == ""

@@ -8,4 +8,4 @@ version. Bump both values together for any release/substantive code-version
 change.
 """
 
-CARIS_VERSION: str = "0.17.34"
+CARIS_VERSION: str = "0.17.37"

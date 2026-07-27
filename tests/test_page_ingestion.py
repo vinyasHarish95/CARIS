@@ -258,7 +258,7 @@ def _manifest_entry(filename: str):
 
 
 def test_generate_page_ingestion_live_sol_sees_image_only_page() -> None:
-	entry = _manifest_entry("wch-surgeonTeam-nd.pdf")
+	entry = _manifest_entry("chatGPT-peripheralNerveBlockVisual-nd.pdf")
 	page = extract_pdf_text(entry.source_path).pages[0]
 	assert page.text == ""
 	image = render_pdf_page_image(entry.source_path, page.page_number)

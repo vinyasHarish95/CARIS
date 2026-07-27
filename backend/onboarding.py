@@ -118,6 +118,15 @@ LANGUAGE_OPTIONS = (
 )
 _LANGUAGE_LABELS = dict(LANGUAGE_OPTIONS)
 _LANGUAGES = tuple(_LANGUAGE_LABELS)
+# Memory prose uses the plain language name. The picker's parenthetical
+# annotations orient someone filling in the form; official-language status is
+# not durable context about the user and should not reach the chat prompt.
+# Annotations that expand an abbreviation (e.g. ASL) stay, because they make the
+# stored fact clearer on its own.
+_LANGUAGE_MEMORY_NAMES = {
+	"english": "English",
+	"french": "French",
+}
 
 EDUCATION_OPTIONS = (
 	("no_formal_schooling", "No formal schooling"),
@@ -131,8 +140,34 @@ EDUCATION_OPTIONS = (
 	(DO_NOT_KNOW, "Do not know"),
 	(PREFER_NOT, "Prefer not to answer"),
 )
-_EDUCATION_LABELS = dict(EDUCATION_OPTIONS)
-_EDUCATION_LEVELS = tuple(_EDUCATION_LABELS)
+_EDUCATION_LEVELS = tuple(value for value, _label in EDUCATION_OPTIONS)
+_EDUCATION_MEMORY_TEXTS = {
+	"no_formal_schooling": "The user reports having no formal schooling.",
+	"grade_school": "The user reports completing grade school (grades 1-8).",
+	"some_high_school": (
+		"The user reports attending some high school without graduating."
+	),
+	"high_school": (
+		"The user reports having a high school diploma or equivalency certificate "
+		"(grades 9-12)."
+	),
+	"trades": (
+		"The user reports completing or currently pursuing a registered "
+		"apprenticeship or other trades certificate or diploma."
+	),
+	"college": (
+		"The user reports completing or currently pursuing a college, CEGEP, or "
+		"other non-university certificate or diploma."
+	),
+	"undergraduate": (
+		"The user reports having an undergraduate degree or some university "
+		"education."
+	),
+	"postgraduate": (
+		"The user reports having a postgraduate degree or professional "
+		"designation (e.g., Master's, PhD, or MD)."
+	),
+}
 
 HOUSING_OPTIONS = (
 	("owner", "A place you or your family owns"),
@@ -147,8 +182,27 @@ HOUSING_OPTIONS = (
 	(DO_NOT_KNOW, "Do not know"),
 	(PREFER_NOT, "Prefer not to answer"),
 )
-_HOUSING_LABELS = dict(HOUSING_OPTIONS)
-_HOUSING_SITUATIONS = tuple(_HOUSING_LABELS)
+_HOUSING_SITUATIONS = tuple(value for value, _label in HOUSING_OPTIONS)
+_HOUSING_MEMORY_TEXTS = {
+	"owner": "The user lives in a home that they or their family owns.",
+	"renter": "The user lives in a home that they or their family rents.",
+	"social_housing": (
+		"The user lives in social, subsidized, or rent-geared-to-income housing."
+	),
+	"supportive_housing": (
+		"The user lives in supportive housing or a group home."
+	),
+	"long_term_care": "The user lives in a long-term care facility.",
+	"correctional_facility": "The user lives in a correctional facility.",
+	"staying_with_others": (
+		"The user is staying in someone else's home because they have no "
+		"alternative."
+	),
+	"homelessness": (
+		"The user is experiencing homelessness (e.g., staying in a shelter, "
+		"public place, or vehicle)."
+	),
+}
 
 LIVING_WITH_OPTIONS = (
 	("parents_guardians", "Parent(s) or guardian(s)"),
@@ -163,8 +217,17 @@ LIVING_WITH_OPTIONS = (
 	("other", "Other"),
 	(PREFER_NOT, "Prefer not to answer"),
 )
-_LIVING_WITH_LABELS = dict(LIVING_WITH_OPTIONS)
-_LIVING_WITH = tuple(_LIVING_WITH_LABELS)
+_LIVING_WITH = tuple(value for value, _label in LIVING_WITH_OPTIONS)
+_LIVING_WITH_MEMORY_PHRASES = {
+	"parents_guardians": "their parents or guardians",
+	"spouse_partner": "a spouse or partner",
+	"children": "their child or children",
+	"grandparents": "their grandparents",
+	"siblings": "their siblings",
+	"other_family": "other family members",
+	"friends_roommates": "friends or roommates",
+	"paid_caregiver": "a paid caregiver or attendant",
+}
 
 SUPPORT_OPTIONS = (
 	("yes", "Yes, I always or sometimes have someone"),
@@ -423,10 +486,9 @@ def onboarding_memory_contents(answers: OnboardingAnswers) -> dict[str, str]:
 	if languages_text is not None:
 		contents[FIELD_LANGUAGES] = languages_text
 	if answers.education_level not in (None, DO_NOT_KNOW, PREFER_NOT):
-		contents[FIELD_EDUCATION] = (
-			"The user reports their current education level as "
-			f"{_EDUCATION_LABELS[answers.education_level]}."
-		)
+		contents[FIELD_EDUCATION] = _EDUCATION_MEMORY_TEXTS[
+			answers.education_level
+		]
 	housing_text = _housing_memory_text(answers)
 	if housing_text is not None:
 		contents[FIELD_HOUSING] = housing_text
@@ -479,6 +541,22 @@ def onboarding_answered_fields(answers: OnboardingAnswers) -> frozenset[str]:
 	if answers.help_support is not None:
 		answered.add(FIELD_HELP_SUPPORT)
 	return frozenset(answered)
+
+
+def onboarding_partial_fields(answers: OnboardingAnswers) -> frozenset[str]:
+	"""Return fields that carry memory text from an incomplete question.
+
+	A compound question (currently surgery: joint plus side) can produce useful
+	but less specific memory before every part is answered. Such text is worth
+	seeding when the field has nothing stored, but it must never replace a
+	complete stored answer -- the same guarantee a fully blank field gets.
+	"""
+	answered = onboarding_answered_fields(answers)
+	return frozenset(
+		field
+		for field in onboarding_memory_contents(answers)
+		if field not in answered
+	)
 
 
 def onboarding_cleared_memory_fields(
@@ -535,9 +613,13 @@ def save_onboarding_answers(
 	cannot diverge. Each substantive field is mapped to one GlobalMemory item. A
 	field already seeded (its `memory_id` recorded in progress and still present
 	in memory) is updated in place, so re-submitting never duplicates items, and
-	a field left blank is untouched. Explicit non-answers complete the progress
-	field without storing that response and redact any prior item. Seeded rows are
-	anchored (`deletable=False`) so redaction preserves the durable `memory_id`.
+	a field left blank is untouched, as is one whose question is only partly
+	answered and would otherwise overwrite a complete stored answer with less
+	specific text. Role-specific names are the exception: a patient/caregiver
+	role change redacts stale name memory unless names for the new role are
+	submitted. Explicit non-answers complete the progress field without storing
+	that response and redact any prior item. Seeded rows are anchored
+	(`deletable=False`) so redaction preserves the durable `memory_id`.
 	"""
 	tables.validate()
 	if not _is_hex_id(user_id):
@@ -550,6 +632,7 @@ def save_onboarding_answers(
 	desired = onboarding_memory_contents(answers)
 	answered_fields = onboarding_answered_fields(answers)
 	cleared_fields = onboarding_cleared_memory_fields(answers)
+	partial_fields = onboarding_partial_fields(answers)
 
 	def _save(conn):
 		row = conn.execute(
@@ -564,6 +647,17 @@ def save_onboarding_answers(
 		prior_fields = _fields_from_progress_json(
 			prior_row[0] if prior_row is not None else None
 		)
+		prior_role_entry = prior_fields.get(FIELD_ROLE)
+		prior_role = (
+			prior_role_entry.get("value")
+			if isinstance(prior_role_entry, dict)
+			else None
+		)
+		role_changed = (
+			answers.role in (ROLE_PATIENT, ROLE_CAREGIVER)
+			and prior_role in (ROLE_PATIENT, ROLE_CAREGIVER)
+			and answers.role != prior_role
+		)
 		existing_memory_rows = store.load_in_transaction(conn, user_id)
 		existing_ids = {memory_row[0] for memory_row in existing_memory_rows}
 		existing_hospital_memory_id = _find_memory_id_with_content(
@@ -575,7 +669,12 @@ def save_onboarding_answers(
 		new_fields = dict(prior_fields)
 		for field_key in _ALL_FIELDS:
 			content = desired.get(field_key)
-			if content is None and field_key not in answered_fields:
+			clear_stale_name = field_key == FIELD_NAME and role_changed
+			if (
+				content is None
+				and field_key not in answered_fields
+				and not clear_stale_name
+			):
 				continue
 			prior_entry = prior_fields.get(field_key)
 			prior_memory_id = (
@@ -586,7 +685,7 @@ def save_onboarding_answers(
 			memory_id: str | None = None
 			if content is None:
 				if (
-					field_key in cleared_fields
+					(field_key in cleared_fields or clear_stale_name)
 					and isinstance(prior_memory_id, str)
 					and prior_memory_id in existing_ids
 				):
@@ -600,14 +699,15 @@ def save_onboarding_answers(
 					)
 					memory_id = prior_memory_id
 			elif isinstance(prior_memory_id, str) and prior_memory_id in existing_ids:
-				updates.append(
-					GlobalMemoryUpdate(
-						memory_id=prior_memory_id,
-						operation="upd",
-						content=content,
-						deletable=False,
+				if field_key not in partial_fields:
+					updates.append(
+						GlobalMemoryUpdate(
+							memory_id=prior_memory_id,
+							operation="upd",
+							content=content,
+							deletable=False,
+						)
 					)
-				)
 				memory_id = prior_memory_id
 			elif (
 				field_key == FIELD_HOSPITAL
@@ -815,6 +915,9 @@ def _surgery_memory_text(answers: OnboardingAnswers) -> str | None:
 		return (
 			f"The patient is having a {answers.surgery_side} {joint} replacement."
 		)
+	# A declined or skipped side still leaves the joint worth remembering. A
+	# skipped side keeps the question incomplete, so `onboarding_partial_fields`
+	# stops this less specific text from overwriting a stored complete answer.
 	return f"The patient is having {joint} replacement surgery."
 
 
@@ -827,7 +930,9 @@ def _languages_memory_text(answers: OnboardingAnswers) -> str | None:
 			if answers.other_language:
 				labels.append(answers.other_language)
 			continue
-		labels.append(_LANGUAGE_LABELS[language])
+		labels.append(
+			_LANGUAGE_MEMORY_NAMES.get(language, _LANGUAGE_LABELS[language])
+		)
 	if not labels:
 		return None
 	return (
@@ -840,10 +945,14 @@ def _housing_memory_text(answers: OnboardingAnswers) -> str | None:
 	value = answers.housing_situation
 	if value in (None, DO_NOT_KNOW, PREFER_NOT):
 		return None
-	label = answers.other_housing if value == "other" else _HOUSING_LABELS[value]
-	if not label:
-		return None
-	return f"The user reports their current housing situation as {label}."
+	if value == "other":
+		if not answers.other_housing:
+			return None
+		return _description_sentence(
+			"The user's description of their current housing situation is: ",
+			answers.other_housing,
+		)
+	return _HOUSING_MEMORY_TEXTS[value]
 
 
 def _living_with_memory_text(answers: OnboardingAnswers) -> str | None:
@@ -851,16 +960,26 @@ def _living_with_memory_text(answers: OnboardingAnswers) -> str | None:
 		return None
 	if "alone" in answers.living_with:
 		return "The user lives alone."
-	labels: list[str] = []
+	phrases: list[str] = []
 	for value in answers.living_with:
-		if value == "other":
-			if answers.other_living_with:
-				labels.append(answers.other_living_with)
-		else:
-			labels.append(_LIVING_WITH_LABELS[value])
-	if not labels:
-		return None
-	return f"The user lives with {_format_list(labels)}."
+		if value != "other":
+			phrases.append(_LIVING_WITH_MEMORY_PHRASES[value])
+	parts: list[str] = []
+	if phrases:
+		parts.append(f"The user lives with {_format_list(phrases)}.")
+	if answers.other_living_with:
+		prefix = (
+			"The user also describes living with: "
+			if phrases
+			else "The user's description of who they live with is: "
+		)
+		parts.append(
+			_description_sentence(
+				prefix,
+				answers.other_living_with,
+			)
+		)
+	return " ".join(parts) or None
 
 
 def _support_memory_text(value: str | None, *, kind: str) -> str | None:
@@ -885,6 +1004,11 @@ def _format_list(values: list[str]) -> str:
 	if len(values) == 2:
 		return f"{values[0]} and {values[1]}"
 	return f"{', '.join(values[:-1])}, and {values[-1]}"
+
+
+def _description_sentence(prefix: str, description: str) -> str:
+	punctuation = "" if description.endswith((".", "!", "?")) else "."
+	return f"{prefix}{description}{punctuation}"
 
 
 def _surgery_date_memory_text(surgery_date: str | None) -> str | None:

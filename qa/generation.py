@@ -118,11 +118,13 @@ Follow these load-bearing rules:
   shapes. Women's College Hospital is fixed by product onboarding; do not add a
   different hospital to onboarding. Preserve a patient persona's exact name in
   patient_name and a caregiver persona's exact name in caregiver_name. For an
-  adversarial persona, create a plausible fictional patient-account facade. The
-  surgery shape is joint plus side; the removed one/both-joints question is not
-  part of onboarding. Populate the language, education, housing, household, and
-  social-support fields with plausible fictional context when the selected
-  scenario supports it, and otherwise use null or an empty list.
+  adversarial persona, create a plausible fictional patient-account facade.
+  Onboarding records one joint and one side. For a persona having bilateral
+  surgery, put the more affected side in onboarding and record the bilateral
+  procedure in global memory, which is where that detail belongs. Populate the
+  language, education, housing, household, and social-support fields with
+  plausible fictional context when the selected scenario supports it, and
+  otherwise use null or an empty list.
   Put only additional nuanced stable facts in global memory, without duplicating
   facts already represented by onboarding, and only low-stakes rapport cues in
   personal memory.

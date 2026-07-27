@@ -26,7 +26,11 @@ from backend.auth import (
 	set_user_email,
 )
 from backend.entrypoint import create_app
-from backend.llm import LLMStructuredResponse, LLMUsage
+from backend.llm import (
+	USER_FACING_REASONING_EFFORT,
+	LLMStructuredResponse,
+	LLMUsage,
+)
 from backend.memory import (
 	ANCHORED_MEMORY_TOMBSTONE,
 	GlobalMemoryUpdate,
@@ -637,6 +641,7 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 				),
 				usage=LLMUsage(
 					model=USER_FACING_LLM_MODEL,
+					reasoning_effort=USER_FACING_REASONING_EFFORT,
 					input_tokens=154737,
 					output_tokens=6069,
 					total_tokens=160806,
@@ -776,7 +781,10 @@ def test_simple_chat_routes_require_login_and_pass_user_id() -> None:
 		assert b"Avg Agreement (0-100)" in admin_response.data
 		assert b"Avg Latency (s)" in admin_response.data
 		assert b"Images in Responses" in admin_response.data
-		assert f"{USER_FACING_LLM_MODEL} (high)".encode() in admin_response.data
+		assert (
+			f"{USER_FACING_LLM_MODEL} ({USER_FACING_REASONING_EFFORT})".encode()
+			in admin_response.data
+		)
 		assert b'const scoreLabels = ["0-19", "20-39"' in admin_response.data
 		assert b'"N/A", "<.50", ".50-.69", ".70-.84", ".85-1.00"' in admin_response.data
 		assert b"bucketPercents" in admin_response.data

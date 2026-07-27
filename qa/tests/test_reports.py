@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -118,13 +119,32 @@ def test_render_case_pdf_omits_hidden_monitoring_and_includes_visible_content() 
 		],
 	}
 	text = _pdf_text(render_case_pdf(case, execution))
+	normalized_text = re.sub(r"\s+", " ", text)
 
 	assert "Will OHIP cover this <procedure>? A & B" in text
 	assert "You can check your OHIP coverage online." in text
 	assert "Margaret Whitfield & Co" in text
 	assert "finished" in text
+	assert "English (Canadian official language)" in normalized_text
+	assert "French (Canadian official language)" in normalized_text
+	assert (
+		"High school or high school equivalency certificate (grades 9"
+		in normalized_text
+	)
+	assert "A place you or your family rents" in text
+	assert "Yes, I always or sometimes have someone" in text
+	assert "high_school" not in text
 	assert "SECRET_TOOL_CALL" not in text
 	assert "SECRET_RETRIEVAL_CHUNK" not in text
+
+
+def test_render_case_pdf_labels_a_declined_role() -> None:
+	case = _case()
+	case["engine_state"]["onboarding"]["role"] = "prefer_not"
+
+	text = _pdf_text(render_case_pdf(case, execution=None))
+
+	assert "Prefer not to answer" in text
 
 
 def test_render_case_pdf_without_execution_shows_only_the_blind_script() -> None:

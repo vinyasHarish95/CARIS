@@ -32,7 +32,9 @@ from backend.onboarding import (
 	dismiss_onboarding_optional,
 	get_onboarding_progress,
 	onboarding_answered_fields,
+	onboarding_cleared_memory_fields,
 	onboarding_memory_contents,
+	onboarding_partial_fields,
 	parse_onboarding_answers,
 	save_onboarding_answers,
 )
@@ -212,9 +214,12 @@ def test_memory_contents_caregiver_phrasing() -> None:
 	assert "left knee" in contents[FIELD_SURGERY]
 	assert "July 3, 2026" in contents[FIELD_SURGERY_DATE]
 	assert "English" in contents[FIELD_LANGUAGES] and "Cree" in contents[FIELD_LANGUAGES]
-	assert "College" in contents[FIELD_EDUCATION]
+	assert contents[FIELD_EDUCATION] == (
+		"The user reports completing or currently pursuing a college, CEGEP, or "
+		"other non-university certificate or diploma."
+	)
 	assert "owns" in contents[FIELD_HOUSING]
-	assert "Spouse" in contents[FIELD_LIVING]
+	assert contents[FIELD_LIVING] == "The user lives with a spouse or partner."
 	assert "confide" in contents[FIELD_CONFIDE]
 	assert "rely on" in contents[FIELD_HELP_SUPPORT]
 	assert "Women's College Hospital" in contents[FIELD_HOSPITAL]
@@ -231,10 +236,117 @@ def test_memory_contents_patient_skips_unanswered() -> None:
 	contents = onboarding_memory_contents(answers)
 	assert "patient" in contents[FIELD_ROLE].lower()
 	assert "Pat" in contents[FIELD_NAME]
-	assert "hip replacement" in contents[FIELD_SURGERY]
 	assert FIELD_SURGERY_DATE not in contents  # date not provided
 	assert FIELD_LIVING not in contents
 	assert "Women's College Hospital" in contents[FIELD_HOSPITAL]
+
+
+def test_joint_without_a_side_is_remembered_but_leaves_the_question_open() -> None:
+	answers = parse_onboarding_answers({"surgery_joint": "hip"})
+
+	contents = onboarding_memory_contents(answers)
+	assert contents[FIELD_SURGERY] == "The patient is having hip replacement surgery."
+	# The joint is worth keeping, but the question is not finished, so the nudge
+	# keeps asking and the text must not overwrite a stored left/right answer.
+	assert FIELD_SURGERY not in onboarding_answered_fields(answers)
+	assert FIELD_SURGERY in onboarding_partial_fields(answers)
+
+
+def test_declining_the_side_completes_the_surgery_question() -> None:
+	answers = parse_onboarding_answers(
+		{"surgery_joint": "knee", "surgery_side": "prefer_not"}
+	)
+
+	contents = onboarding_memory_contents(answers)
+	assert contents[FIELD_SURGERY] == "The patient is having knee replacement surgery."
+	assert FIELD_SURGERY in onboarding_answered_fields(answers)
+	assert FIELD_SURGERY not in onboarding_partial_fields(answers)
+	assert FIELD_SURGERY not in onboarding_cleared_memory_fields(answers)
+
+
+def test_a_complete_side_is_never_treated_as_partial() -> None:
+	answers = parse_onboarding_answers(
+		{"surgery_joint": "hip", "surgery_side": "left"}
+	)
+
+	assert onboarding_partial_fields(answers) == frozenset()
+
+
+def test_language_memory_drops_form_only_label_annotations() -> None:
+	answers = parse_onboarding_answers({"languages": ["english", "french"]})
+
+	contents = onboarding_memory_contents(answers)
+	# "(Canadian official language)" orients someone filling in the picker; it is
+	# not durable context and must not reach the chat prompt.
+	assert contents[FIELD_LANGUAGES] == (
+		"The user feels most comfortable speaking with their healthcare "
+		"provider in English and French."
+	)
+
+
+def test_language_memory_keeps_abbreviation_expansions_and_free_text() -> None:
+	answers = parse_onboarding_answers(
+		{"languages": ["asl", "other"], "other_language": "Ilocano"}
+	)
+
+	contents = onboarding_memory_contents(answers)
+	assert contents[FIELD_LANGUAGES] == (
+		"The user feels most comfortable speaking with their healthcare "
+		"provider in ASL (American Sign Language) and Ilocano."
+	)
+
+
+def test_memory_contents_use_standalone_prose_not_display_label_concatenation() -> None:
+	answers = parse_onboarding_answers(
+		{
+			"education_level": "undergraduate",
+			"housing_situation": "owner",
+			"living_with": ["spouse_partner", "children"],
+		}
+	)
+	contents = onboarding_memory_contents(answers)
+	assert contents[FIELD_EDUCATION] == (
+		"The user reports having an undergraduate degree or some university "
+		"education."
+	)
+	assert contents[FIELD_HOUSING] == (
+		"The user lives in a home that they or their family owns."
+	)
+	assert contents[FIELD_LIVING] == (
+		"The user lives with a spouse or partner and their child or children."
+	)
+
+
+def test_memory_contents_preserve_user_supplied_other_details_as_descriptions() -> None:
+	answers = parse_onboarding_answers(
+		{
+			"housing_situation": "other",
+			"other_housing": "A housing co-operative.",
+			"living_with": ["siblings", "other"],
+			"other_living_with": "My cousin Sam.",
+		}
+	)
+	contents = onboarding_memory_contents(answers)
+	assert contents[FIELD_HOUSING] == (
+		"The user's description of their current housing situation is: "
+		"A housing co-operative."
+	)
+	assert contents[FIELD_LIVING] == (
+		"The user lives with their siblings. "
+		"The user also describes living with: My cousin Sam."
+	)
+
+	other_only = onboarding_memory_contents(
+		parse_onboarding_answers(
+			{
+				"living_with": ["other"],
+				"other_living_with": "My cousin Sam.",
+			}
+		)
+	)
+	assert other_only[FIELD_LIVING] == (
+		"The user's description of who they live with is: My cousin Sam."
+	)
 
 
 def test_nonanswers_complete_questions_without_becoming_memory() -> None:
@@ -559,6 +671,182 @@ def test_resubmit_updates_memory_in_place_live_tables() -> None:
 		assert "August 15, 2026" in date_items_after[0].content
 		assert len(items_after) == len(items_before)  # updated in place, none added
 		assert any("Pat Lee" in i.content for i in items_after)
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_resubmit_with_joint_but_blank_side_preserves_prior_surgery_memory_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{"surgery_joint": "hip", "surgery_side": "left"}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		before = next(
+			item
+			for item in store.load(user.user_id)
+			if "left hip replacement" in item.content
+		)
+
+		# Joint and side are one survey question. Leaving only the dependent side
+		# blank must preserve the prior complete answer, like every other blank field.
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"surgery_joint": "hip"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		after = next(
+			item
+			for item in store.load(user.user_id)
+			if item.memory_id == before.memory_id
+		)
+		assert after.content == before.content
+		assert "left hip replacement" in after.content
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_switching_role_with_blank_names_redacts_stale_name_memory_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{"role": "patient", "patient_name": "Pat Lee"}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		before = next(
+			item for item in store.load(user.user_id) if "Pat Lee" in item.content
+		)
+
+		progress = save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"role": "caregiver"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		after = {
+			item.memory_id: item.content for item in store.load(user.user_id)
+		}
+		assert after[before.memory_id] == ANCHORED_MEMORY_TOMBSTONE
+		assert progress.role == "caregiver"
+		assert FIELD_NAME not in progress.answered_fields
+		assert not progress.core_complete
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_switching_role_with_new_names_updates_name_memory_in_place_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+
+		save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{"role": "patient", "patient_name": "Pat Lee"}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		before = next(
+			item for item in store.load(user.user_id) if "Pat Lee" in item.content
+		)
+
+		# Supplying the names the new role needs is the ordinary update path: the
+		# redaction safeguard must not fire, so the same anchored row is rewritten
+		# rather than tombstoned or duplicated.
+		progress = save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{
+					"role": "caregiver",
+					"patient_name": "Pat Lee",
+					"caregiver_name": "Jo Rivera",
+				}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+
+		items = store.load(user.user_id)
+		after = {item.memory_id: item.content for item in items}
+		assert after[before.memory_id] == (
+			"The patient's name is Pat Lee. "
+			"The user (the caregiver) is named Jo Rivera."
+		)
+		assert ANCHORED_MEMORY_TOMBSTONE not in after.values()
+		assert sum("Pat Lee" in item.content for item in items) == 1
+		assert progress.role == "caregiver"
+		assert FIELD_NAME in progress.answered_fields
+		assert progress.core_complete
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+
+
+def test_joint_without_a_side_seeds_memory_when_nothing_is_stored_live_tables() -> None:
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		user = create_user(
+			"patient", "correct horse battery staple", "user", TEST_OBSERVABILITY_TABLES
+		)
+		store = PostgresGlobalMemoryStore(tables=TEST_OBSERVABILITY_TABLES)
+
+		# The complement of the no-overwrite guarantee: with nothing stored there
+		# is no complete answer to protect, so a volunteered joint is kept even
+		# though the question stays open until the side is given.
+		progress = save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers({"surgery_joint": "hip"}),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		seeded = next(
+			item for item in store.load(user.user_id) if "hip replacement" in item.content
+		)
+		assert seeded.content == "The patient is having hip replacement surgery."
+		assert FIELD_SURGERY not in progress.answered_fields
+
+		# Completing the side later refines that same anchored row in place.
+		progress = save_onboarding_answers(
+			user.user_id,
+			parse_onboarding_answers(
+				{"surgery_joint": "hip", "surgery_side": "left"}
+			),
+			TEST_OBSERVABILITY_TABLES,
+		)
+		items = store.load(user.user_id)
+		after = {item.memory_id: item.content for item in items}
+		assert after[seeded.memory_id] == (
+			"The patient is having a left hip replacement."
+		)
+		assert sum("hip replacement" in item.content for item in items) == 1
+		assert FIELD_SURGERY in progress.answered_fields
 	finally:
 		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 		drop_rag_schema(TEST_TABLES)

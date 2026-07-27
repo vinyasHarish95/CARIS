@@ -24,12 +24,10 @@
 			</p>
 			{# The note describes only what a re-save does, so it has nothing to say
 			   the first time through: there are no earlier answers for a blank field
-			   to preserve, and no role to switch away from. #}
+			   to preserve. #}
 			{% if not survey_required %}
 				<p class="onboarding-note">
-					Details you choose to share are saved to CARIS's memory. Leaving a field
-					blank keeps whatever you've set before. If you switch between patient and
-					caregiver, enter the applicable names again.
+					Leaving a field blank keeps whatever you've set before.
 				</p>
 			{% endif %}
 			<form id="onboarding-form" class="onboarding-form account-form" method="post" action="{{ url_for('onboarding') }}">

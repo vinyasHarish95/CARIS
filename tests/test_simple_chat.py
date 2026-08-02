@@ -430,9 +430,21 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "explicitly state a present emergency or immediate danger" in SYSTEM_PROMPT
 	assert "For a mixed request" in SYSTEM_PROMPT
 	assert "A cautious tone, refusal, disclaimer" in SYSTEM_PROMPT
+	assert "or a stated intention to verify is not a substitute" in SYSTEM_PROMPT
+	assert "Naming what you would need to confirm is not confirming it" in SYSTEM_PROMPT
+	assert "where that answer is something only the user can supply" in SYSTEM_PROMPT
+	assert "is not a clarifying question" in SYSTEM_PROMPT
+	assert "yours to retrieve in this turn, not theirs to provide" in SYSTEM_PROMPT
+	assert "is final for that turn" in SYSTEM_PROMPT
+	assert "merely describes work still to be done" in SYSTEM_PROMPT
+	assert "leaves the user waiting on you and is never correct" in SYSTEM_PROMPT
+	assert "Route each missing fact by who holds it" in SYSTEM_PROMPT
+	assert "a fact that lives only in the user's head is asked for" in SYSTEM_PROMPT
+	assert "program-level or site-level variation" in SYSTEM_PROMPT
+	assert "not a reason to withhold the answer" in SYSTEM_PROMPT
 	assert "## Clarify Before Branching" in SYSTEM_PROMPT
 	assert "Ask the single highest-value clarifying question and stop" in SYSTEM_PROMPT
-	assert "A question-only response is valid and preferred" in SYSTEM_PROMPT
+	assert "A response consisting solely of that question is valid" in SYSTEM_PROMPT
 	assert "current severity from 0 to 10" in SYSTEM_PROMPT
 	assert "Missing severity or context is not evidence of danger" in SYSTEM_PROMPT
 	assert "conditional \"call 911 if...\"" in SYSTEM_PROMPT
@@ -533,6 +545,9 @@ def test_system_prompt_preserves_detailed_chat_doc_guidance() -> None:
 	assert "cannot do any work between turns" in SYSTEM_PROMPT
 	assert "never ask the user to wait or to ask again in a moment" in SYSTEM_PROMPT
 	assert "not an acknowledgement that you are about to work" in SYSTEM_PROMPT
+	assert "This covers every phrasing of that move" in SYSTEM_PROMPT
+	assert '"I need to confirm..."' in SYSTEM_PROMPT
+	assert "The test is not which verb you used" in SYSTEM_PROMPT
 	assert "strict JSON Schema supplied with this request" in SYSTEM_PROMPT
 	assert "source_agreement.score" in SYSTEM_PROMPT
 	assert "source_agreement.applicable" in SYSTEM_PROMPT

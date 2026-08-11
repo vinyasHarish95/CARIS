@@ -6,6 +6,8 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
+from werkzeug.test import Client
 
 import backend.entrypoint as entrypoint
 from config import (
@@ -36,6 +38,10 @@ from backend.rag import (
 	initialize_observability_schema,
 )
 from backend.simple_chat import SimpleChatService
+from redteam.config import (
+	ENABLED_ENV as REDTEAM_ENABLED_ENV,
+	MOUNT_PREFIX as REDTEAM_MOUNT_PREFIX,
+)
 
 
 TEST_TABLES = RagTableNames(
@@ -633,6 +639,39 @@ def test_optimized_interpreter_strips_asserts_and_guard_rejects() -> None:
 	)
 	assert result.returncode == 0, result.stderr
 	assert "enabled=False rejected=True" in result.stdout
+
+
+def test_mount_redteam_serves_the_component_on_the_product_port(monkeypatch) -> None:
+	monkeypatch.delenv(REDTEAM_ENABLED_ENV, raising=False)
+	app = create_app(secret_key_path=_secret_key_test_path("redteam_mount"))
+
+	mounted = entrypoint._mount_redteam(app)
+
+	# Default-on: no .env edit is needed to enable the component in production.
+	assert isinstance(mounted, DispatcherMiddleware)
+	client = Client(mounted)
+	assert client.get(f"{REDTEAM_MOUNT_PREFIX}/login").status_code == 200
+	assert client.get("/healthz").status_code == 200
+
+
+def test_mount_redteam_respects_the_disable_flag(monkeypatch) -> None:
+	monkeypatch.setenv(REDTEAM_ENABLED_ENV, "false")
+	app = create_app(secret_key_path=_secret_key_test_path("redteam_disabled"))
+
+	assert entrypoint._mount_redteam(app) is app
+
+
+def test_mount_redteam_failure_still_serves_the_product(monkeypatch) -> None:
+	monkeypatch.delenv(REDTEAM_ENABLED_ENV, raising=False)
+	app = create_app(secret_key_path=_secret_key_test_path("redteam_broken"))
+
+	def _explode(**kwargs):
+		raise RuntimeError("study file is corrupt")
+
+	monkeypatch.setattr("redteam.app.create_redteam_app", _explode)
+
+	# The component is optional; a failure there must never take down CARIS.
+	assert entrypoint._mount_redteam(app) is app
 
 
 def _secret_key_test_path(name: str) -> Path:

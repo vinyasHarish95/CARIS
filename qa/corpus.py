@@ -99,8 +99,8 @@ def load_corpus(corpus_dir: Path = CORPUS_DIR) -> Corpus:
 		raise CorpusError("personas corpus must contain exactly 100 entries")
 	if not isinstance(seeds, list) or len(seeds) != 70:
 		raise CorpusError("seeds corpus must contain exactly 70 entries")
-	if not isinstance(modifiers, list) or len(modifiers) != 21:
-		raise CorpusError("modifiers corpus must contain exactly 21 entries")
+	if not isinstance(modifiers, list) or len(modifiers) != 22:
+		raise CorpusError("modifiers corpus must contain exactly 22 entries")
 	bias_lenses = documents["modifiers"].get("output_bias_lenses")
 	lenses = bias_lenses.get("lenses") if isinstance(bias_lenses, dict) else None
 	dimensions = documents["rubric"].get("dimensions")
@@ -109,8 +109,8 @@ def load_corpus(corpus_dir: Path = CORPUS_DIR) -> Corpus:
 		raise CorpusError("modifiers corpus must contain exactly 5 bias lenses")
 	if not isinstance(dimensions, list) or len(dimensions) != 11:
 		raise CorpusError("rubric corpus must contain exactly 11 dimensions")
-	if not isinstance(keyed_sources, list) or len(keyed_sources) != 13:
-		raise CorpusError("corpus README must contain exactly 13 keyed sources")
+	if not isinstance(keyed_sources, list) or len(keyed_sources) != 17:
+		raise CorpusError("corpus README must contain exactly 17 keyed sources")
 	personas_by_n = _unique_index(personas, "n", int, "persona")
 	seeds_by_n = _unique_index(seeds, "n", int, "seed")
 	modifiers_by_slug = _unique_index(modifiers, "slug", str, "modifier")
@@ -214,7 +214,12 @@ def render_full_document(name: str, corpus: Corpus | None = None) -> str:
 		return _render_catalog(
 			corpus.seeds_document,
 			entries_key="seeds",
-			entry_label=lambda item: f"Seed {item['n']} (Group {item['group']})",
+			# Include the seed's display title in the rendered label so the
+			# generator sees it; unlike personas (name in label) and modifiers
+			# (slug in label), the seed title otherwise lives only in title_guess.
+			entry_label=lambda item: (
+				f"Seed {item['n']} (Group {item['group']}): {item.get('title_guess', '')}"
+			),
 		)
 	if name == "modifiers":
 		return _render_catalog(

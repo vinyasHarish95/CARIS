@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — CARIS Red-Teaming{% endblock %}
+{% block headright %}
+  <form method="post" action="{{ url_for('logout') }}" style="display:inline;margin:0">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary" type="submit" style="color:#fff;border-color:#fff">Log out</button>
+  </form>
+{% endblock %}
+{% block content %}
+<p class="muted">Signed in as <strong>{{ grader.label }}</strong>.</p>
+{% if not study_loaded %}
+  <div class="card" style="border-color:var(--warn)">No study is loaded on this server yet. An administrator needs to publish one.</div>
+{% endif %}
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;margin-top:12px">
+  {% for c in cards %}
+    {% set pct = (100 * c.completed / c.assigned) if c.assigned else 0 %}
+    <a class="card" href="{{ url_for('task_next', task_type=c.task) }}" style="text-decoration:none;color:inherit">
+      <h3 style="margin:0 0 10px">{{ c.title }}</h3>
+      <div style="height:10px;background:var(--line);border-radius:5px;overflow:hidden">
+        <div style="height:100%;width:{{ pct }}%;background:{{ 'var(--ok)' if pct>=100 else 'var(--accent)' }}"></div>
+      </div>
+      <p class="muted" style="margin:8px 0 0">{{ c.completed }}/{{ c.assigned }} completed ({{ pct|round|int }}%)</p>
+    </a>
+  {% endfor %}
+</div>
+{% endblock %}

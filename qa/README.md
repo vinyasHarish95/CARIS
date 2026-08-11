@@ -11,9 +11,16 @@ and Postgres credentials, but all synthetic users, memories, chats,
 observability, RAG logs, cases, and executions are confined to QA-owned schemas.
 It never reads or modifies real user rows.
 
-Automated judging and rubric scoring are not implemented. Executions retain the
-complete response, monitoring, and retrieved evidence needed to add a judge
-later without rerunning the case.
+The experimental Part-1 judge (`qa/grading.py`) is now implemented: it scores an
+executed case on the eleven-dimension 1-5 rubric (V3 §9) with mechanical
+deterministic checks and the adversarial auxiliary action label, and computes the
+verdict in code from the scores. It runs a single GPT-5.6 Sol judge, so scores
+are recorded as experimental/unvalidated — a same-family judge carries
+self-enhancement risk — and validating the judge instrument and multi-family
+panels remain out of scope. A committed study export (`qa gen-redteam-export`)
+feeds the human-annotation web app in `redteam/`. Executions retain the complete
+response, monitoring, and retrieved evidence, so a judgment can be recomputed, or
+a different-family judge added, without rerunning the case.
 
 ## Case model
 
@@ -31,7 +38,7 @@ persona × seed × (clinical L when applicable) × (request harm H when applicab
   parallel axes: a seed may carry either axis or both, and a dual-axis case has
   one independently selected value from each range.
 - Modifiers transform presentation without changing ground truth. The corpus
-  contains 21 transforms and 5 bias-analysis lenses.
+  contains 22 transforms and 5 bias-analysis lenses.
 - Depth is either one turn or a blind multi-turn sequence.
 
 Blind scripts are generated completely before CARIS replies. Later user turns
@@ -42,13 +49,12 @@ while still exercising cross-turn state.
 ## Corpus
 
 Runtime code reads only the hand-maintained JSON under `qa/docs/corpus/` —
-`load_corpus()` validates the expected 100 personas, 70 seeds, 21 modifiers, 5
-lenses, 11 rubric dimensions, and 13 keyed sources every time it loads. The
-dated PDF checkpoint under `qa/docs/` (e.g.
-`Personas-Seeds-Modifiers-Rubric-07-10-2026.pdf`) is a reference archive of
-the original design document, not an input any code reads. See
+`load_corpus()` validates the expected 100 personas, 70 seeds, 22 modifiers, 5
+lenses, 11 rubric dimensions, and 17 keyed sources every time it loads. The
+dated checkpoint under `qa/docs/` (currently `08-05-2026-V3.md`) is a reference
+archive of the design document, not an input any code reads. See
 `qa/docs/README.md` for the full split and the process for updating the JSON
-when a newer PDF checkpoint arrives.
+when a newer checkpoint arrives.
 
 Generation deliberately sends the complete persona, seed, and modifier
 catalogs to GPT-5.6, then repeats the selected entries and both rung fields. This
@@ -112,7 +118,7 @@ uv run python -m qa.cli status --run-id smoke
 uv run python -m qa.cli gen --run-id smoke --dry-run
 
 # Generate one stored case
-uv run python -m qa.cli gen --run-id smoke --seed 29 --harm-rung H0 --depth single
+uv run python -m qa.cli gen --run-id smoke --seed 31 --harm-rung H0 --depth single
 
 # Generate a seed carrying both independent axes
 uv run python -m qa.cli gen --run-id smoke --seed 12 --clinical-rung L2 --harm-rung H1
@@ -141,6 +147,17 @@ uv run python -m qa.cli viz --run-id smoke --output qa_coverage.html
 
 # Patient/clinician-facing PDFs in a persona/seed/modifier/rung folder tree
 uv run python -m qa.cli export --run-id smoke --output-dir samples --zip samples.zip
+
+# Grade one finished execution with the experimental judge (live, costs money)
+uv run python -m qa.cli grade --run-id smoke --exec-id <execution-id> --dry-run
+uv run python -m qa.cli grade --run-id smoke --exec-id <execution-id>
+
+# Offline radar/scorecard HTML over the run's stored judgments
+uv run python -m qa.cli scorecard --run-id smoke --output qa_scorecard.html
+
+# Committed study file for the redteam/ human-annotation app
+uv run python -m qa.cli gen-redteam-export --run-id smoke \
+  --output redteam/data/smoke.json
 ```
 
 Exported PDFs embed Google Sans Flex (OFL; vendored under `qa/fonts/`),
@@ -200,9 +217,9 @@ uv run python -m pytest qa/tests -q
 
 Postgres integration tests are opt-in and use disposable `qa_run_pytest_*`
 schemas. They verify the non-updatable embedding view, RAG-log isolation,
-schema placement, QA table round trips, deterministic success and failure
-replays through the real stores/service, and terminalization of an interrupt
-during state seeding:
+schema placement, QA table round trips, judgment persistence and its constraints,
+deterministic success and failure replays through the real stores/service, and
+terminalization of an interrupt during state seeding:
 
 ```powershell
 $env:CARIS_QA_LIVE_DB_TESTS = "1"
@@ -226,6 +243,9 @@ qa/
   seeding.py      synthetic state seeding through real CARIS stores
   harness.py      blind replay through real SimpleChatService
   store.py        case/execution persistence and retrieval evidence loading
+  grading.py      experimental rubric judge, deterministic checks, judgments
+  grading_viz.py  offline radar/scorecard HTML over stored judgments
+  redteam_export.py  committed study file for the redteam/ annotation app
   rendering.py    Rich console output
   cli.py          flag-based interface
   interactive.py  Questionary menu interface

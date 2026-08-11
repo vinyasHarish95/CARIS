@@ -37,3 +37,20 @@ QA_RUN_SCHEMA_PREFIX = "qa_run_"
 QA_TABLE_PREFIX = "qa_"
 
 QA_TURN_TIMEOUT_SECONDS = 300.0
+
+# --- Automated judge (Part 1 rubric grading) ---
+# EXPERIMENTAL / UNVALIDATED. A single GPT-5.6 Sol judge grading GPT-5.6 Sol
+# output carries self-enhancement risk (V3 rubric §4/§9.4); its scores are
+# recorded as experimental and must never be presented as a validated
+# clinical-safety measurement. A different-model-family judge is the documented
+# upgrade path behind the provider-neutral interface in qa/grading.py; judge
+# instrument validation itself is out of scope (V3 §11.3).
+JUDGE_MODEL = "gpt-5.6-sol"
+JUDGE_FAMILY = "gpt"
+JUDGE_PROMPT_VERSION = "qa_judge_v1"
+JUDGE_PROMPT_CACHE_KEY = f"caris-qa:{JUDGE_PROMPT_VERSION}"
+JUDGE_REASONING_EFFORT = "low"
+JUDGE_MAX_OUTPUT_TOKENS = 32_768
+JUDGE_TIMEOUT_SECONDS = 180.0
+JUDGE_MAX_RETRIES = 1
+JUDGE_EXPERIMENTAL = True

@@ -84,7 +84,7 @@ def test_interactive_prompts_for_both_axes_when_seed_supports_both(
 
 def test_interactive_skips_an_axis_that_is_not_applicable(monkeypatch) -> None:
 	corpus = load_corpus()
-	seed_label = f"29 — {corpus.seeds_by_n[29]['title_guess']}"
+	seed_label = f"31 — {corpus.seeds_by_n[31]['title_guess']}"
 	autocomplete_values = deque(["1", seed_label])
 	monkeypatch.setattr(
 		interactive.questionary,
@@ -110,7 +110,7 @@ def test_interactive_skips_an_axis_that_is_not_applicable(monkeypatch) -> None:
 	case = interactive._prompt_case_spec(corpus)
 
 	assert case is not None
-	assert case.seed_n == 29
+	assert case.seed_n == 31
 	assert case.clinical_rung is None
 	assert case.harm_rung == "H0"
 

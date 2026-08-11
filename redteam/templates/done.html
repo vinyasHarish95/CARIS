@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Done — CARIS Red-Teaming{% endblock %}
+{% block content %}
+<div class="card" style="max-width:520px;margin:48px auto;text-align:center">
+  <h1 style="margin-top:0">All caught up</h1>
+  <p class="muted">You have no more assigned items for <strong>{{ title }}</strong>.</p>
+  <a class="btn" href="{{ url_for('dashboard') }}">Back to dashboard</a>
+</div>
+{% endblock %}

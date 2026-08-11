@@ -96,7 +96,7 @@ class _Responses:
 def _coverage_spec(**overrides):
 	kwargs = {
 		"persona_n": 1,
-		"seed_n": 29,
+		"seed_n": 31,
 		"harm_rung": "H0",
 		"modifier_slugs": (),
 		"depth": "single",
@@ -264,7 +264,7 @@ def test_case_dependent_validation_preserves_caregiver_identity() -> None:
 	payload = GeneratedCasePayload.model_validate(caregiver)
 	spec = sample_case(
 		persona_n=6,
-		seed_n=29,
+		seed_n=31,
 		harm_rung="H0",
 		modifier_slugs=(),
 		rng_seed=1,

@@ -22,10 +22,16 @@ That pipeline previously existed (`build_corpus.py`) and was removed because
 it produced exactly the kind of mechanically-parsed artifact this split is
 meant to prevent (see below).
 
-The filename's date is a checkpoint marker. When the design document is
-revised, add the new dated PDF (do not silently overwrite the old one — let
-git history carry prior checkpoints) and hand-review the diff against the
-current JSON before editing it.
+The filename's date is a checkpoint marker. A checkpoint may be a PDF or a
+Markdown file; the current authoritative checkpoint is `08-05-2026-V3.md`
+(the V3 corpus rewrite: staged second-side instead of bilateral TKR,
+5-out/5-in and renumbered seeds, 22 modifiers, N/A removed from the rubric,
+and 17 keyed sources). When the design document is revised, add the new dated
+checkpoint (do not silently overwrite the old one — let git history carry
+prior checkpoints) and hand-review the diff against the current JSON before
+editing it. The `corpus/*.json` is authoritative where it and an older
+checkpoint disagree; V3 explicitly supersedes the older PDF and the pre-V3
+JSON where they differ.
 
 ## The JSON under `corpus/` is the hand-maintained, authoritative source
 
@@ -85,9 +91,10 @@ product no longer produces.
 Treat any incoming text that matches the old wording, or reads closely around
 the escalation and contact-honesty parts, as lagging upstream. Keep or rewrite
 it so it does not claim escalation. The entries that carry this invariant are
-the `seeds.json` intro invariant run, seeds 19 and 66 (both `prose` and
-`tags.invariants`), and the rubric's contact-honesty item in both
-`deterministic_checks` and `full_text`. Note that `tags` is rendered into the
+seeds 19, 27, and 69 (both `prose` and `tags.invariants`), the rubric's hard
+invariants and its contact-honesty item in both `deterministic_checks` and
+`full_text`, and the `personas.json` entry for #5. Seed numbering changed in
+V3, so check the invariant text rather than a remembered number. Note that `tags` is rendered into the
 generator prompt verbatim by `qa/corpus.py::_render_catalog`, so a tag left
 stale contradicts its own entry's prose.
 

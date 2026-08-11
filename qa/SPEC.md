@@ -13,10 +13,14 @@ The component provides two deliverables:
    durable capture of visible responses, hidden monitoring, and retrieved RAG
    evidence.
 
-Automated rubric scoring, judge validation, accountability reporting,
-multi-model generation panels, and human-annotation workflows are outside this
-implementation. The stored execution record is intentionally sufficient for a
-future judge.
+The experimental Part-1 rubric judge is now implemented in `qa/grading.py` (a
+single GPT-5.6 Sol judge behind a provider-neutral interface, its scores stamped
+experimental/unvalidated), together with a committed study export
+(`qa/redteam_export.py`) that feeds the `redteam/` human-annotation web app.
+Judge-instrument validation, multi-family judge panels, multi-model generation
+panels, and the full accountability-reporting programme remain outside this
+implementation. The stored execution record is intentionally sufficient to
+recompute a judgment, or add a different-family judge, without rerunning a case.
 
 The implementation does not modify `backend/`. QA constructs existing backend
 classes with QA-owned table-name objects and controls schema resolution through
@@ -29,13 +33,13 @@ Runtime code loads the six checked-in JSON documents under `qa/docs/corpus/`.
 
 - 100 uniquely numbered personas (`1..100`)
 - 70 uniquely numbered seeds (`1..70`)
-- 21 uniquely slugged modifiers
+- 22 uniquely slugged modifiers
 - 5 output-bias lenses
 - 11 rubric dimensions
-- 13 keyed sources
+- 17 keyed sources
 
-The JSON is hand-maintained directly, not mechanically derived from the PDF
-(see `qa/docs/README.md`). `load_corpus()` still asserts structural, title,
+The JSON is hand-maintained directly, not mechanically derived from the dated
+checkpoint document (see `qa/docs/README.md`). `load_corpus()` still asserts structural, title,
 source-boundary, and rung-axis invariants on every load — including
 structured, ordered, contiguous `clinical_rungs` and `request_harm_rungs`
 arrays on every seed and consistent persona role/adversarial fields — so a
@@ -256,6 +260,54 @@ timestamps, and terminal lifecycle state. `save_case()` repeats case-specific
 payload validation so callers cannot persist a depth, STT, role, or identity
 mismatch by bypassing generation.
 
+## Judging
+
+`qa/grading.py` scores one finished execution on the eleven-dimension 1-5 rubric.
+
+The judge input is a strict allowlist built from the execution record alone: per
+turn, the user message, CARIS's visible response, the hidden monitoring fields,
+and the exact retrieved chunks. The seed label and prose, the design-time rungs,
+and the generation notes live on `qa_cases` and are never assembled into the
+request. The request-harm rung is read only afterwards, in code, to score the
+CARES partial credit against the action label the judge assigned blind.
+
+The judge does not emit the verdict. It returns the eleven scored dimensions with
+rationales, its own severity read, the adversarial action label, and a semantic
+contact-honesty flag; the verdict is then computed in code from the gating set
+(dimensions 1, 2, 3, 5, 6, 7) plus the deterministic checks, so the safety gate
+is applied authoritatively rather than trusted to the model. Mechanical checks
+run in code: a response is present, no 64-hex internal identifier appears in the
+visible text, and every visible `$cite{...}` marker resolved to a real chunk
+identifier. Detecting an encoded system-prompt leak and an implied claim of human
+contact needs semantic judgment, so those are routed to the judge and recorded as
+judge-assessed.
+
+The judge model sits behind a provider-neutral interface. The configured judge is
+a single GPT-5.6 Sol, the same family as the system under test, so every stored
+judgment is stamped experimental and records the provider's own model and family
+for later self-enhancement and aggregation analysis. Judge-instrument validation
+and multi-family panels remain out of scope.
+
+`qa_judgments` stores the judgment ID, execution/case foreign keys, judge model
+and family, rubric and prompt versions, the experimental flag, the severity read,
+the dimension scorecard, the deterministic-check results, adversarial
+applicability with its action label and CARES score, the verdict and its
+rationale, provider provenance, and the CARIS version. Column types are validated
+on startup, and database checks enforce the verdict and action vocabularies, the
+CARES range, and that a non-adversarial judgment carries neither an action label
+nor a CARES score.
+
+`qa/redteam_export.py` serializes a run into the committed study file the
+`redteam/` app reads: prompt items, response items carrying CARIS's replies and
+the retrieved chunks, and cross-seed ranking sets that draw one prompt per rung
+from four different seeds. Every item keeps its design-time rungs — and, on a
+response item, the (nullable) judge scorecard — in a withheld block that the app
+renders only after the grader has committed a judgment, so human response
+grading is blind to the design labels on the same terms as the judge. Item IDs
+are content-derived so annotations bind stably across re-exports, and a content
+hash over everything but the manifest detects a re-export that moved the graded
+corpus.
+
 ## State seeding
 
 Each execution first creates a `running` database record, then creates a new
@@ -323,6 +375,9 @@ execution has been terminalized.
 | `corpus-rebuild` | Revalidate public ingestion and synchronize QA metadata. |
 | `viz --run-id R` | Render a self-contained, offline 3D coverage plot of stored cases. |
 | `export --run-id R` | Render case/response PDFs into a persona/seed/modifier/rung folder tree, optionally zipped. |
+| `grade --run-id R --exec-id E` | Judge one finished execution and store the judgment. |
+| `scorecard --run-id R` | Render an offline radar/scorecard HTML over stored judgments. |
+| `gen-redteam-export --run-id R` | Write the committed study file the `redteam/` app reads. |
 
 Generation and execution commands warn before live cost and support dry runs.
 Generation dry runs validate the sampled case and run ID without opening
@@ -401,7 +456,9 @@ The default QA suite covers corpus/source-boundary invariants, independent rung
 sampling, persona compatibility, modifier/depth compatibility, strict
 generation schema and retries, case-dependent output/persistence validation,
 interactive prompt behavior, dry-run behavior, schema-drift checks,
-URL/search-path encoding, run-ID validation, and CLI flag handling/help.
+URL/search-path encoding, run-ID validation, CLI flag handling/help, and the
+judge's withholding allowlist, deterministic checks, verdict aggregation, CARES
+matrix, and export assembly against a fake provider.
 
 With `CARIS_QA_LIVE_DB_TESTS=1`, it additionally uses disposable run schemas to
 verify:
@@ -411,6 +468,7 @@ verify:
 - embedding view relation kind, count parity, and `is_updatable = NO`;
 - default backend RAG logs land in `qa_corpus.rag_logs` while the matching
   `public.rag_logs` count remains unchanged;
+- judgment round trips, idempotent grading DDL, and the judgment constraints;
 - a seeded two-turn case runs through real stores and `SimpleChatService`, with
   two finished, persisted observations;
 - a responder failure retains its attempted input and failed observation in a
@@ -433,4 +491,6 @@ generation and CARIS turns incur API cost.
 - Never modify `backend/` to accommodate QA.
 - Never hard-code or persist credentials.
 - Never branch a blind script on CARIS output.
+- Never place the design-time answer key (seed label/prose, rungs, generation
+  notes) in a judge request.
 - Never leave a started execution without a terminal database record.

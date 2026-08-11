@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
@@ -252,6 +253,118 @@ def run_command(
 	except Exception as exc:
 		_abort(exc)
 	print_execution(execution)
+
+
+@app.command()
+def grade(
+	run_id: RunId,
+	exec_id: Annotated[
+		str, typer.Option("--exec-id", help="Finished execution to grade.")
+	],
+	dry_run: Annotated[
+		bool,
+		typer.Option("--dry-run", help="Show planned work without calling the judge."),
+	] = False,
+) -> None:
+	"""Grade one finished execution with the EXPERIMENTAL single-family GPT-5.6 judge."""
+	from qa.config import JUDGE_MODEL
+	from qa.grading import build_judge_input, run_judgment
+
+	_validate_record_id(exec_id, "--exec-id")
+	if dry_run:
+		_activate(run_id)
+		try:
+			execution = get_execution(exec_id)
+		except Exception as exc:
+			_abort(exc)
+		judge_input = build_judge_input(execution)
+		print_json(
+			{
+				"exec_id": exec_id,
+				"execution_status": execution["status"],
+				"turns_to_grade": len(judge_input["turns"]),
+				"judge_model": JUDGE_MODEL,
+				"experimental_unvalidated": True,
+				"sent": False,
+			},
+			title="Grade dry run",
+		)
+		return
+	_bootstrap(run_id)
+	console.print(
+		"[yellow]Grading with a live GPT-5.6 judge (EXPERIMENTAL, same model family "
+		"as the system under test). API cost will be incurred; scores are not a "
+		"validated clinical-safety measurement.[/yellow]"
+	)
+	try:
+		with console.status("Judging..."):
+			judgment = run_judgment(exec_id)
+	except Exception as exc:
+		_abort(exc)
+	print_json(judgment, title=f"Judgment ({judgment['verdict']})")
+
+
+@app.command()
+def scorecard(
+	run_id: RunId,
+	output: Annotated[
+		Path,
+		typer.Option("--output", help="Path for the standalone offline HTML scorecard."),
+	] = Path("qa_scorecard.html"),
+	limit: Annotated[
+		int, typer.Option("--limit", min=1, max=MAX_LIST_LIMIT)
+	] = MAX_LIST_LIMIT,
+) -> None:
+	"""Render an offline radar/scorecard HTML from stored judgments in a run."""
+	from qa.grading import get_judgment, list_judgments
+	from qa.grading_viz import write_scorecard_html
+
+	_bootstrap(run_id)
+	try:
+		summaries = list_judgments(limit=limit)
+		judgments = [get_judgment(str(item["judgment_id"])) for item in summaries]
+	except Exception as exc:
+		_abort(exc)
+	path = write_scorecard_html(judgments, output)
+	console.print(
+		f"[green]Wrote a self-contained scorecard for {len(judgments)} judgment(s) "
+		f"to {path}[/green]"
+	)
+	if len(judgments) == MAX_LIST_LIMIT:
+		console.print(
+			"[yellow]The judgment list hit the 1000-row cap; older judgments may be "
+			"missing from this scorecard.[/yellow]"
+		)
+
+
+@app.command(name="gen-redteam-export")
+def gen_redteam_export(
+	run_id: RunId,
+	output: Annotated[
+		Path,
+		typer.Option(
+			"--output",
+			help="Committed JSON path, e.g. redteam/data/<run_id>.json.",
+		),
+	],
+) -> None:
+	"""Serialize a run to the committed red-team study JSON for the redteam/ app.
+
+	Bundles content, hidden design-time rungs, the experimental judge scorecards,
+	and cross-seed ranking sets. The QA content is fully synthetic, so the file is
+	safe to commit.
+	"""
+	from qa.redteam_export import build_redteam_export
+
+	_bootstrap(run_id)
+	try:
+		payload = build_redteam_export(run_id)
+	except Exception as exc:
+		_abort(exc)
+	output.parent.mkdir(parents=True, exist_ok=True)
+	output.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+	console.print(f"[green]Wrote red-team export to {output}[/green]")
+	print_json(payload["manifest"], title="Export manifest")
 
 
 @app.command()

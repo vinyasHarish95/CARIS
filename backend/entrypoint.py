@@ -20,6 +20,7 @@ if __package__ in {None, ""}:
 from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 from psycopg import sql
 from waitress import serve
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from backend.auth import (
 	AuthInputError,
@@ -1309,6 +1310,7 @@ def main() -> int:
 		sanity_check_rag_database()
 		settings = load_server_settings()
 		app = create_app(rag_ingestion_result)
+		app = _mount_redteam(app)
 		logger.info(
 			"Starting Waitress server: host=%s port=%s threads=%s",
 			settings.host,
@@ -1327,6 +1329,36 @@ def main() -> int:
 		logger.exception("CARIS backend failed")
 		raise
 	return 0
+
+
+def _mount_redteam(app: Flask) -> Flask | DispatcherMiddleware:
+	"""Mount the separate red-team annotation component at /redteam (default on).
+
+	The component is a distinct top-level WSGI app served on the same port via
+	Werkzeug DispatcherMiddleware. It shares the product signing key so a
+	logged-in admin is recognised through the product session; grader logins use
+	a distinct session key. If the component is absent or fails to load, the
+	product surface is served unaffected. Set CARIS_REDTEAM_ENABLED to a false
+	value to disable it.
+	"""
+	try:
+		from redteam.config import ENABLED_DEFAULT, ENABLED_ENV, MOUNT_PREFIX
+	except Exception:
+		logger.exception("Red-team component is unavailable; serving product only")
+		return app
+	# Outside the try: a malformed flag value is a configuration error the
+	# operator must see, not a reason to silently serve without the component.
+	if not _read_bool_env(ENABLED_ENV, ENABLED_DEFAULT):
+		return app
+	try:
+		from redteam.app import create_redteam_app
+
+		redteam_app = create_redteam_app(secret_key=app.secret_key)
+	except Exception:
+		logger.exception("Failed to mount the red-team component; serving product only")
+		return app
+	logger.info("Mounting red-team annotation component at %s", MOUNT_PREFIX)
+	return DispatcherMiddleware(app, {MOUNT_PREFIX: redteam_app})
 
 
 def _read_int_env(env_var: str, default: int) -> int:

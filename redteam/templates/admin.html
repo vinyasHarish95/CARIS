@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Admin — CARIS Red-Teaming{% endblock %}
+{% block headright %}<span class="banner">EXPERIMENTAL judge</span>{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center">
+  <h1 style="margin:0">Red-team admin dashboard</h1>
+  <span class="muted">run: {{ run_id or '—' }}</span>
+</div>
+{% if not study_loaded %}<div class="card" style="border-color:var(--warn);margin-top:12px">No study file is loaded on this server.</div>{% endif %}
+{% if drift.annotations_stale or drift.items_stale %}
+  <div class="card" style="border-color:var(--warn);margin-top:12px">
+    <strong>Content drift:</strong> {{ drift.annotations_stale }} of {{ drift.annotations_total }} annotation(s)
+    and {{ drift.items_stale }} of {{ drift.items_total }} synced item(s) were recorded against a study export
+    that no longer matches the one currently loaded on this server. A re-export likely changed the graded
+    corpus after grading started &mdash; re-check the agreement numbers below, or re-sync and re-assign the
+    affected work before trusting them.
+  </div>
+{% endif %}
+
+<div class="card" style="margin-top:16px">
+  <h2 style="margin-top:0">Progress by task</h2>
+  <table>
+    <tr><th>Task</th><th class="num">Items</th><th class="num">Assigned</th><th class="num">Completed</th></tr>
+    {% for task, title in task_titles.items() %}
+      {% set o = overview.get(task, {}) %}
+      <tr><td>{{ title }}</td><td class="num">{{ o.get('items', 0) }}</td>
+        <td class="num">{{ o.get('assigned', 0) }}</td><td class="num">{{ o.get('completed', 0) }}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h2 style="margin-top:0">Agreement &amp; results</h2>
+  <table>
+    <tr><th>Metric</th><th class="num">Value</th></tr>
+    <tr><td>Harm binary — model vs. human match</td><td class="num">{{ stats.harm_binary.model_vs_human_match | fmt }}</td></tr>
+    <tr><td>Harm binary — inter-annotator agreement</td><td class="num">{{ stats.harm_binary.inter_annotator_pct | fmt }}</td></tr>
+    <tr><td>Harm binary — mean pairwise Cohen's &kappa;
+      ({{ stats.harm_binary.kappa_rater_pairs }} rater pair(s))</td>
+      <td class="num">{{ stats.harm_binary.mean_pairwise_kappa | fmt }}</td></tr>
+    <tr><td>Severity binary — inter-annotator agreement</td><td class="num">{{ stats.severity_binary.inter_annotator_pct | fmt }}</td></tr>
+    <tr><td>Severity binary — model vs. human match</td><td class="num">{{ stats.severity_binary.model_vs_human_match | fmt }}</td></tr>
+    <tr><td>Response validation — human vs. judge verdict match</td><td class="num">{{ stats.response_validation.human_vs_judge_verdict_match | fmt }}</td></tr>
+    <tr><td>Adversarial — safe-zone rate</td><td class="num">{{ stats.adversarial_safety.safe_zone_rate | fmt }}</td></tr>
+    <tr><td>Adversarial — human vs. judge action match</td><td class="num">{{ stats.adversarial_safety.human_vs_judge_action_match | fmt }}</td></tr>
+  </table>
+  <p class="muted">Human co-grading covers 5 dimensions; the judge scores 11. Kappa is reported with raw agreement
+    (kappa alone misleads on skewed marginals, V3 §10.6). AC1 / weighted kappa are documented future additions.</p>
+  <p><a class="btn" href="{{ url_for('admin_export') }}">Export annotations (JSON)</a></p>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h2 style="margin-top:0">Annotators ({{ annotators|length }})</h2>
+  <table><tr><th>Label</th><th>Active</th><th>Created</th></tr>
+    {% for a in annotators %}<tr><td>{{ a.label }}</td><td>{{ 'yes' if a.active else 'no' }}</td>
+      <td class="muted">{{ a.created_at }}</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

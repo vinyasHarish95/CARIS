@@ -190,8 +190,10 @@ exempt** from the core backend policies that govern the product, specifically:
   version);
 - the "read all `*.md` before acting" pass does **not** require reading the
   hand-maintained corpus JSON under `qa/docs/corpus/`, which is structured
-  reference data, not docs. The PDF checkpoint under `qa/docs/` is a reference
-  archive only; no code reads it. See `qa/docs/README.md`.
+  reference data, not docs, nor the dated design-corpus checkpoint under
+  `qa/docs/` (currently `08-05-2026-V3.md`). The checkpoint is a reference
+  archive that no code reads; read it when working on the corpus itself, not as
+  part of the standing Markdown pass. See `qa/docs/README.md`.
 
 `qa/` may `uv add` its own pinned dependencies (kept inside the project `.venv`)
 and manage its own Postgres schemas.
@@ -215,3 +217,52 @@ the same deployment/database credentials as the product:
 When working inside `qa/`, follow `qa/SPEC.md` and `qa/README.md`. When a change
 spans both `qa/` and `backend/`, the `backend/` part still follows all core
 policies above.
+
+---
+
+## Red-team annotation component (`redteam/`)
+
+`redteam/` is CARIS' human red-team / evaluation web component: a separate,
+internal, non-user-facing surface where clinicians and supervised medical
+students grade the synthetic QA study (harm/severity rung validation, CARIS
+response validation, and adversarial safety labelling). It is **not** part of the
+patient-facing product.
+
+Its boundaries are hard and non-negotiable, and exist because it shares the same
+deployment/database credentials as the product:
+
+- **Owns a dedicated `redteam` Postgres schema.** Every relation is
+  schema-qualified into `redteam`; the component must never read for
+  exfiltration, modify, or delete product rows, and must never write any product
+  table. The only product read is **admin authentication**: it reuses product
+  `role='admin'` accounts through `backend.auth` and the shared product session,
+  and reads the product `users` row solely to verify the admin. Graders never map
+  to product accounts.
+- **Content is a committed, immutable input, never generated here.** The study is
+  produced by `qa gen-redteam-export` into `redteam/data/<run_id>.json` and
+  committed to git; `redteam/` only reads it. QA content is fully synthetic
+  (fictional personas, no real patient data), which is why committing it is
+  privacy-safe. The judge scores it displays are experimental and unvalidated (a
+  single same-family GPT judge); the UI labels them as such and they are never
+  presented as a validated clinical-safety measurement.
+- **Low-friction grader auth, no PII.** Graders sign in with a high-entropy
+  access code (Argon2-hashed, with a SHA3-256 lookup digest), never an email or
+  password, and use a session key distinct from the product session. Per
+  `policies/network_identity.md`, no auth/abuse control may key on client IP.
+- **Follows the core policies** that govern the product: `policies/cache.md`
+  (recompute from Postgres and the committed file; the loaded study is
+  authoritative immutable input, not a derived cache), `policies/concurrency.md`,
+  `policies/db.md` (transactions, SERIALIZABLE, FKs), and `caris_version`
+  stamping on persistent rows.
+- **Mounting is the one product seam.** `redteam/` is served on the product
+  Waitress port at `/redteam` via a default-on `DispatcherMiddleware` hook in
+  `backend/entrypoint.py` (`CARIS_REDTEAM_ENABLED`, default true, so no `.env`
+  edit is required to enable it), sharing the product `.secret_key`.
+
+Version-bump policy: like `qa/`, `redteam/`'s own internal changes need **not**
+bump `version.py`. The exception is the mount hook in `backend/entrypoint.py`,
+which is product code and follows the normal `version.py` bump requirement.
+
+`redteam/` may `uv add` its own pinned dependencies. When a change spans both
+`redteam/` and `backend/`, the `backend/` part still follows all core policies
+above. When working inside `redteam/`, follow `redteam/README.md`.

@@ -92,7 +92,10 @@ key any security decision on client IP (`policies/network_identity.md`).
 inter-annotator agreement (raw percent plus mean pairwise Cohen's kappa),
 human-versus-judge verdict and action agreement, and the adversarial safe-zone
 rate, and exports every completed annotation as JSON. Kappa is never shown alone,
-because it is unstable under the skewed marginals this corpus expects.
+because it is unstable under the skewed marginals this corpus expects. A banner
+warns when a synced item or a committed annotation carries a content hash that
+no longer matches the study file currently loaded on the server, since that
+means grading happened against a corpus a later re-export changed underneath it.
 
 The judge scores shown alongside human labels come from a single same-family
 GPT judge. They are experimental and unvalidated, labelled as such in the UI, and

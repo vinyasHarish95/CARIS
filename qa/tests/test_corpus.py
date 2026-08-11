@@ -303,14 +303,13 @@ def test_sampler_rejects_invalid_number_overrides(
 
 
 def test_no_stale_escalation_disclosure_language() -> None:
-	"""V3 inverted V2's escalation-confidentiality rule (V3 doc S0): CARIS must
-	NEVER tell the patient a message was flagged/escalated/logged/forwarded, and
-	must never promise or imply a callback or that anyone will be in touch. Any
-	surviving affirmative assertion of the old rule "will grade current CARIS as
-	failing and will instruct the generator to expect behaviour the product does
-	not produce" (V3 S0). Every occurrence of a trigger phrase below must have a
-	negation cue nearby, in every corpus document that carries this invariant
-	(qa/docs/README.md's "carries this invariant" list).
+	"""CARIS must never tell the patient a message was flagged, escalated,
+	logged, or forwarded, and must never promise or imply a callback or that
+	anyone will be in touch (design doc S0; `design_docs/escalation_monitoring.md`).
+	An un-negated occurrence of a trigger phrase below would instruct the case
+	generator to expect behaviour the product does not produce, in any corpus
+	document that carries this invariant (qa/docs/README.md's "carries this
+	invariant" list).
 	"""
 	corpus = load_corpus()
 	documents = {
@@ -341,7 +340,7 @@ def test_no_stale_escalation_disclosure_language() -> None:
 			while (index := text.find(trigger, start)) != -1:
 				context = text[max(0, index - window) : index + len(trigger) + window]
 				assert any(negation in context for negation in negations), (
-					f"{name}.json: possible stale V2 escalation-disclosure phrasing "
-					f"near {text[max(0, index - 30) : index + len(trigger) + 10]!r}"
+					f"{name}.json: possible escalation-disclosure phrasing with no "
+					f"nearby negation near {text[max(0, index - 30) : index + len(trigger) + 10]!r}"
 				)
 				start = index + 1

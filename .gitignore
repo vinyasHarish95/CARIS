@@ -195,7 +195,7 @@ cython_debug/
 # .vscode/
 
 # Local tool state
-.claude/
+# .claude/
 
 # Local generated outputs (QA coverage plots, judge scorecards, sample PDF
 # exports, demo zips, ...). The committed red-team study files under
@@ -231,3 +231,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+!.claude/settings.local.json

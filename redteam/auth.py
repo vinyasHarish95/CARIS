@@ -93,7 +93,7 @@ def current_grader() -> dict[str, Any] | None:
 
 def current_admin() -> Any | None:
 	"""The current product admin, recognised through the shared product session."""
-	from backend.auth import current_user
+	from backend.auth import load_current_user
 
-	user = current_user()
+	user = load_current_user()
 	return user if (user is not None and getattr(user, "role", None) == "admin") else None

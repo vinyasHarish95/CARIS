@@ -4,7 +4,7 @@ import re
 import time
 
 import pytest
-from flask import abort
+from flask import abort, session
 from psycopg import sql
 
 import backend.auth as auth_module
@@ -20,6 +20,7 @@ from backend.auth import (
 	get_user_email,
 	get_user_profile,
 	has_user_data_consent,
+	load_current_user,
 	load_user,
 	record_user_data_consent,
 	set_fast_track_user_password,
@@ -539,6 +540,35 @@ def test_existing_anonymous_csrf_session_is_promoted_to_permanent() -> None:
 
 	assert response.status_code == 200
 	assert b'value="existing-token"' in response.data
+
+
+def test_load_current_user_reads_the_session_without_the_g_cache() -> None:
+	"""`current_user()` alone only sees `g.current_user`, which is populated by
+	this app's own before_request hook or `login_required`/`admin_required` --
+	never by a request a *different* Flask app handled, even one sharing the
+	same signing key and session cookie (`redteam/`). `load_current_user()` is
+	what lets such a request still recognise the session.
+	"""
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES)
+		create_user("session_probe", "correct horse battery staple", "admin", TEST_OBSERVABILITY_TABLES)
+		stored = auth_module._authenticate_stored_user(
+			"session_probe", "correct horse battery staple", TEST_OBSERVABILITY_TABLES
+		)
+		app = create_app(observability_tables=TEST_OBSERVABILITY_TABLES)
+
+		with app.test_request_context():
+			assert auth_module.current_user() is None  # nothing has populated `g` yet
+			session["user_id"] = stored.user_id
+			session["session_generation"] = stored.session_generation
+			loaded = load_current_user()
+
+		assert loaded is not None
+		assert loaded.user_id == stored.user_id
+		assert loaded.role == "admin"
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
 
 
 def test_unmatched_unsafe_route_remains_a_friendly_404() -> None:

@@ -64,7 +64,12 @@ _CSRF_KEY = "redteam_csrf"
 _RESPONSE_TASKS = {TASK_RESPONSE_VALIDATION, TASK_ADVERSARIAL_SAFETY}
 
 
-def create_redteam_app(study_path: str | Path | None = None, *, secret_key: str | None = None) -> Flask:
+def create_redteam_app(
+	study_path: str | Path | None = None,
+	*,
+	secret_key: str | None = None,
+	observability_tables: Any = None,
+) -> Flask:
 	app = Flask(__name__, template_folder=str(Path(__file__).resolve().parent / "templates"))
 	repo_root = Path(__file__).resolve().parents[1]
 	if secret_key is None:
@@ -72,6 +77,13 @@ def create_redteam_app(study_path: str | Path | None = None, *, secret_key: str 
 
 		secret_key = load_or_create_secret_key(repo_root / SECRET_KEY_FILENAME)
 	app.secret_key = secret_key
+	# `backend.auth._load_session_user()` (via `current_admin()` below) resolves
+	# table names from `current_app.config["CARIS_OBSERVABILITY_TABLES"]`. Inside
+	# a request this app is handling, `current_app` is *this* Flask instance, not
+	# the product's, so that config key must be copied over explicitly or the
+	# lookup silently falls back to the default table names.
+	if observability_tables is not None:
+		app.config["CARIS_OBSERVABILITY_TABLES"] = observability_tables
 	# The two apps write the *same* session cookie (same name, '/' path), which
 	# is what lets an admin be recognised here without a second login. Every
 	# cookie attribute must therefore match the product's exactly, or whichever

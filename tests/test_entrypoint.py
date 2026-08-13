@@ -1,4 +1,6 @@
 import logging
+import re
+import secrets
 import string
 import subprocess
 import sys
@@ -10,6 +12,7 @@ from werkzeug.middleware.dispatcher import DispatcherMiddleware
 from werkzeug.test import Client
 
 import backend.entrypoint as entrypoint
+from backend.auth import create_user
 from config import (
 	MAX_REQUEST_BODY_BYTES,
 	MAX_REQUEST_HEADER_BYTES,
@@ -36,8 +39,10 @@ from backend.rag import (
 	drop_observability_schema,
 	drop_rag_schema,
 	initialize_observability_schema,
+	run_rag_transaction,
 )
 from backend.simple_chat import SimpleChatService
+from redteam import db as redteam_db
 from redteam.config import (
 	ENABLED_ENV as REDTEAM_ENABLED_ENV,
 	MOUNT_PREFIX as REDTEAM_MOUNT_PREFIX,
@@ -672,6 +677,59 @@ def test_mount_redteam_failure_still_serves_the_product(monkeypatch) -> None:
 
 	# The component is optional; a failure there must never take down CARIS.
 	assert entrypoint._mount_redteam(app) is app
+
+
+def test_mount_redteam_recognises_a_logged_in_product_admin(monkeypatch) -> None:
+	monkeypatch.delenv(REDTEAM_ENABLED_ENV, raising=False)
+	schema = f"redteam_pytest_{secrets.token_hex(4)}"
+	monkeypatch.setattr(redteam_db, "SCHEMA", schema)
+	drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+	drop_rag_schema(TEST_TABLES)
+	try:
+		initialize_observability_schema(TEST_OBSERVABILITY_TABLES, TEST_TABLES)
+		redteam_db.initialize_redteam_schema()
+		create_user(
+			"redteam_admin_probe",
+			"correct horse battery staple",
+			"admin",
+			tables=TEST_OBSERVABILITY_TABLES,
+		)
+		app = create_app(
+			secret_key_path=_secret_key_test_path("redteam_admin_recognition"),
+			observability_tables=TEST_OBSERVABILITY_TABLES,
+			rag_tables=TEST_TABLES,
+		)
+		mounted = entrypoint._mount_redteam(app)
+		client = Client(mounted)
+
+		login_page = client.get("/login")
+		token = _extract_csrf_token(login_page.data)
+		login_response = client.post(
+			"/login",
+			data={
+				"username": "redteam_admin_probe",
+				"password": "correct horse battery staple",
+				"csrf_token": token,
+			},
+		)
+		assert login_response.status_code == 303  # the product recognised the login
+
+		# No second login: the same session cookie must be enough for the
+		# separately mounted redteam app to recognise the same admin.
+		response = client.get(f"{REDTEAM_MOUNT_PREFIX}/admin")
+		assert response.status_code == 200
+	finally:
+		drop_observability_schema(TEST_OBSERVABILITY_TABLES)
+		drop_rag_schema(TEST_TABLES)
+		run_rag_transaction(
+			lambda conn: conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+		)
+
+
+def _extract_csrf_token(html: bytes) -> str:
+	match = re.search(rb'name="csrf_token" value="([^"]+)"', html)
+	assert match is not None
+	return match.group(1).decode("utf-8")
 
 
 def _secret_key_test_path(name: str) -> Path:

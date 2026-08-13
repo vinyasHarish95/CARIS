@@ -620,12 +620,26 @@ def current_user_id() -> str | None:
 	return user.user_id if user is not None else None
 
 
+def load_current_user() -> User | None:
+	"""Resolve the logged-in user from the session, bypassing the `g` cache.
+
+	`current_user()` alone only sees whatever this app's own before_request hook
+	or `login_required`/`admin_required` already cached on `g` for this request.
+	A request handled by a different Flask app in the same process (`redteam/`,
+	mounted alongside the product but with none of its auth wiring) never gets
+	that cache populated, even though it shares the product's signing key and
+	session cookie. This is what lets such an app recognise a logged-in product
+	user without a second login.
+	"""
+	return current_user() or _load_session_user()
+
+
 def login_required(func: F) -> F:
 	@wraps(func)
 	def wrapper(*args, **kwargs):
 		if not current_app.config.get("CARIS_AUTH_ENABLED", True):
 			return func(*args, **kwargs)
-		user = current_user() or _load_session_user()
+		user = load_current_user()
 		if user is None:
 			return _unauthenticated_response()
 		g.current_user = user
@@ -639,7 +653,7 @@ def admin_required(func: F) -> F:
 	def wrapper(*args, **kwargs):
 		if not current_app.config.get("CARIS_AUTH_ENABLED", True):
 			return func(*args, **kwargs)
-		user = current_user() or _load_session_user()
+		user = load_current_user()
 		if user is None:
 			return _unauthenticated_response()
 		g.current_user = user

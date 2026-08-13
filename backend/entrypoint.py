@@ -1353,7 +1353,10 @@ def _mount_redteam(app: Flask) -> Flask | DispatcherMiddleware:
 	try:
 		from redteam.app import create_redteam_app
 
-		redteam_app = create_redteam_app(secret_key=app.secret_key)
+		redteam_app = create_redteam_app(
+			secret_key=app.secret_key,
+			observability_tables=app.config.get("CARIS_OBSERVABILITY_TABLES"),
+		)
 	except Exception:
 		logger.exception("Failed to mount the red-team component; serving product only")
 		return app

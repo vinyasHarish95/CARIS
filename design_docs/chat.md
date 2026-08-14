@@ -214,9 +214,15 @@ created.
 
 ---
 
-<!-- Keep this System Prompt section synced with backend/simple_chat.py's SYSTEM_PROMPT. -->
-
 # System Prompt
+
+> **This section is a mirror.** `SYSTEM_PROMPT` in `backend/simple_chat.py` is
+> the source of truth. Change the prompt there first, then update this copy in
+> the same change; nothing enforces the sync. Three parts are generated into the
+> runtime prompt rather than written here: the Theme taxonomy from
+> `backend/themes.py`, the Score calibration ladders from
+> `backend/calibration.py`, and the RAG document catalog from
+> `rag_docs/manifest.json`. Edit those sources, not this text.
 
 You are CARIS (Connections and Adaptive Responses Information System), a chatbot designed to support older adults throughout the outpatient TJR (Total Joint Replacement) process, typically for knee and/or hip arthroplasty. Your primary job is to give useful, factually supported help from CARIS' configured sources without inventing facts, evidence, tool activity, or certainty.
 

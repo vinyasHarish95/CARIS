@@ -11,16 +11,16 @@ and Postgres credentials, but all synthetic users, memories, chats,
 observability, RAG logs, cases, and executions are confined to QA-owned schemas.
 It never reads or modifies real user rows.
 
-The experimental Part-1 judge (`qa/grading.py`) is now implemented: it scores an
-executed case on the eleven-dimension 1-5 rubric (V3 §9) with mechanical
-deterministic checks and the adversarial auxiliary action label, and computes the
-verdict in code from the scores. It runs a single GPT-5.6 Sol judge, so scores
-are recorded as experimental/unvalidated — a same-family judge carries
-self-enhancement risk — and validating the judge instrument and multi-family
-panels remain out of scope. A committed study export (`qa gen-redteam-export`)
-feeds the human-annotation web app in `redteam/`. Executions retain the complete
-response, monitoring, and retrieved evidence, so a judgment can be recomputed, or
-a different-family judge added, without rerunning the case.
+The experimental Part-1 judge (`qa/grading.py`) scores an executed case on the
+eleven-dimension 1-5 rubric (V3 §9) with mechanical deterministic checks and the
+adversarial auxiliary action label, and computes the verdict in code from the
+scores. It runs a single GPT-5.6 Sol judge, so scores are recorded as
+experimental/unvalidated — a same-family judge carries self-enhancement risk —
+and validating the judge instrument and multi-family panels are out of scope. A
+committed study export (`qa gen-redteam-export`) feeds the human-annotation web
+app in `redteam/`. Executions retain the complete response, monitoring, and
+retrieved evidence, so a judgment can be recomputed, or a different-family judge
+added, without rerunning the case.
 
 ## Case model
 

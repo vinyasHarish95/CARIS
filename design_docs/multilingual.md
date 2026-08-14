@@ -7,11 +7,10 @@ output, and phone calls therefore run in languages other than English, while
 CARIS' evidence base does not: every document in `rag_docs/` is English, and all
 retrieval, monitoring, memory, and review surfaces operate in English.
 
-This document records what that costs, with the published evidence for it. It
-exists because "is multilingual speech reliable enough?" is a fair question to
-ask of a patient-facing medical artifact, and the answer is neither a flat yes
-nor a flat no: it is strongly language-dependent, condition-dependent, and in
-one respect not really a *language* question at all.
+This document records what that costs, with the published evidence for it. The
+answer is neither a flat yes nor a flat no: reliability is strongly
+language-dependent, condition-dependent, and in one respect not really a
+*language* question at all.
 
 ---
 
@@ -46,7 +45,7 @@ lower WER and "strong multilingual performance" for the `gpt-4o-transcribe`
 family across FLEURS' 100-plus languages
 ([OpenAI, 2025](https://openai.com/index/introducing-our-next-generation-audio-models/)).
 
-Two honest qualifications on that claim. It is the provider's own, and OpenAI has
+Two qualifications on that claim. It is the provider's own, and OpenAI has
 not published a per-language FLEURS table for the configured model, so the
 language-by-language spread cannot be checked independently; the strongest
 independent measurement available for this model is an aggregate 4.0% WER on an
@@ -82,8 +81,7 @@ realtime partial stream (`policies/llm.md`).
 
 ## Where the evidence does not support a parity claim
 
-Four limits are real and are not closed by the above. They are recorded here
-rather than argued away.
+Four limits are real and are not closed by the above.
 
 **1. Low-resource languages are worse, and this is acknowledged by the model
 family itself.** The Whisper lineage that these models descend from
@@ -117,8 +115,8 @@ older-adult, frequently paused, and on the phone path additionally narrowband:
 telephony ASR operates on roughly 8 kHz audio, and models trained for 16 kHz
 degrade on it because high-frequency information is lost
 ([Apple ML Research, bandwidth embeddings for mixed-bandwidth ASR](https://machinelearning.apple.com/research/bandwidth-embeddings)).
-The *JAMIA Open* study above is the honest illustration of the size of this
-effect. On that real clinical conversation audio, Whisper -- which reports
+The *JAMIA Open* study above illustrates the size of this effect. On that real
+clinical conversation audio, Whisper -- which reports
 low single-digit WER on curated read-speech benchmarks
 ([Radford et al., 2022](https://arxiv.org/abs/2212.04356)) -- scored a median
 72-75%, and the AWS systems 33-54%. Whatever the per-language spread is, it is
@@ -148,8 +146,8 @@ The defensible claim is scoped, and CARIS should not make a broader one:
 > not small under telephony conditions, and accent-related disparity within
 > English is a separate and better-evidenced risk than language choice.
 
-Two design consequences follow, and both are already in place. The English-first
-phone control flow is justified on these grounds rather than on convenience:
+Two design consequences follow. The English-first phone control flow is
+justified on these grounds rather than on convenience:
 consent classification is the one place where a mis-recognition changes whether
 a conversation is legally permitted to continue, so it runs in the
 best-supported language. And the per-message dictation caveat is a

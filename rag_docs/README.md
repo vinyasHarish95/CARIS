@@ -9,16 +9,13 @@ not require a separate OCR pass. A usable, non-corrupt PDF is still required so
 every page can be rendered.
 
 Validated page-ingestion results are checkpointed in the tracked
-`cache/rag.sqlite3` file. When normal ingestion prepares a new or stale
-document, it grows this cache; commit the grown cache together with document and
-manifest changes so other Postgres deployments can reuse the exact page
-conversions. A Postgres corpus that is already current is not replayed solely
-to warm an empty cache. A missing cache is created automatically when page
-preparation needs it, and existing rows must not be deleted or overwritten.
-The canonical cache is keyed by source PDF hash, physical page number, and the
-semantic ingestion contract rather than platform-specific rendered PNG bytes.
-It contains only the canonical v2 schema; caches with any other schema are
-rejected rather than migrated or reused.
+`cache/rag.sqlite3` file. When ingestion prepares a new or stale document it
+grows this cache; commit the grown cache together with the document and manifest
+changes so other Postgres deployments can reuse the exact page conversions. A
+missing cache is created automatically when page preparation needs it, and
+existing rows must never be deleted or overwritten. A Postgres corpus that is
+already current is not replayed solely to warm an empty cache. See
+`design_docs/rag.md` for the cache key and schema contract.
 
 There are also two additional non-PDF files in this folder:
 

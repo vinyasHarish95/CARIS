@@ -84,10 +84,10 @@ Caller phone
 
 CARIS has two server-facing surfaces for phone calls:
 
-1. **Call-control webhooks** run through the existing Flask/Waitress app. They
-   receive Event Grid `IncomingCall` events and ACS Call Automation callbacks
-   such as call-connected, media-streaming, and call-disconnected events. These
-   are ordinary short HTTPS POST requests registered at `/acs/events` and
+1. **Call-control webhooks** run through the Flask/Waitress app. They receive
+   Event Grid `IncomingCall` events and ACS Call Automation callbacks such as
+   call-connected, media-streaming, and call-disconnected events. These are
+   ordinary short HTTPS POST requests registered at `/acs/events` and
    `/acs/callback`.
 2. **The media gateway** is a separate raw WebSocket service. ACS connects to
    this endpoint after CARIS answers the call with media streaming enabled. The

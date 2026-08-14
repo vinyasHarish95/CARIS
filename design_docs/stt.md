@@ -161,19 +161,17 @@ Because the audience skews older:
   product flows. CARIS uses a single request that returns the full transcript.
 - Transcription is **not** a generative completion call, so it does not belong
   in `backend.llm.generate_structured_llm_response`. Like embeddings
-  (`backend.rag.embeddings.embed_texts`), it gets its own canonical entry point,
-  and `policies/llm.md` is updated to carve transcription out explicitly so the
-  "all generative calls go through one helper" rule is not misread as covering
-  audio transcription.
+  (`backend.rag.embeddings.embed_texts`) it has its own canonical entry point;
+  `policies/llm.md` carves it out explicitly so the "all generative calls go
+  through one helper" rule is not misread as covering audio transcription.
 
 ---
 
 # Prompt Changes
 
-Two distinct, complementary prompt updates. Both live in
-`backend/simple_chat.py`'s `SYSTEM_PROMPT` and must stay synced with the
-mirrored "System Prompt" section of `design_docs/chat.md` (per the in-file
-"Keep this prompt synced" requirement).
+Two complementary prompt rules, both in `backend/simple_chat.py`'s
+`SYSTEM_PROMPT`. Keep them synced with the mirrored "System Prompt" section of
+`design_docs/chat.md`.
 
 ## 1. General typo note (always on)
 
@@ -215,26 +213,22 @@ Decision: **transcript only, reuse existing consent.**
 - The raw recorded audio is **not persisted.** It exists transiently for the
   duration of the transcription request and is then discarded. CARIS does not
   store, log, or replay voice recordings.
-- No change to `USER_DATA_CONSENT_TEXT` / `USER_DATA_CONSENT_VERSION` is made.
-  The agreement already covers stored typed inputs, and the transcript is the
-  stored artifact.
-- Documented acceptance: the audio does transit OpenAI's transcription endpoint
-  to be turned into text, the same external-processing posture CARIS already has
-  for chat text and embeddings. This is an accepted, documented choice, not an
-  oversight. If voice is later treated as materially more sensitive, updating the
-  consent text and bumping its version is the clean follow-up.
+- `USER_DATA_CONSENT_TEXT` / `USER_DATA_CONSENT_VERSION` need no change: the
+  agreement already covers stored typed inputs, and the transcript is the stored
+  artifact.
+- Accepted: the audio transits OpenAI's transcription endpoint to be turned into
+  text, the same external-processing posture CARIS already has for chat text and
+  embeddings. If voice is later treated as materially more sensitive, the
+  follow-up is to update the consent text and bump its version.
 
 ---
 
 # Request Size Limits and Performance
 
-- `config.py`'s `MAX_REQUEST_BODY_BYTES` is raised from `1_000_000` (1 MB) to
-  **30 MiB** (`31_457_280`). It is applied both as Flask's `MAX_CONTENT_LENGTH`
-  (`backend/entrypoint.py`) and as Waitress' `max_request_body_size`
-  (`backend/entrypoint.py`), so both must reflect the new value. This sits just
-  above OpenAI's own 25 MB audio cap, leaving headroom for multipart overhead.
-  This bump lands with the transcription endpoint, not as a standalone change,
-  so the larger accepted body size always has a real consumer.
+- `config.py`'s `MAX_REQUEST_BODY_BYTES` is **30 MiB** (`31_457_280`), applied
+  as both Flask's `MAX_CONTENT_LENGTH` and Waitress' `max_request_body_size` in
+  `backend/entrypoint.py`. It sits just above OpenAI's 25 MB audio cap, leaving
+  headroom for multipart overhead.
 - A **client-side recording cap of about 3 minutes** is enforced, with the
   elapsed-time readout doubling as the countdown. At typical Opus bitrates a
   3-minute clip is only a few MB, comfortably under both the 30 MiB body budget
@@ -242,8 +236,8 @@ Decision: **transcript only, reuse existing consent.**
 - Oversize uploads must fail with a clear, non-technical error in the modal
   (Flask returns HTTP 413 when the body exceeds `MAX_CONTENT_LENGTH`), letting
   the user re-record a shorter message.
-- Note: the body limit is process-global, so raising it widens the accepted
-  payload size for all routes. This is acceptable for the current application;
+- Note: the body limit is process-global, so it applies to every route, not just
+  the transcription endpoint. This is acceptable for the current application;
   per `policies/network_identity.md`, request rate limiting / abuse controls are
   deferred and must not key on IP address when introduced.
 

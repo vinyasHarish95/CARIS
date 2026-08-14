@@ -102,10 +102,10 @@ POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS_ENV: str = (
 )
 POSTGRES_IDLE_TRANSACTION_TIMEOUT_SECONDS_DEFAULT: int = 300
 
-# 30 MiB. Raised from 1 MB to accommodate speech-to-text audio uploads (see
-# design_docs/stt.md). Sits just above OpenAI's 25 MB transcription cap to leave
-# room for multipart overhead. Applied process-wide as both the Flask
-# MAX_CONTENT_LENGTH and the Waitress max_request_body_size in backend/entrypoint.py.
+# 30 MiB, sized for speech-to-text audio uploads (see design_docs/stt.md). Sits
+# just above OpenAI's 25 MB transcription cap to leave room for multipart
+# overhead. Applied process-wide as both the Flask MAX_CONTENT_LENGTH and the
+# Waitress max_request_body_size in backend/entrypoint.py.
 MAX_REQUEST_BODY_BYTES: int = 30 * 1024 * 1024
 MAX_REQUEST_HEADER_BYTES: int = 32_768
 SESSION_REFRESH_DAYS: int = 365
@@ -175,8 +175,8 @@ VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS_ENV: str = "CARIS_VOICE_SIMPLE_CHAT_TIMEOUT_SE
 # one retry without allowing a call turn to remain pending indefinitely.
 VOICE_SIMPLE_CHAT_TIMEOUT_SECONDS_DEFAULT: float = 600.0
 
-# Bumped from "2026-05-25" when the data-use consent was coupled with explicit
-# acceptance of the Terms of Service and Privacy Policy. Bumping the version
+# Covers the data-use consent together with explicit acceptance of the Terms of
+# Service and Privacy Policy. The gate is version-scoped, so bumping this value
 # re-prompts existing `role = 'user'` accounts to accept the current agreement
 # (see backend/auth.py has_user_data_consent / the /agree gate).
 USER_DATA_CONSENT_VERSION: str = "2026-06-29"

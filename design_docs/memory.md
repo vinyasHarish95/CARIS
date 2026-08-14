@@ -62,6 +62,23 @@ No max item count, max item length, or other hard memory limits are specified.
 
 Global memory may be stored in plaintext.
 
+`user_global_memories` and `user_personal_memories` share one table shape, one
+row per memory item:
+
+```sql
+CREATE TABLE user_global_memories (
+	user_id char(64) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+	memory_id char(8) NOT NULL CHECK (memory_id ~ '^[0-9a-f]{8}$'),
+	content text NOT NULL CHECK (length(btrim(content)) > 0),
+	deletable boolean NOT NULL DEFAULT true,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	caris_version text NOT NULL CHECK (length(btrim(caris_version)) > 0),
+	PRIMARY KEY (user_id, memory_id),
+	CHECK (updated_at >= created_at)
+);
+```
+
 Each memory row carries a `deletable` flag. Ordinary CARIS-authored memory uses
 `deletable = true`: a `__del` operation removes the row. Anchored memory uses
 `deletable = false`: a `__del` operation redacts the row in place with a neutral

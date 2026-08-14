@@ -8,29 +8,21 @@ For the initial prototype, the frontend is server-rendered HTML.
 
 Use Material Web 3 components consistently across CARIS pages.
 
-CARIS intentionally allows runtime frontend dependencies from CDNJS, JSDelivr,
-and Google Fonts. Resources served by these providers are considered reliable
-for availability and trusted for security in CARIS' current deployment model.
-Subresource Integrity hashes and Content-Security-Policy headers are not
-required for these approved external resources at this stage.
+CARIS loads runtime frontend dependencies from three approved origins — CDNJS,
+JSDelivr, and Google Fonts — which are treated as reliable for availability and
+are **out of CARIS' current threat model**. CARIS accepts their scripts and
+assets without Subresource Integrity or a restricting Content-Security-Policy,
+and does not defend against one of them being compromised, serving malicious
+content, or going down. That acceptance extends to the security-relevant
+libraries loaded from them: the client-side HTML sanitizer (`DOMPurify`) and
+Markdown renderer (`marked`) CARIS relies on to neutralize untrusted
+chat/model/admin content. A compromise of these origins is an accepted risk, not
+a CARIS bug.
 
-These three providers are approved runtime dependencies and are **out of CARIS'
-current threat model**: CARIS accepts scripts and assets from them without
-Subresource Integrity or a restricting Content-Security-Policy, and does not
-defend against the scenario where one of these CDNs is itself compromised or
-serves malicious content. This acceptance deliberately extends to
-security-relevant libraries loaded from these CDNs, including the client-side
-HTML sanitizer (`DOMPurify`) and Markdown renderer (`marked`) that CARIS relies
-on to neutralize untrusted chat/model/admin content. A compromise of CDNJS,
-JSDelivr, or Google Fonts is considered an accepted risk, not a CARIS bug.
-Only these three origins are approved; do not add new runtime CDN origins
-without revisiting this decision. If CARIS ever needs to defend against CDN
-compromise, the fix is to self-host these assets (or pin them with SRI) and add
-a `script-src` Content-Security-Policy; this is a documented future option, not
-a current requirement.
-
-If CARIS needs stronger frontend build control later, the documented replacement
-path is to self-host assets or move to a bundled frontend build.
+Do not add new runtime CDN origins without revisiting this decision. The
+documented path to stronger frontend control is to self-host the assets (or pin
+them with SRI) and add a `script-src` Content-Security-Policy, or move to a
+bundled frontend build.
 
 ---
 

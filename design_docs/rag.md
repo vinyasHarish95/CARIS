@@ -444,11 +444,11 @@ the failure is not retried at the page layer because it may have happened after
 the provider already returned.
 
 Each successful page is cached immediately, before later pages, embeddings, or
-the final Postgres publication. Therefore a failed document/run can reuse every
-page that already completed on its next attempt, while the existing
-all-or-nothing Postgres corpus publication remains unchanged. Cache hits still
-occur after the normal renderer and optional text extractor construct the page
-request, but those derived values do not participate in the canonical key.
+the final Postgres publication. A failed document/run can therefore reuse every
+page that already completed on its next attempt, while Postgres corpus
+publication stays all-or-nothing. Cache hits still occur after the normal
+renderer and optional text extractor construct the page request, but those
+derived values do not participate in the canonical key.
 The cache also does not store embeddings: a fresh Postgres database still
 generates and inserts direct and augmented embeddings, but it avoids the much
 more expensive Sol page-conversion calls when all page keys are present. Direct

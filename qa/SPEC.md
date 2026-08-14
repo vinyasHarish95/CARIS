@@ -1,7 +1,7 @@
 # CARIS QA / Evaluation Implementation Specification
 
-This document defines the implemented generation and replay component under
-`qa/`. Read `qa/README.md` and the `qa/` section of `AGENTS.md` first.
+This document defines the generation and replay component under `qa/`. Read
+`qa/README.md` and the `qa/` section of `AGENTS.md` first.
 
 ## Scope
 
@@ -13,14 +13,14 @@ The component provides two deliverables:
    durable capture of visible responses, hidden monitoring, and retrieved RAG
    evidence.
 
-The experimental Part-1 rubric judge is now implemented in `qa/grading.py` (a
-single GPT-5.6 Sol judge behind a provider-neutral interface, its scores stamped
-experimental/unvalidated), together with a committed study export
-(`qa/redteam_export.py`) that feeds the `redteam/` human-annotation web app.
-Judge-instrument validation, multi-family judge panels, multi-model generation
-panels, and the full accountability-reporting programme remain outside this
-implementation. The stored execution record is intentionally sufficient to
-recompute a judgment, or add a different-family judge, without rerunning a case.
+The experimental Part-1 rubric judge lives in `qa/grading.py`: a single GPT-5.6
+Sol judge behind a provider-neutral interface, its scores stamped
+experimental/unvalidated. A committed study export (`qa/redteam_export.py`) feeds
+the `redteam/` human-annotation web app. Judge-instrument validation,
+multi-family judge panels, multi-model generation panels, and the full
+accountability-reporting programme are outside this implementation. The stored
+execution record is deliberately sufficient to recompute a judgment, or add a
+different-family judge, without rerunning a case.
 
 The implementation does not modify `backend/`. QA constructs existing backend
 classes with QA-owned table-name objects and controls schema resolution through

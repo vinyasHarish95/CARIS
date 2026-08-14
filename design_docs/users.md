@@ -79,10 +79,9 @@ CREATE TABLE user_emails (
 
 Email is optional at account creation, and the account page is where a user adds
 or updates it. A persistent, non-dismissable `/home` nudge for accounts without
-an email row is implemented but currently commented out of
-`templates/home.html`; see Onboarding below. The CHECK is a deliberately
-permissive shape filter (single `@`, a dotted domain, no whitespace);
-`backend.auth._validate_email` is the primary validation.
+an email row exists but is commented out; see Onboarding below. The CHECK is a
+deliberately permissive shape filter (single `@`, a dotted domain, no
+whitespace); `backend.auth._validate_email` is the primary validation.
 
 ### user_onboarding
 
@@ -157,10 +156,9 @@ acceptance of the CARIS Terms of Service and Privacy Policy (see Legal Documents
 below). The text shown on `/agree` (`USER_DATA_CONSENT_TEXT`) is a plain-language
 TL;DR of the full ToS and Privacy Policy and must stay faithful to them; it is
 stored verbatim as the agreement record. Passwords and other credentials are
-still never stored in plaintext.
-`USER_DATA_CONSENT_VERSION` was bumped when this Terms/Privacy coupling was
-introduced; because the gate is version-scoped, bumping it re-prompts existing
-users to accept the current agreement.
+still never stored in plaintext. The gate is version-scoped, so bumping
+`USER_DATA_CONSENT_VERSION` re-prompts existing users to accept the current
+agreement.
 
 ```sql
 CREATE TABLE user_data_consents (
@@ -296,8 +294,8 @@ refresh: an unused session still expires after the configured lifetime.
 Session cookies are `HttpOnly` and `SameSite=Lax`. Secure cookies are enabled by
 default (fail closed): `CARIS_SESSION_COOKIE_SECURE` defaults to `true`, so an
 unset value still restricts cookies to HTTPS. Direct local HTTP development must
-explicitly set `CARIS_SESSION_COOKIE_SECURE=false`; HTTPS deployments can leave
-the default or set it `true` explicitly.
+set `CARIS_SESSION_COOKIE_SECURE=false`; HTTPS deployments can leave the default
+or set it `true` explicitly.
 
 Unsafe authenticated requests, including JSON requests, must include the
 session CSRF token via form field or `X-CSRF-Token`.

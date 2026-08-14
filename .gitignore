@@ -198,8 +198,8 @@ cython_debug/
 # .claude/
 
 # Local generated outputs (QA coverage plots, judge scorecards, sample PDF
-# exports, demo zips, ...). The committed red-team study files under
-# redteam/data/ are deliberately tracked; they are the app's durable input.
+# exports, demo zips, ...). Red-team study files under redteam/data/ are
+# deliberately not ignored; they are the app's committed input.
 ignored_outputs/
 qa_coverage*.html
 qa_scorecard*.html

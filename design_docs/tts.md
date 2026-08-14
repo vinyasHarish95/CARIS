@@ -163,9 +163,8 @@ background runner (still threads + polling, coordinated with locks per
 
 Synthesized audio is **transient**: a finished job and its audio are retained
 briefly and then evicted by an active retention sweeper even if no later request
-arrives; nothing is written to a database. There is no
-server-side audio store (see [Privacy](#privacy-and-consent) and
-[Alternatives considered](#alternatives-considered)).
+arrives. Nothing is written to a database (see [Privacy](#privacy-and-consent)
+and [Alternatives considered](#alternatives-considered)).
 
 ---
 
@@ -177,14 +176,13 @@ Decision: **on-demand synthesis, no server-side audio storage.**
   may be personalized from memory/RAG. Sending it to the TTS endpoint is the
   same external-processing posture CARIS already has for the chat model and
   embeddings; no new user input leaves CARIS as a result of pressing play.
-- Synthesized audio is **not persisted**. It exists only transiently for
-  playback and is then evicted. CARIS does not store or cache TTS audio
-  server-side.
-- No change to `USER_DATA_CONSENT_TEXT` / `USER_DATA_CONSENT_VERSION` is needed;
-  the response text is already stored under the existing data-use agreement, and
-  TTS produces no new stored artifact.
-- Documented acceptance: the response text transits OpenAI's speech endpoint to
-  be turned into audio, the same accepted posture documented for chat and STT.
+- Synthesized audio is **not persisted**: it exists only transiently for
+  playback and is then evicted, and is never cached server-side.
+- `USER_DATA_CONSENT_TEXT` / `USER_DATA_CONSENT_VERSION` need no change; the
+  response text is already stored under the existing data-use agreement, and TTS
+  produces no new stored artifact.
+- Accepted: the response text transits OpenAI's speech endpoint to be turned
+  into audio, the same posture documented for chat and STT.
 
 ---
 

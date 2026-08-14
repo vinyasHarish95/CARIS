@@ -1,6 +1,8 @@
 # CARIS
 
-CARIS
+Connections and Adaptive Responses Information System: a retrieval-augmented
+assistant supporting older adults through the outpatient total joint
+replacement (TJR) process.
 
 ---
 
@@ -34,12 +36,11 @@ Powered by Flask. Lives in `backend`.
 
 Uses `pytest`. Lives in `tests`.
 
-The default test suite is intentionally live by default. It exercises the real
-Postgres-backed paths and includes live OpenAI smoke tests for multimodal RAG
-page ingestion and embeddings, so a valid `.env`, reachable Postgres database,
-and usable `OPENAI_API_KEY` are expected when running the full suite. This is
-deliberate end-to-end coverage, not a test bug or accidental external
-dependency.
+The default test suite is live by design. It exercises the real Postgres-backed
+paths and includes live OpenAI smoke tests for multimodal RAG page ingestion and
+embeddings, so a valid `.env`, a reachable Postgres database, and a usable
+`OPENAI_API_KEY` are expected when running the full suite. This is deliberate
+end-to-end coverage, not a test bug or an accidental external dependency.
 
 Run tests with:
 

@@ -15,12 +15,10 @@ on).
 
 No backend or QA code opens this PDF at runtime, and none should. A human or
 agent may use ad hoc scripting (e.g. a throwaway `pypdfium2` snippet) to *read*
-the PDF's text or render a page as an image while doing a hand-review pass —
-that is just a reading aid, no different from opening the file — but there is
-no regeneration pipeline that mechanically re-derives the JSON from the PDF.
-That pipeline previously existed (`build_corpus.py`) and was removed because
-it produced exactly the kind of mechanically-parsed artifact this split is
-meant to prevent (see below).
+the PDF's text or render a page as an image during a hand-review pass — that is
+a reading aid, no different from opening the file. There is no pipeline that
+mechanically re-derives the JSON from the PDF, and there must not be one (see
+[Why this split exists](#why-this-split-exists)).
 
 The filename's date is a checkpoint marker. A checkpoint may be a PDF or a
 Markdown file; the current authoritative checkpoint is `08-05-2026-V3.md`
@@ -49,14 +47,14 @@ Two consequences follow:
   record of the original wording if anyone needs it.
 - If content genuinely needs updating (a new seed, a corrected rung, revised
   rationale), edit the relevant JSON file directly and verify it against the
-  current PDF checkpoint by hand — do not write a script that "fixes" JSON by
-  reparsing the PDF.
+  current checkpoint by hand — do not write a script that "fixes" JSON by
+  reparsing the checkpoint.
 
-## Updating the corpus when a newer PDF checkpoint arrives
+## Updating the corpus when a newer checkpoint arrives
 
-1. Add the new dated PDF alongside (not replacing in the working tree without
-   a commit — let git track the change) the prior checkpoint.
-2. Read the new PDF (or diff it against the previous checkpoint) to find what
+1. Add the new dated checkpoint alongside (not replacing in the working tree
+   without a commit — let git track the change) the prior one.
+2. Read the new checkpoint (or diff it against the previous one) to find what
    changed.
 3. Hand-edit the affected `corpus/*.json` entries to reflect the change.
 4. Re-run `uv run python -m pytest qa/tests -q` — `qa/corpus.py::load_corpus()`
@@ -100,26 +98,17 @@ stale contradicts its own entry's prose.
 
 ## Why this split exists
 
-A prior version of this directory had `build_corpus.py`, a script that opened
-the PDF and mechanically parsed it into JSON via regex/heuristics (splitting
-numbered entries, parsing tag lines on middot separators, repairing known
-word-split artifacts). That pipeline introduced real defects that a hand
-review then had to catch, for example:
+A regex/heuristic parser cannot reliably separate an entry's content from the
+prose around it. Editorial asides between numbered entries get absorbed into the
+preceding entry's last tag, because only numbered-entry boundaries are
+recognizable. A heading-boundary search matches an inline forward-reference
+rather than the real heading, duplicating large blocks of text. And mirroring
+the source exactly forces source typos into the JSON behind errata notes,
+instead of simply stating the intended text.
 
-- Editorial side-notes in the source PDF (asides between numbered persona
-  entries, not part of any entry) got glued onto the preceding entry's last
-  tag value because the parser only recognized numbered-entry boundaries.
-- A heading-boundary finder used the *first* occurrence of a heading phrase in
-  the document, which is wrong when that phrase also appears as an inline
-  forward-reference earlier in the prose — producing large duplicated/
-  overlapping text blocks in a derived `sections` index that no code even
-  read.
-- A genuine source-authored typo was preserved verbatim with a structured
-  errata note explaining the correction, which only made sense when JSON was
-  trying to mirror the PDF exactly.
-
-None of this is inherent to PDF parsing — it is what happens when a
-document-shaped, prose-heavy source is treated as a mechanically regenerable
-build artifact instead of an editorial one. Content this nuanced (persona
-psychology, clinical rungs, hard invariants, adversarial rationale) is
-worth a human/agent reading pass, not a parser's best guess.
+None of that is inherent to PDF parsing; it is what happens when a
+document-shaped, prose-heavy source is treated as a regenerable build artifact
+instead of an editorial one. Content this nuanced — persona psychology, clinical
+rungs, hard invariants, adversarial rationale — is worth a human/agent reading
+pass, not a parser's best guess. Do not add a script that regenerates the JSON
+from a checkpoint.

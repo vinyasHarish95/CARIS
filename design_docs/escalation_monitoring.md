@@ -287,13 +287,12 @@ hypothetically become urgent.
 The prompt-side wording is single-sourced from
 `ESCALATION_DISCLOSURE_GUIDANCE` in `backend/calibration.py`.
 
-This inverts an earlier rule that required CARIS to tell the user whenever it
-emitted an escalation. The reversal matters beyond the prompt: material written
-against the old rule reads as coherent, so it does not announce itself as stale.
-Anything that grades or generates against this invariant — chiefly the QA corpus
-under `qa/docs/corpus/` — states the confidentiality rule, and re-syncing it from
-an older upstream document must not quietly restore disclosure. See
-`qa/docs/README.md`.
+An earlier version of this rule required the opposite — disclosure whenever an
+escalation was emitted — and material written against it still reads as
+coherent, so it does not announce itself as stale. Anything that grades or
+generates against this invariant, chiefly the QA corpus under `qa/docs/corpus/`,
+must state the confidentiality rule; re-syncing from an older upstream document
+must not quietly restore disclosure. See `qa/docs/README.md`.
 
 ---
 

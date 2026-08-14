@@ -111,7 +111,8 @@ Text hash columns are still populated for deduplication and grouping even when p
 
 See `design_docs/users.md` for the canonical auth/user-account design,
 including `user_profiles`, `fast_track_users`, session lifetime, and fast-track
-behavior. Observability joins only depend on `users.user_id`.
+behavior, and `design_docs/memory.md` for `user_global_memories` and
+`user_personal_memories`. Observability joins only depend on `users.user_id`.
 
 ```sql
 CREATE TABLE users (
@@ -688,6 +689,7 @@ CREATE INDEX user_phone_numbers_user_verified_at_idx ON user_phone_numbers (user
 CREATE INDEX phone_number_link_attempts_digest_idx ON phone_number_link_attempts (phone_number_digest);
 CREATE INDEX phone_number_link_attempts_user_created_at_idx ON phone_number_link_attempts (user_id, created_at DESC);
 CREATE INDEX phone_number_link_attempts_expires_at_idx ON phone_number_link_attempts (expires_at);
+CREATE INDEX user_global_memories_user_updated_at_idx ON user_global_memories (user_id, updated_at);
 CREATE INDEX user_personal_memories_user_updated_at_idx ON user_personal_memories (user_id, updated_at);
 CREATE INDEX simple_chat_summaries_updated_at_idx ON simple_chat_summaries (updated_at DESC);
 CREATE INDEX chat_turn_observations_status_started_at_idx ON chat_turn_observations (status, started_at DESC);
